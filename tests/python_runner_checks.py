@@ -192,10 +192,42 @@ def check_jenks_klhk_and_perkabig_papers():
     print("[OK] Modularized Add-In (_to_float, A4/A3/A1/A0, ScaleBar, KLHK 23-class, Jenks) passed")
 
 
+def check_live_atlas_helpers():
+    addin_src = open(os.path.join(ROOT, "addin/arcmap/Install/geokit_addin.py"), "r", encoding="utf-8").read()
+    pro_src = open(os.path.join(ROOT, "scripts/arcgis_pro_live_bridge.py"), "r", encoding="utf-8").read()
+
+    assert 'action == "atlas_export"' in addin_src, "ArcMap add-in missing atlas_export handler"
+    assert 'action == "atlas_export"' in pro_src, "ArcGIS Pro bridge missing atlas_export handler"
+
+    s_a = addin_src.index("def _atlas_to_text(")
+    e_a = addin_src.index("def _drain_queue_callback(")
+    ns = {"re": re}
+    exec(addin_src[s_a:e_a], ns)
+
+    assert ns["_atlas_sanitize_filename"]("Kec. Boja / Utara") == "Kec._Boja_Utara"
+    assert ns["_atlas_sanitize_filename"]("  ..//  ") == "page"
+    assert ns["_atlas_sanitize_filename"]("Zona 01", "peta_longsor") == "peta_longsor_Zona_01"
+    assert ns["_atlas_sql_where"]('"NAMA"', "O'Brien", False) == "\"NAMA\" = 'O''Brien'"
+    assert ns["_atlas_sql_where"]('"KODE"', 42, True) == '"KODE" = 42'
+    assert ns["_atlas_format_region"]("Boja", "KECAMATAN") == "KECAMATAN Boja"
+    assert ns["_atlas_format_region"]("Kecamatan Boja", "KECAMATAN") == "Kecamatan Boja"
+    assert ns["_atlas_snap_scale"](42000, "auto") == 50000
+    assert ns["_atlas_snap_scale"](42000, "25000") == 25000.0
+    assert ns["_atlas_snap_scale"](42000, None) is None
+
+    s_p = pro_src.index("def _pro_atlas_sanitize_filename(")
+    e_p = pro_src.index("def _handle_request(")
+    nsp = {"re": re}
+    exec(pro_src[s_p:e_p], nsp)
+    assert nsp["_pro_atlas_sanitize_filename"]("Desa A/B", "atlas_") == "atlas_Desa_A_B"
+    print("[OK] Live Atlas helpers & ArcMap/Pro atlas_export parity passed")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
     check_golden_safe_math_and_classify()
     check_addin_zip()
     check_jenks_klhk_and_perkabig_papers()
+    check_live_atlas_helpers()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

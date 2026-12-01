@@ -442,7 +442,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_live",
-            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, save, install-addin, install-pro-bridge).",
+            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -466,6 +466,7 @@ fn tool_definitions() -> Value {
                             "select",
                             "clear-selection",
                             "export",
+                            "atlas",
                             "save",
                             "tools",
                             "tool-usage",
@@ -521,7 +522,18 @@ fn tool_definitions() -> Value {
                     "lyr": { "type": "string", "description": "Path to .lyr symbology file (for symbology)" },
                     "where": { "type": "string", "description": "SQL WHERE clause (for select or definition-query)" },
                     "out": { "type": "string", "description": "Output file path (for export or save)" },
-                    "dpi": { "type": "integer", "description": "Export DPI (default: 300 print-ready, for export)" },
+                    "out_dir": { "type": "string", "description": "Output directory for batch atlas exported maps (for atlas)" },
+                    "format": { "type": "string", "enum": ["pdf", "png", "jpg"], "description": "Export format for atlas (default: pdf)" },
+                    "dpi": { "type": "integer", "description": "Export DPI (default: 300 print-ready, for export or atlas)" },
+                    "title_prefix": { "type": "string", "description": "Optional map title prefix for atlas pages" },
+                    "region_prefix": { "type": "string", "description": "Optional prefix prepended to each atlas page region label e.g. 'KECAMATAN '" },
+                    "region_element": { "type": "string", "description": "Optional layout text element name for region label (defaults to PerKaBIG lbl_nama_wilayah)" },
+                    "title_element": { "type": "string", "description": "Optional layout text element name for title (defaults to PerKaBIG lbl_judul)" },
+                    "isolate": { "type": "boolean", "description": "Filter index layer via definition query per page so only active feature shows (for atlas)" },
+                    "only": { "type": "string", "description": "Comma-separated subset of field values to export (for atlas)" },
+                    "file_prefix": { "type": "string", "description": "Filename prefix for atlas exports e.g. 'peta_longsor_'" },
+                    "limit": { "type": "integer", "description": "Maximum number of atlas pages to export" },
+                    "overwrite": { "type": "boolean", "description": "Overwrite existing atlas output files (default: false Safe Mode)" },
                     "pattern": { "type": "string", "description": "Keyword/wildcard filter e.g. 'clip' or '*_sa' (for tools)" },
                     "tool": { "type": "string", "description": "Exact ArcPy tool name e.g. Buffer_analysis or Slope_sa (for tool-usage or run-gp)" },
                     "args": { "type": "array", "items": { "type": "string" }, "description": "Positional tool arguments in order (for run-gp)" }
@@ -1415,8 +1427,41 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             if let Some(out) = str_arg(args, "out") {
                 cli_args.extend(["--out".into(), out.into()]);
             }
+            if let Some(od) = str_arg(args, "out_dir") {
+                cli_args.extend(["--out-dir".into(), od.into()]);
+            }
+            if let Some(fmt) = str_arg(args, "format") {
+                cli_args.extend(["--format".into(), fmt.into()]);
+            }
             if let Some(dpi) = args.get("dpi").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--dpi".into(), dpi.to_string()]);
+            }
+            if let Some(tp) = str_arg(args, "title_prefix") {
+                cli_args.extend(["--title-prefix".into(), tp.into()]);
+            }
+            if let Some(rp) = str_arg(args, "region_prefix") {
+                cli_args.extend(["--region-prefix".into(), rp.into()]);
+            }
+            if let Some(re) = str_arg(args, "region_element") {
+                cli_args.extend(["--region-element".into(), re.into()]);
+            }
+            if let Some(te) = str_arg(args, "title_element") {
+                cli_args.extend(["--title-element".into(), te.into()]);
+            }
+            if bool_arg(args, "isolate") {
+                cli_args.push("--isolate".into());
+            }
+            if let Some(o) = str_arg(args, "only") {
+                cli_args.extend(["--only".into(), o.into()]);
+            }
+            if let Some(fp) = str_arg(args, "file_prefix") {
+                cli_args.extend(["--file-prefix".into(), fp.into()]);
+            }
+            if let Some(lim) = args.get("limit").and_then(|v| v.as_u64()) {
+                cli_args.extend(["--limit".into(), lim.to_string()]);
+            }
+            if bool_arg(args, "overwrite") {
+                cli_args.push("--overwrite".into());
             }
             if let Some(tool) = str_arg(args, "tool") {
                 cli_args.push(tool.into());

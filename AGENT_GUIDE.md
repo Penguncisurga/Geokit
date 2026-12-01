@@ -1,4 +1,4 @@
-# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.10.0`)
+# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.11.0`)
 
 > Standard Operating Procedures (SOP) for AI assistants (Claude, Antigravity, Cursor, Codex, Gemini) controlling ArcGIS Pro, ArcMap 10.x, and GDAL via **`geokit`** CLI or **`geokit mcp`** (**22 MCP tools** + 3 built-in SOP prompts).
 
@@ -117,6 +117,10 @@ geokit live layout --template perkabig --paper a4 --grid-mode dual --north-style
   --title "PETA KERAWANAN LONGSOR" --region "WILAYAH STUDI" \
   --inset-layer ./work/provinsi.shp --hide-legend "hillshade"
 geokit live export --out ./output/peta_cetak_300dpi.png --dpi 300
+
+# Batch Atlas / Map Series (auto-zoom, auto-update region & scale per Kecamatan/Desa, 300 DPI):
+geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./output/atlas_kecamatan \
+  --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN" --file-prefix "peta_longsor_"
 ```
 
 > **Reproducibility:** Analytical commands automatically emit `<out>.geokit.json` provenance sidecars, GeoTIFFs use lossless **LZW** compression by default, and multi-step `pipeline.toml` runs write `pipeline-run-<ts>.log` + support `--resume`.

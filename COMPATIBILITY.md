@@ -30,6 +30,7 @@ Legend:
 | `layout list`, `export`, `update` | — | Yes (`.aprx`) | Yes (`.mxd`) | No | `layout map-series` is ArcGIS Pro (`.aprx`) only |
 | `map broken-links`, `fix-links` | — | Yes (`.aprx`) | Yes (`.mxd`) | No | `map add-layer`, `style` are `.aprx` (ArcGIS Pro) |
 | `live *` (Port `9877`) | — | Yes (Bridge `.pyt`) | Yes (Add-In) | No | PerKaBIG 7-section layout is ArcMap Add-In; Pro bridge uses CIM symbology; default export **300 DPI** |
+| `live atlas` (Port `9877`) | — | Yes (Bridge `.pyt`) | Yes (Add-In) | No | Batch map series per unique attribute value (auto-zoom, auto-scale snap, PerKaBIG `lbl_nama_wilayah`/`skala_angka` update, Safe Mode skip unless `--overwrite`, default **300 DPI**) |
 | `daemon start\|status\|stop` | — | Yes (`9879`) | Yes (`9878`) | N/A | GDAL starts natively in <0.1s; daemon auto-authenticates via `~/.geokit/token` |
 | `pipeline init\|run`, `toolbox create`, `mcp` | Yes | Yes | Yes | Yes | `pipeline run` supports `--resume`, per-run logs (`pipeline-run-<ts>.log`), & RAII daemon guard; analytical tools write `<out>.geokit.json` provenance |
 

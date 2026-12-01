@@ -10,6 +10,7 @@ import ctypes
 import json
 import os
 import Queue
+import re
 import socket
 import sys
 import tempfile
@@ -817,6 +818,269 @@ def _handle_command_on_ui_thread(req):
             arcpy.mapping.ExportToPNG(mxd, out_path, resolution=dpi)
         return {"ok": True, "exported": out_path, "format": fmt, "dpi": dpi}
 
+    if action == "atlas_export":
+        layer_name = (req.get("layer") or "").strip()
+        field_req = (req.get("field") or "").strip()
+        out_dir = (req.get("out_dir") or "").strip()
+        fmt = (req.get("format") or "pdf").lower()
+        dpi = int(req.get("dpi") or 300)
+        padding = float(req.get("padding") if req.get("padding") is not None else 0.12)
+        scale_req = req.get("scale")
+        title_prefix = req.get("title_prefix") or ""
+        region_prefix = req.get("region_prefix") or ""
+        region_element = (req.get("region_element") or "").strip()
+        title_element = (req.get("title_element") or "").strip()
+        isolate = bool(req.get("isolate", False))
+        only_raw = req.get("only") or ""
+        file_prefix = req.get("file_prefix") or ""
+        limit = req.get("limit")
+        overwrite = bool(req.get("overwrite", False))
+
+        if not layer_name:
+            return {"ok": False, "error": "Missing 'layer' name for atlas_export."}
+        if not field_req:
+            return {"ok": False, "error": "Missing 'field' name for atlas_export."}
+        if not out_dir:
+            return {"ok": False, "error": "Missing 'out_dir' path for atlas_export."}
+        if fmt not in ("pdf", "png", "jpg", "jpeg"):
+            return {"ok": False, "error": "Unsupported atlas format '%s' (use pdf, png, or jpg)." % fmt}
+
+        lyr = _find_layer(mxd, df, layer_name)
+        if not lyr:
+            return {"ok": False, "error": "Layer not found: %s" % layer_name}
+        if not lyr.isFeatureLayer:
+            return {"ok": False, "error": "Atlas index layer must be a feature layer: %s" % lyr.name}
+
+        fields = [
+            f for f in arcpy.ListFields(lyr)
+            if f.type not in ("Geometry", "Blob", "Raster")
+        ]
+        matched_field = None
+        for f in fields:
+            if f.name.lower() == field_req.lower():
+                matched_field = f
+                break
+        if matched_field is None:
+            avail = ", ".join(f.name for f in fields[:20])
+            return {
+                "ok": False,
+                "error": "Field '%s' not found in layer '%s'. Available fields: %s" % (field_req, lyr.name, avail),
+            }
+
+        actual_field = matched_field.name
+        is_numeric = matched_field.type in ("SmallInteger", "Integer", "Single", "Double", "OID")
+        delim_field = arcpy.AddFieldDelimiters(lyr, actual_field)
+
+        if not os.path.exists(out_dir):
+            os.makedirs(out_dir)
+
+        # Collect unique non-empty values from the layer (respecting any active definition query)
+        seen = {}
+        with arcpy.da.SearchCursor(lyr, [actual_field]) as cur:
+            for row in cur:
+                raw_v = row[0]
+                if raw_v is None:
+                    continue
+                txt_v = _atlas_to_text(raw_v).strip()
+                if not txt_v:
+                    continue
+                if txt_v not in seen:
+                    seen[txt_v] = raw_v
+
+        values = [seen[k] for k in sorted(seen.keys(), key=lambda s: s.lower())]
+        if only_raw:
+            wanted = set(x.strip().lower() for x in _atlas_to_text(only_raw).split(",") if x.strip())
+            values = [v for v in values if _atlas_to_text(v).strip().lower() in wanted]
+        if limit is not None:
+            try:
+                lim_n = int(limit)
+                if lim_n > 0:
+                    values = values[:lim_n]
+            except Exception:
+                pass
+        if not values:
+            return {
+                "ok": False,
+                "error": "No matching non-empty values found in field '%s' of layer '%s'." % (actual_field, lyr.name),
+            }
+
+        # Identify layout text elements to update & snapshot original state for clean restore
+        text_elems = arcpy.mapping.ListLayoutElements(mxd, "TEXT_ELEMENT")
+        elem_by_lower = {}
+        for el in text_elems:
+            nm = (el.name or "").strip().lower()
+            if nm and nm not in elem_by_lower:
+                elem_by_lower[nm] = el
+
+        region_el = elem_by_lower.get(region_element.lower()) if region_element else elem_by_lower.get("lbl_nama_wilayah")
+        title_el = elem_by_lower.get(title_element.lower()) if title_element else elem_by_lower.get("lbl_judul")
+        if title_el is None and not region_el:
+            for el in text_elems:
+                nm = (el.name or "").lower()
+                if "judul" in nm or "title" in nm:
+                    title_el = el
+                    break
+        scale_el = elem_by_lower.get("skala_angka")
+
+        orig_defq = lyr.definitionQuery if lyr.supports("DEFINITIONQUERY") else ""
+        orig_extent = df.extent
+        orig_texts = []
+        for el in (region_el, title_el, scale_el):
+            if el is not None:
+                orig_texts.append((el, el.text))
+
+        # Inset Petunjuk Letak Peta (optional gentle re-centering if present)
+        petunjuk_df = None
+        orig_petunjuk_ext = None
+        for cand_df in arcpy.mapping.ListDataFrames(mxd):
+            if cand_df.name == "Petunjuk Letak Peta":
+                petunjuk_df = cand_df
+                orig_petunjuk_ext = cand_df.extent
+                break
+
+        ext_name = "jpg" if fmt in ("jpg", "jpeg") else fmt
+        used_stems = {}
+        exported = []
+        skipped = []
+        errors = []
+
+        try:
+            for val in values:
+                val_txt = _atlas_to_text(val).strip()
+                base_stem = _atlas_sanitize_filename(val_txt, file_prefix)
+                stem_key = base_stem.lower()
+                if stem_key in used_stems:
+                    used_stems[stem_key] += 1
+                    stem = "%s_%d" % (base_stem, used_stems[stem_key])
+                else:
+                    used_stems[stem_key] = 1
+                    stem = base_stem
+
+                out_path = os.path.join(out_dir, "%s.%s" % (stem, ext_name))
+                if os.path.exists(out_path) and not overwrite:
+                    skipped.append({"value": val_txt, "out": out_path, "reason": "exists (Safe Mode)"})
+                    continue
+
+                clause = _atlas_sql_where(delim_field, val, is_numeric=is_numeric)
+                combined_clause = ("(%s) AND (%s)" % (orig_defq, clause)) if orig_defq else clause
+
+                try:
+                    if isolate and lyr.supports("DEFINITIONQUERY"):
+                        lyr.definitionQuery = combined_clause
+                        page_ext = lyr.getExtent(True)
+                    else:
+                        arcpy.SelectLayerByAttribute_management(lyr, "NEW_SELECTION", clause)
+                        page_ext = lyr.getSelectedExtent(True)
+                        arcpy.SelectLayerByAttribute_management(lyr, "CLEAR_SELECTION")
+                        if not page_ext and lyr.supports("DEFINITIONQUERY"):
+                            lyr.definitionQuery = combined_clause
+                            page_ext = lyr.getExtent(True)
+                            lyr.definitionQuery = orig_defq
+
+                    if not page_ext:
+                        errors.append({"value": val_txt, "error": "Empty geometry extent"})
+                        continue
+
+                    dx = (page_ext.XMax - page_ext.XMin) * max(padding, 0.0)
+                    dy = (page_ext.YMax - page_ext.YMin) * max(padding, 0.0)
+                    if dx == 0.0 and dy == 0.0:
+                        dx = 500.0
+                        dy = 500.0
+                    df.extent = arcpy.Extent(
+                        page_ext.XMin - dx,
+                        page_ext.YMin - dy,
+                        page_ext.XMax + dx,
+                        page_ext.YMax + dy,
+                    )
+                    snapped = _atlas_snap_scale(df.scale, scale_req)
+                    if snapped is not None:
+                        df.scale = snapped
+
+                    if petunjuk_df is not None:
+                        try:
+                            pw = max(page_ext.XMax - page_ext.XMin, 1000.0)
+                            ph = max(page_ext.YMax - page_ext.YMin, 1000.0)
+                            pcx = (page_ext.XMin + page_ext.XMax) / 2.0
+                            pcy = (page_ext.YMin + page_ext.YMax) / 2.0
+                            petunjuk_df.extent = arcpy.Extent(
+                                pcx - pw * 1.5, pcy - ph * 1.2, pcx + pw * 1.5, pcy + ph * 1.2
+                            )
+                        except Exception:
+                            pass
+
+                    region_txt = _atlas_format_region(val_txt, region_prefix)
+                    if region_el is not None:
+                        region_el.text = region_txt.upper()
+                    if title_el is not None:
+                        if title_prefix:
+                            if region_el is not None:
+                                title_el.text = _atlas_to_text(title_prefix).strip().upper()
+                            else:
+                                title_el.text = ("%s - %s" % (_atlas_to_text(title_prefix).strip(), region_txt)).upper()
+                        elif region_el is None:
+                            title_el.text = region_txt.upper()
+                    if scale_el is not None and df.scale:
+                        final_s = int(round(df.scale))
+                        scale_el.text = "SKALA 1 : %s" % ("{:,}".format(final_s).replace(",", "."))
+
+                    arcpy.RefreshActiveView()
+                    if ext_name == "pdf":
+                        arcpy.mapping.ExportToPDF(mxd, out_path, resolution=dpi)
+                    elif ext_name == "jpg":
+                        arcpy.mapping.ExportToJPEG(mxd, out_path, resolution=dpi)
+                    else:
+                        arcpy.mapping.ExportToPNG(mxd, out_path, resolution=dpi)
+
+                    exported.append({
+                        "value": val_txt,
+                        "out": out_path,
+                        "scale": int(round(df.scale)) if df.scale else 0,
+                    })
+                except Exception as page_exc:
+                    errors.append({"value": val_txt, "error": _atlas_to_text(page_exc)})
+        finally:
+            try:
+                if lyr.supports("DEFINITIONQUERY"):
+                    lyr.definitionQuery = orig_defq
+            except Exception:
+                pass
+            try:
+                arcpy.SelectLayerByAttribute_management(lyr, "CLEAR_SELECTION")
+            except Exception:
+                pass
+            try:
+                df.extent = orig_extent
+            except Exception:
+                pass
+            if petunjuk_df is not None and orig_petunjuk_ext is not None:
+                try:
+                    petunjuk_df.extent = orig_petunjuk_ext
+                except Exception:
+                    pass
+            for el, txt in orig_texts:
+                try:
+                    el.text = txt
+                except Exception:
+                    pass
+            _force_refresh()
+
+        return {
+            "ok": len(errors) == 0,
+            "layer": lyr.name,
+            "field": actual_field,
+            "out_dir": out_dir,
+            "format": ext_name,
+            "dpi": dpi,
+            "isolate": isolate,
+            "total_values": len(values),
+            "exported_count": len(exported),
+            "skipped_count": len(skipped),
+            "error_count": len(errors),
+            "exported": exported,
+            "skipped": skipped,
+            "errors": errors,
+        }
+
     if action == "save_mxd":
         out_path = req.get("out")
         if out_path:
@@ -876,6 +1140,86 @@ def _handle_command_on_ui_thread(req):
         return {"ok": True, "tool": tool, "output": out_val}
 
     return {"ok": False, "error": "Unknown live action: %s" % action}
+
+
+def _atlas_to_text(val):
+    if val is None:
+        return u""
+    try:
+        if isinstance(val, unicode):
+            return val
+    except NameError:
+        if isinstance(val, str):
+            return val
+    if isinstance(val, bytes):
+        try:
+            return val.decode("utf-8")
+        except Exception:
+            return val.decode("latin-1", "replace")
+    try:
+        return unicode(val)
+    except NameError:
+        return str(val)
+
+
+def _atlas_sanitize_filename(val, prefix=""):
+    raw_val = _atlas_to_text(val).strip()
+    raw_pref = _atlas_to_text(prefix).strip()
+    clean_val = re.sub(r'[\\/:*?"<>|\s]+', "_", raw_val)
+    clean_val = re.sub(r"_+", "_", clean_val).strip("_.")
+    if not clean_val:
+        clean_val = u"page"
+    if raw_pref:
+        clean_pref = re.sub(r'[\\/:*?"<>|\s]+', "_", raw_pref)
+        clean_pref = re.sub(r"_+", "_", clean_pref).lstrip("_.")
+        if clean_pref and not clean_pref.endswith("_") and not clean_pref.endswith("-"):
+            clean_pref = clean_pref + u"_"
+        return clean_pref + clean_val
+    return clean_val
+
+
+def _atlas_sql_where(delim_field, val, is_numeric=False):
+    if is_numeric:
+        return u"%s = %s" % (_atlas_to_text(delim_field), _atlas_to_text(val).strip())
+    escaped = _atlas_to_text(val).replace(u"'", u"''")
+    return u"%s = '%s'" % (_atlas_to_text(delim_field), escaped)
+
+
+def _atlas_format_region(val, region_prefix=""):
+    v = _atlas_to_text(val).strip()
+    p = _atlas_to_text(region_prefix).strip()
+    if not p:
+        return v
+    if v.lower().startswith(p.lower()):
+        return v
+    return u"%s %s" % (p, v)
+
+
+def _atlas_snap_scale(cur_scale, scale_req):
+    if not scale_req:
+        return None
+    s_str = _atlas_to_text(scale_req).strip().lower()
+    if not s_str:
+        return None
+    if s_str == "auto":
+        std_scales = [
+            1000, 2500, 5000, 10000, 25000, 50000, 75000, 100000,
+            125000, 150000, 200000, 250000, 300000, 350000, 400000,
+            500000, 750000, 1000000, 2500000,
+        ]
+        try:
+            cur = float(cur_scale)
+        except Exception:
+            return None
+        for sc in std_scales:
+            if sc >= cur:
+                return sc
+        return std_scales[-1]
+    try:
+        v = float(s_str)
+        return v if v > 0 else None
+    except Exception:
+        return None
 
 
 def _drain_queue_callback(hwnd, msg, id_event, dw_time):
@@ -942,7 +1286,8 @@ def _serve_client(conn):
         holder = {}
         done_evt = threading.Event()
         _CMD_QUEUE.put((req, holder, done_evt))
-        if not done_evt.wait(300.0):
+        wait_sec = 1800.0 if req.get("action") == "atlas_export" else 300.0
+        if not done_evt.wait(wait_sec):
             resp = {"ok": False, "error": "Timed out waiting for ArcMap UI thread"}
         else:
             resp = holder.get("response", {"ok": False, "error": "Empty response"})

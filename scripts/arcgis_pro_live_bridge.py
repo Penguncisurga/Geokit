@@ -13,6 +13,7 @@ Quick start inside ArcGIS Pro:
 
 import json
 import os
+import re
 import socket
 import threading
 import traceback
@@ -214,6 +215,19 @@ def _get_cim(lyr):
         except Exception:
             continue
     return None, None
+
+
+def _pro_atlas_sanitize_filename(val, prefix=""):
+    clean_val = re.sub(r'[\\/:*?"<>|\s]+', "_", str(val).strip())
+    clean_val = re.sub(r"_+", "_", clean_val).strip("_.") or "page"
+    raw_pref = str(prefix or "").strip()
+    if raw_pref:
+        clean_pref = re.sub(r'[\\/:*?"<>|\s]+', "_", raw_pref)
+        clean_pref = re.sub(r"_+", "_", clean_pref).lstrip("_.")
+        if clean_pref and not clean_pref.endswith(("_", "-")):
+            clean_pref += "_"
+        return clean_pref + clean_val
+    return clean_val
 
 
 def _handle_request(req):
@@ -463,6 +477,198 @@ def _handle_request(req):
         else:
             return {"ok": False, "error": "No active Layout or exportable MapView found."}
         return {"ok": True, "exported": out_path, "dpi": dpi}
+
+    if action == "atlas_export":
+        layer_name = (req.get("layer") or "").strip()
+        field_req = (req.get("field") or "").strip()
+        out_dir = (req.get("out_dir") or "").strip()
+        fmt = (req.get("format") or "pdf").lower()
+        dpi = int(req.get("dpi") or 300)
+        padding = float(req.get("padding") if req.get("padding") is not None else 0.12)
+        scale_req = req.get("scale")
+        title_prefix = req.get("title_prefix") or ""
+        region_prefix = req.get("region_prefix") or ""
+        region_element = (req.get("region_element") or "").strip()
+        title_element = (req.get("title_element") or "").strip()
+        isolate = bool(req.get("isolate", False))
+        only_raw = req.get("only") or ""
+        file_prefix = req.get("file_prefix") or ""
+        limit = req.get("limit")
+        overwrite = bool(req.get("overwrite", False))
+
+        if not layer_name or not field_req or not out_dir:
+            return {"ok": False, "error": "Missing required atlas parameters: layer, field, out_dir."}
+        if fmt not in ("pdf", "png", "jpg", "jpeg"):
+            return {"ok": False, "error": f"Unsupported atlas format '{fmt}' (use pdf, png, or jpg)."}
+
+        lyr = _find_layer(m, layer_name)
+        if not lyr:
+            return {"ok": False, "error": f"Layer not found: {layer_name}"}
+        if not lyr.isFeatureLayer:
+            return {"ok": False, "error": f"Atlas index layer must be a feature layer: {lyr.name}"}
+
+        fields = [f for f in arcpy.ListFields(lyr) if f.type not in ("Geometry", "Blob", "Raster")]
+        matched = next((f for f in fields if f.name.lower() == field_req.lower()), None)
+        if matched is None:
+            avail = ", ".join(f.name for f in fields[:20])
+            return {"ok": False, "error": f"Field '{field_req}' not found in '{lyr.name}'. Available: {avail}"}
+
+        actual_field = matched.name
+        is_numeric = matched.type in ("SmallInteger", "Integer", "Single", "Double", "OID")
+        delim_field = arcpy.AddFieldDelimiters(lyr, actual_field)
+
+        layouts = aprx.listLayouts()
+        av = aprx.activeView
+        lyt = av if hasattr(av, "listElements") else (layouts[0] if layouts else None)
+        if lyt is None:
+            return {"ok": False, "error": "No Layout found in ArcGIS Pro project. Create or open a Layout first."}
+        mfs = lyt.listElements("MAPFRAME_ELEMENT")
+        if not mfs:
+            return {"ok": False, "error": f"Layout '{lyt.name}' has no Map Frame element."}
+        mf = next((f for f in mfs if getattr(f, "map", None) and f.map.name == m.name), mfs[0])
+
+        os.makedirs(out_dir, exist_ok=True)
+        seen = {}
+        with arcpy.da.SearchCursor(lyr, [actual_field]) as cur:
+            for (raw_v,) in cur:
+                if raw_v is None:
+                    continue
+                txt_v = str(raw_v).strip()
+                if txt_v and txt_v not in seen:
+                    seen[txt_v] = raw_v
+        values = [seen[k] for k in sorted(seen.keys(), key=lambda s: s.lower())]
+        if only_raw:
+            wanted = {x.strip().lower() for x in str(only_raw).split(",") if x.strip()}
+            values = [v for v in values if str(v).strip().lower() in wanted]
+        if limit is not None:
+            try:
+                lim_n = int(limit)
+                if lim_n > 0:
+                    values = values[:lim_n]
+            except Exception:
+                pass
+        if not values:
+            return {"ok": False, "error": f"No matching non-empty values found in field '{actual_field}' of '{lyr.name}'."}
+
+        text_elems = lyt.listElements("TEXT_ELEMENT")
+        by_lower = {(el.name or "").strip().lower(): el for el in text_elems if (el.name or "").strip()}
+        region_el = by_lower.get(region_element.lower()) if region_element else by_lower.get("lbl_nama_wilayah")
+        title_el = by_lower.get(title_element.lower()) if title_element else by_lower.get("lbl_judul")
+        if title_el is None and not region_el:
+            title_el = next((el for el in text_elems if "judul" in (el.name or "").lower() or "title" in (el.name or "").lower()), None)
+        scale_el = by_lower.get("skala_angka")
+
+        orig_defq = lyr.definitionQuery if lyr.supports("DEFINITIONQUERY") else ""
+        orig_ext = mf.camera.getExtent()
+        orig_texts = [(el, el.text) for el in (region_el, title_el, scale_el) if el is not None]
+
+        ext_name = "jpg" if fmt in ("jpg", "jpeg") else fmt
+        used_stems = {}
+        exported, skipped, errors = [], [], []
+        try:
+            for val in values:
+                val_txt = str(val).strip()
+                base_stem = _pro_atlas_sanitize_filename(val_txt, file_prefix)
+                sk = base_stem.lower()
+                used_stems[sk] = used_stems.get(sk, 0) + 1
+                stem = base_stem if used_stems[sk] == 1 else f"{base_stem}_{used_stems[sk]}"
+                out_path = os.path.join(out_dir, f"{stem}.{ext_name}")
+
+                if os.path.exists(out_path) and not overwrite:
+                    skipped.append({"value": val_txt, "out": out_path, "reason": "exists (Safe Mode)"})
+                    continue
+
+                clause = f"{delim_field} = {val}" if is_numeric else f"{delim_field} = '{val_txt.replace(chr(39), chr(39)*2)}'"
+                combined_clause = f"({orig_defq}) AND ({clause})" if orig_defq else clause
+                try:
+                    if isolate and lyr.supports("DEFINITIONQUERY"):
+                        lyr.definitionQuery = combined_clause
+                        page_ext = mf.getLayerExtent(lyr, False, True)
+                    else:
+                        arcpy.management.SelectLayerByAttribute(lyr, "NEW_SELECTION", clause)
+                        page_ext = mf.getLayerExtent(lyr, True, True)
+                        arcpy.management.SelectLayerByAttribute(lyr, "CLEAR_SELECTION")
+
+                    if not page_ext:
+                        errors.append({"value": val_txt, "error": "Empty geometry extent"})
+                        continue
+                    dx = (page_ext.XMax - page_ext.XMin) * max(padding, 0.0)
+                    dy = (page_ext.YMax - page_ext.YMin) * max(padding, 0.0)
+                    if dx == 0.0 and dy == 0.0:
+                        dx, dy = 500.0, 500.0
+                    mf.camera.setExtent(arcpy.Extent(page_ext.XMin - dx, page_ext.YMin - dy, page_ext.XMax + dx, page_ext.YMax + dy))
+                    if scale_req:
+                        sc_s = str(scale_req).strip().lower()
+                        if sc_s == "auto":
+                            stds = [1000, 2500, 5000, 10000, 25000, 50000, 75000, 100000, 125000, 150000, 200000, 250000, 300000, 350000, 400000, 500000, 750000, 1000000, 2500000]
+                            mf.camera.scale = next((s for s in stds if s >= mf.camera.scale), stds[-1])
+                        else:
+                            mf.camera.scale = float(sc_s)
+
+                    pref_c = str(region_prefix).strip()
+                    region_txt = val_txt if (not pref_c or val_txt.lower().startswith(pref_c.lower())) else f"{pref_c} {val_txt}"
+                    if region_el is not None:
+                        region_el.text = region_txt.upper()
+                    if title_el is not None:
+                        if title_prefix:
+                            title_el.text = str(title_prefix).strip().upper() if region_el is not None else f"{str(title_prefix).strip()} - {region_txt}".upper()
+                        elif region_el is None:
+                            title_el.text = region_txt.upper()
+                    if scale_el is not None and mf.camera.scale:
+                        final_s = int(round(mf.camera.scale))
+                        scale_el.text = "SKALA 1 : " + f"{final_s:,}".replace(",", ".")
+
+                    if ext_name == "pdf":
+                        lyt.exportToPDF(out_path, resolution=dpi)
+                    elif ext_name == "jpg":
+                        lyt.exportToJPEG(out_path, resolution=dpi)
+                    else:
+                        lyt.exportToPNG(out_path, resolution=dpi)
+
+                    exported.append({
+                        "value": val_txt,
+                        "out": out_path,
+                        "scale": int(round(mf.camera.scale)) if mf.camera.scale else 0,
+                    })
+                except Exception as page_exc:
+                    errors.append({"value": val_txt, "error": str(page_exc)})
+        finally:
+            try:
+                if lyr.supports("DEFINITIONQUERY"):
+                    lyr.definitionQuery = orig_defq
+            except Exception:
+                pass
+            try:
+                arcpy.management.SelectLayerByAttribute(lyr, "CLEAR_SELECTION")
+            except Exception:
+                pass
+            try:
+                mf.camera.setExtent(orig_ext)
+            except Exception:
+                pass
+            for el, txt in orig_texts:
+                try:
+                    el.text = txt
+                except Exception:
+                    pass
+
+        return {
+            "ok": len(errors) == 0,
+            "engine": "ArcGIS Pro",
+            "layer": lyr.name,
+            "field": actual_field,
+            "out_dir": out_dir,
+            "format": ext_name,
+            "dpi": dpi,
+            "isolate": isolate,
+            "total_values": len(values),
+            "exported_count": len(exported),
+            "skipped_count": len(skipped),
+            "error_count": len(errors),
+            "exported": exported,
+            "skipped": skipped,
+            "errors": errors,
+        }
 
     if action == "save_mxd":
         out_path = req.get("out")

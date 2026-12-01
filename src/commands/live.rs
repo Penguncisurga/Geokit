@@ -320,6 +320,58 @@ pub enum LiveCommand {
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
+    /// Batch-export an Atlas / Map Series (one map per unique feature value, e.g. per Kecamatan or Desa)
+    Atlas {
+        /// Index polygon/feature layer name in Table of Contents (e.g. "Batas_Kecamatan")
+        layer: String,
+        /// Attribute field defining each atlas page (e.g. KECAMATAN, NAMOBJ, WADMKC, BLOK_ID)
+        #[arg(long)]
+        field: String,
+        /// Output directory for exported atlas maps (one file per unique value)
+        #[arg(short, long)]
+        out_dir: PathBuf,
+        /// Export format: pdf, png, or jpg (default: pdf)
+        #[arg(long, default_value = "pdf", value_parser = ["pdf", "png", "jpg"])]
+        format: String,
+        /// Export resolution in DPI (default: 300 — print-ready PerKaBIG standard)
+        #[arg(long, default_value_t = 300)]
+        dpi: u32,
+        /// Fractional padding margin around each page extent (default: 0.12 = 12% breathing room)
+        #[arg(long, default_value_t = 0.12)]
+        padding: f64,
+        /// Optional scale denominator or "auto" to snap each page to standard cartographic scales
+        #[arg(long)]
+        scale: Option<String>,
+        /// Optional title prefix (e.g. "PETA KERAWANAN LONGSOR")
+        #[arg(long)]
+        title_prefix: Option<String>,
+        /// Optional prefix prepended to each page value in the region label (e.g. "KECAMATAN ")
+        #[arg(long)]
+        region_prefix: Option<String>,
+        /// Layout text element name for the page/region label (auto-detects PerKaBIG lbl_nama_wilayah if omitted)
+        #[arg(long)]
+        region_element: Option<String>,
+        /// Layout text element name for the map title (auto-detects lbl_judul if omitted)
+        #[arg(long)]
+        title_element: Option<String>,
+        /// Filter index layer via definition query on each page so only the active feature is visible
+        #[arg(long)]
+        isolate: bool,
+        /// Optional comma-separated subset of field values to export (e.g. "Area A,Area B")
+        #[arg(long)]
+        only: Option<String>,
+        /// Optional filename prefix (e.g. "peta_kerawanan_" -> "peta_kerawanan_Area_A.pdf")
+        #[arg(long)]
+        file_prefix: Option<String>,
+        /// Optional maximum number of pages to export (useful for previewing first N pages)
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Overwrite existing exported files (default: false — Safe Mode skips existing files)
+        #[arg(long)]
+        overwrite: bool,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
 }
 
 fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
@@ -334,6 +386,7 @@ fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
     })?;
     let default_timeout = match payload.get("action").and_then(|v| v.as_str()) {
         Some("ping" | "list_layers" | "layer_info") => 30,
+        Some("atlas_export") => 1800,
         _ => 300,
     };
     let timeout_secs = std::env::var("GEOKIT_LIVE_TIMEOUT_SEC")
@@ -1000,6 +1053,54 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
             port,
             &json!({ "action": "run_gp", "tool": tool, "args": args, "add_to_map": true }),
         )?,
+        LiveCommand::Atlas {
+            layer,
+            field,
+            out_dir,
+            format,
+            dpi,
+            padding,
+            scale,
+            title_prefix,
+            region_prefix,
+            region_element,
+            title_element,
+            isolate,
+            only,
+            file_prefix,
+            limit,
+            overwrite,
+            port,
+        } => {
+            if field.trim().is_empty() {
+                bail!("--field cannot be empty.");
+            }
+            if dpi == 0 {
+                bail!("--dpi must be greater than 0.");
+            }
+            send_live_request(
+                port,
+                &json!({
+                    "action": "atlas_export",
+                    "layer": layer,
+                    "field": field,
+                    "out_dir": abs_string(&out_dir),
+                    "format": format,
+                    "dpi": dpi,
+                    "padding": padding,
+                    "scale": scale,
+                    "title_prefix": title_prefix,
+                    "region_prefix": region_prefix,
+                    "region_element": region_element,
+                    "title_element": title_element,
+                    "isolate": isolate,
+                    "only": only,
+                    "file_prefix": file_prefix,
+                    "limit": limit,
+                    "overwrite": overwrite,
+                }),
+            )?
+        }
     };
 
     println!("{}", serde_json::to_string_pretty(&resp)?);

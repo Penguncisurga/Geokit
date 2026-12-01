@@ -1687,3 +1687,104 @@ fn test_survey_blocks_and_gcp_cli() {
     assert!(gcp_dir.join("survey_gcp_icp.shp").is_file());
     assert!(gcp_dir.join("survey_gcp_icp.kml").is_file());
 }
+
+#[test]
+fn test_live_atlas_cli_validation_and_mock_tcp_bridge() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    // 1. Missing required args must fail cleanly
+    let bad = geokit_bin().args(["live", "atlas"]).output().unwrap();
+    assert!(!bad.status.success());
+
+    // 2. End-to-end wire protocol test against an ephemeral local mock bridge
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let captured: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
+    let cap_clone = Arc::clone(&captured);
+
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+        *cap_clone.lock().unwrap() = Some(req);
+        let resp = serde_json::json!({
+            "ok": true,
+            "layer": "Batas_Kecamatan",
+            "field": "WADMKC",
+            "format": "pdf",
+            "dpi": 300,
+            "total_values": 2,
+            "exported_count": 2,
+            "skipped_count": 0,
+            "error_count": 0,
+            "exported": [
+                {"value": "Area_A", "out": "atlas/peta_Area_A.pdf", "scale": 25000},
+                {"value": "Area_B", "out": "atlas/peta_Area_B.pdf", "scale": 50000}
+            ]
+        });
+        let msg = format!("{}\n", resp);
+        stream.write_all(msg.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    });
+
+    let dir = tempdir().unwrap();
+    let out_dir = dir.path().join("atlas_out");
+    let out = geokit_bin()
+        .args([
+            "live",
+            "atlas",
+            "Batas_Kecamatan",
+            "--field",
+            "WADMKC",
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            "--format",
+            "pdf",
+            "--dpi",
+            "300",
+            "--scale",
+            "auto",
+            "--region-prefix",
+            "KECAMATAN",
+            "--file-prefix",
+            "peta_",
+            "--isolate",
+            "--limit",
+            "2",
+            "--port",
+            &port.to_string(),
+        ])
+        .output()
+        .unwrap();
+    handle.join().unwrap();
+
+    assert!(
+        out.status.success(),
+        "live atlas failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let resp_json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(resp_json["exported_count"], 2);
+
+    let req = captured
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("mock bridge received request");
+    assert_eq!(req["action"], "atlas_export");
+    assert_eq!(req["layer"], "Batas_Kecamatan");
+    assert_eq!(req["field"], "WADMKC");
+    assert_eq!(req["format"], "pdf");
+    assert_eq!(req["dpi"], 300);
+    assert_eq!(req["scale"], "auto");
+    assert_eq!(req["region_prefix"], "KECAMATAN");
+    assert_eq!(req["file_prefix"], "peta_");
+    assert_eq!(req["isolate"], true);
+    assert_eq!(req["limit"], 2);
+    assert_eq!(req["overwrite"], false);
+}
