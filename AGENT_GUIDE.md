@@ -1,4 +1,4 @@
-# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.11.0`)
+# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.12.0`)
 
 > Standard Operating Procedures (SOP) for AI assistants (Claude, Antigravity, Cursor, Codex, Gemini) controlling ArcGIS Pro, ArcMap 10.x, and GDAL via **`geokit`** CLI or **`geokit mcp`** (**22 MCP tools** + 3 built-in SOP prompts).
 
@@ -88,9 +88,12 @@ geokit raster extract-points --points ./work/stasiun_utm.shp --raster ./work/dem
 ## SOP 3: Hidrologi DAS, DEM Morphometry & Peta Scan Georeferencing
 
 ```bash
-# 1. Fetch free 30m SRTM DEM & OSM vectors for any AOI (no ArcGIS required)
+# 1. Fetch free 30m SRTM DEM, OSM vectors, Sentinel-2/Landsat COGs, & ESA WorldCover 10m for any AOI (zero API keys!)
 geokit fetch dem --aoi ./work/batas_wgs84.shp --clip-aoi --epsg 32749 --out ./work/dem
 geokit fetch osm --aoi ./work/batas_wgs84.shp --layers road,river,boundary --out ./work/osm
+geokit fetch sentinel --aoi ./work/batas_wgs84.shp --start 2024-01-01 --max-cloud 10 --bands B02,B03,B04,B08,B11 --clip-aoi --out ./work/s2
+geokit fetch landsat --aoi ./work/batas_wgs84.shp --start 2024-01-01 --max-cloud 10 --bands blue,green,red,nir,swir16,lst --clip-aoi --out ./work/landsat
+geokit fetch worldcover --aoi ./work/batas_wgs84.shp --year 2021 --clip-aoi --out ./work/worldcover
 
 # 2. Watershed delineation, terrain, morphometry (TWI/TPI/Curvature), & BIG contours
 geokit hydro delineate ./work/dem/dem_aoi_clipped.tif --out ./output/das --threshold 1000

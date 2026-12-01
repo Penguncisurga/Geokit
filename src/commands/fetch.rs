@@ -46,9 +46,120 @@ pub enum FetchCommand {
         #[arg(long, default_value_t = 16)]
         max_tiles: usize,
     },
+    /// Search & download free cloud-filtered Sentinel-2 L2A COGs via Element84 Earth Search STAC API (zero API key!)
+    Sentinel {
+        /// Optional AOI polygon (.shp or .geojson) to extract bounding box automatically
+        #[arg(long)]
+        aoi: Option<PathBuf>,
+        /// Explicit WGS84 bounding box: "min_lon,min_lat,max_lon,max_lat"
+        #[arg(long)]
+        bbox: Option<String>,
+        /// Optional start date filter (YYYY-MM-DD, e.g. 2024-01-01)
+        #[arg(long)]
+        start: Option<String>,
+        /// Optional end date filter (YYYY-MM-DD, e.g. 2024-12-31)
+        #[arg(long)]
+        end: Option<String>,
+        /// Maximum scene cloud cover percentage 0-100 (default: 10.0)
+        #[arg(long, default_value_t = 10.0)]
+        max_cloud: f64,
+        /// Comma-separated bands to fetch (default: blue,green,red,nir; also B02..B12, rededge1..3, swir16, swir22, scl, visual)
+        #[arg(long, default_value = "blue,green,red,nir")]
+        bands: String,
+        /// Number of clearest scenes to download (sorted by lowest cloud cover then newest date, default: 1)
+        #[arg(long, default_value_t = 1)]
+        limit: usize,
+        /// List matching scenes without downloading rasters
+        #[arg(long)]
+        search_only: bool,
+        /// Clip downloaded bands strictly to --aoi (uses fast cloud-native GDAL /vsicurl/ windowing when available)
+        #[arg(long)]
+        clip_aoi: bool,
+        /// Optional target EPSG code when --clip-aoi is set (auto-detected from AOI .prj UTM zone if omitted)
+        #[arg(long)]
+        epsg: Option<u32>,
+        /// Print machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+        /// Output directory for downloaded GeoTIFF bands & stac_manifest.json
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Search & download free cloud-filtered Landsat Collection 2 Level-2 COGs via Microsoft Planetary Computer STAC API (zero API key!)
+    Landsat {
+        /// Optional AOI polygon (.shp or .geojson) to extract bounding box automatically
+        #[arg(long)]
+        aoi: Option<PathBuf>,
+        /// Explicit WGS84 bounding box: "min_lon,min_lat,max_lon,max_lat"
+        #[arg(long)]
+        bbox: Option<String>,
+        /// Optional start date filter (YYYY-MM-DD, e.g. 2024-01-01)
+        #[arg(long)]
+        start: Option<String>,
+        /// Optional end date filter (YYYY-MM-DD, e.g. 2024-12-31)
+        #[arg(long)]
+        end: Option<String>,
+        /// Maximum scene cloud cover percentage 0-100 (default: 10.0)
+        #[arg(long, default_value_t = 10.0)]
+        max_cloud: f64,
+        /// Optional comma-separated platforms (e.g. "landsat-8,landsat-9")
+        #[arg(long)]
+        platform: Option<String>,
+        /// Comma-separated bands to fetch (default: blue,green,red,nir,swir16,lwir11; supports B1..B7, B10/lst, qa_pixel)
+        #[arg(long, default_value = "blue,green,red,nir,swir16,lwir11")]
+        bands: String,
+        /// Number of clearest scenes to download (default: 1)
+        #[arg(long, default_value_t = 1)]
+        limit: usize,
+        /// List matching scenes without downloading rasters
+        #[arg(long)]
+        search_only: bool,
+        /// Clip downloaded bands strictly to --aoi (uses fast cloud-native GDAL /vsicurl/ windowing when available)
+        #[arg(long)]
+        clip_aoi: bool,
+        /// Optional target EPSG code when --clip-aoi is set
+        #[arg(long)]
+        epsg: Option<u32>,
+        /// Print machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+        /// Output directory for downloaded GeoTIFF bands & stac_manifest.json
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Download free 10m global land cover tiles from ESA WorldCover AWS Open Data (2021 v200 or 2020 v100, zero API key!)
+    Worldcover {
+        /// Optional AOI polygon (.shp or .geojson) to extract bounding box automatically
+        #[arg(long)]
+        aoi: Option<PathBuf>,
+        /// Explicit WGS84 bounding box: "min_lon,min_lat,max_lon,max_lat"
+        #[arg(long)]
+        bbox: Option<String>,
+        /// ESA WorldCover map year: 2021 (v200, default) or 2020 (v100)
+        #[arg(long, default_value_t = 2021)]
+        year: u16,
+        /// Maximum number of 3x3-degree tiles allowed in a single download (safety guard, default: 9)
+        #[arg(long, default_value_t = 9)]
+        max_tiles: usize,
+        /// Auto-mosaic, reproject to AOI UTM zone (or --epsg), and clip strictly to --aoi
+        #[arg(long)]
+        clip_aoi: bool,
+        /// Optional target EPSG code when --clip-aoi is set
+        #[arg(long)]
+        epsg: Option<u32>,
+        /// Print machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+        /// Output directory for downloaded ESA WorldCover 10m tiles & class legend manifest
+        #[arg(short, long)]
+        out: PathBuf,
+    },
 }
 
-fn resolve_bbox(aoi: Option<&Path>, bbox_str: Option<&str>) -> Result<(f64, f64, f64, f64)> {
+pub(crate) fn resolve_bbox(
+    aoi: Option<&Path>,
+    bbox_str: Option<&str>,
+) -> Result<(f64, f64, f64, f64)> {
     let (min_lon, min_lat, max_lon, max_lat) = if let Some(s) = bbox_str {
         let raw_parts: Vec<&str> = s.split(',').collect();
         if raw_parts.len() != 4 {
@@ -120,7 +231,7 @@ fn curl_post(url: &str, body: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-fn curl_download(url: &str, dst: &Path) -> Result<()> {
+pub(crate) fn curl_download(url: &str, dst: &Path) -> Result<()> {
     let part = dst.with_extension(format!(
         "{}.part",
         dst.extension().and_then(|e| e.to_str()).unwrap_or("tmp")
@@ -579,5 +690,89 @@ pub fn run(cmd: FetchCommand) -> Result<()> {
             );
             Ok(())
         }
+        FetchCommand::Sentinel {
+            aoi,
+            bbox,
+            start,
+            end,
+            max_cloud,
+            bands,
+            limit,
+            search_only,
+            clip_aoi,
+            epsg,
+            json,
+            out,
+        } => crate::commands::fetch_stac::run_stac_fetch(
+            "sentinel",
+            crate::commands::fetch_stac::StacFetchOptions {
+                aoi,
+                bbox,
+                start,
+                end,
+                max_cloud,
+                bands,
+                platform: None,
+                limit,
+                search_only,
+                clip_aoi,
+                epsg,
+                json_out: json,
+                out,
+            },
+        ),
+        FetchCommand::Landsat {
+            aoi,
+            bbox,
+            start,
+            end,
+            max_cloud,
+            platform,
+            bands,
+            limit,
+            search_only,
+            clip_aoi,
+            epsg,
+            json,
+            out,
+        } => crate::commands::fetch_stac::run_stac_fetch(
+            "landsat",
+            crate::commands::fetch_stac::StacFetchOptions {
+                aoi,
+                bbox,
+                start,
+                end,
+                max_cloud,
+                bands,
+                platform,
+                limit,
+                search_only,
+                clip_aoi,
+                epsg,
+                json_out: json,
+                out,
+            },
+        ),
+        FetchCommand::Worldcover {
+            aoi,
+            bbox,
+            year,
+            max_tiles,
+            clip_aoi,
+            epsg,
+            json,
+            out,
+        } => crate::commands::fetch_stac::run_worldcover_fetch(
+            crate::commands::fetch_stac::WorldcoverFetchOptions {
+                aoi,
+                bbox,
+                year,
+                max_tiles,
+                clip_aoi,
+                epsg,
+                json_out: json,
+                out,
+            },
+        ),
     }
 }

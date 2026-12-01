@@ -4,6 +4,7 @@ pub mod clean;
 pub mod daemon;
 pub mod doctor;
 pub mod fetch;
+pub mod fetch_stac;
 pub mod gp;
 pub mod hydro;
 pub mod init;

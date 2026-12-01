@@ -1788,3 +1788,207 @@ fn test_live_atlas_cli_validation_and_mock_tcp_bridge() {
     assert_eq!(req["limit"], 2);
     assert_eq!(req["overwrite"], false);
 }
+
+#[test]
+fn test_fetch_sentinel_landsat_and_worldcover_end_to_end_mock_http() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    // Spin up an ephemeral local HTTP server mocking STAC search, Planetary Computer SAS, and COG asset bytes
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let base_srv = base.clone();
+
+    let srv = thread::spawn(move || {
+        // Serve up to 8 requests (search-only + sentinel search+band + landsat sas+search+band + worldcover tile)
+        for _ in 0..7 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req_str.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+
+            let (ctype, body): (&str, Vec<u8>) = if path == "/stac/sentinel" {
+                let j = serde_json::json!({
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "id": "S2B_20240915_CLEAR",
+                            "properties": { "datetime": "2024-09-15T02:55:00Z", "eo:cloud_cover": 2.4, "platform": "sentinel-2b" },
+                            "assets": {
+                                "red": { "href": format!("{base_srv}/assets/s2_red.tif") },
+                                "nir": { "href": format!("{base_srv}/assets/s2_nir.tif") }
+                            }
+                        },
+                        {
+                            "id": "S2A_20240901_CLOUDY",
+                            "properties": { "datetime": "2024-09-01T02:55:00Z", "eo:cloud_cover": 9.8, "platform": "sentinel-2a" },
+                            "assets": {
+                                "red": { "href": format!("{base_srv}/assets/s2_red.tif") }
+                            }
+                        }
+                    ]
+                });
+                ("application/json", j.to_string().into_bytes())
+            } else if path == "/sas/landsat" {
+                (
+                    "application/json",
+                    r#"{"token":"se=2027-01-01&sig=mock_sas_ok"}"#.as_bytes().to_vec(),
+                )
+            } else if path == "/stac/landsat" {
+                let j = serde_json::json!({
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "id": "LC09_L2SP_120065_20240820",
+                            "properties": { "datetime": "2024-08-20T02:45:00Z", "eo:cloud_cover": 4.1, "platform": "landsat-9" },
+                            "assets": {
+                                "lwir11": { "href": format!("{base_srv}/assets/l9_lwir11.tif") }
+                            }
+                        }
+                    ]
+                });
+                ("application/json", j.to_string().into_bytes())
+            } else if path.starts_with("/assets/l9_lwir11.tif?se=2027-01-01&sig=mock_sas_ok")
+                || path == "/assets/s2_red.tif"
+                || path == "/v200/2021/map/ESA_WorldCover_10m_2021_v200_S09E108_Map.tif"
+            {
+                ("image/tiff", b"II*\0mock_cog_payload_bytes".to_vec())
+            } else {
+                let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found";
+                let _ = stream.write_all(resp.as_bytes());
+                continue;
+            };
+
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(hdr.as_bytes());
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+        }
+    });
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. Sentinel search-only (1 request)
+    let s_search = geokit_bin()
+        .env("GEOKIT_SENTINEL_STAC_URL", format!("{base}/stac/sentinel"))
+        .args([
+            "fetch",
+            "sentinel",
+            "--bbox",
+            "110.1,-7.1,110.3,-6.9",
+            "--start",
+            "2024-01-01",
+            "--end",
+            "2024-12-31",
+            "--max-cloud",
+            "10",
+            "--bands",
+            "B04,B08",
+            "--search-only",
+            "--json",
+            "--out",
+            root.join("s2_search").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        s_search.status.success(),
+        "sentinel search failed: {}",
+        String::from_utf8_lossy(&s_search.stderr)
+    );
+    let sj: serde_json::Value = serde_json::from_slice(&s_search.stdout).unwrap();
+    assert_eq!(sj["scenes"][0]["id"], "S2B_20240915_CLEAR");
+
+    // 2. Sentinel download (2 requests: STAC search + red band)
+    let s2_out = root.join("s2_dl");
+    let s_dl = geokit_bin()
+        .env("GEOKIT_SENTINEL_STAC_URL", format!("{base}/stac/sentinel"))
+        .args([
+            "fetch",
+            "sentinel",
+            "--bbox",
+            "110.1,-7.1,110.3,-6.9",
+            "--bands",
+            "red",
+            "--json",
+            "--out",
+            s2_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        s_dl.status.success(),
+        "sentinel download failed: {}",
+        String::from_utf8_lossy(&s_dl.stderr)
+    );
+    assert!(s2_out.join("S2B_20240915_CLEAR").join("red.tif").is_file());
+    assert!(s2_out.join("stac_manifest.json").is_file());
+
+    // 3. Landsat download with anonymous SAS signing (3 requests: SAS + STAC search + signed asset)
+    let l_out = root.join("l9_dl");
+    let l_dl = geokit_bin()
+        .env("GEOKIT_LANDSAT_STAC_URL", format!("{base}/stac/landsat"))
+        .env("GEOKIT_LANDSAT_SAS_URL", format!("{base}/sas/landsat"))
+        .args([
+            "fetch",
+            "landsat",
+            "--bbox",
+            "110.1,-7.1,110.3,-6.9",
+            "--bands",
+            "lst",
+            "--json",
+            "--out",
+            l_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        l_dl.status.success(),
+        "landsat download failed: {}",
+        String::from_utf8_lossy(&l_dl.stderr)
+    );
+    assert!(l_out
+        .join("LC09_L2SP_120065_20240820")
+        .join("lwir11.tif")
+        .is_file());
+
+    // 4. ESA WorldCover 10m download (1 request) + legend manifest
+    let wc_out = root.join("wc_dl");
+    let wc_dl = geokit_bin()
+        .env("GEOKIT_WORLDCOVER_BASE_URL", &base)
+        .args([
+            "fetch",
+            "worldcover",
+            "--bbox",
+            "110.1,-7.1,110.3,-6.9",
+            "--year",
+            "2021",
+            "--json",
+            "--out",
+            wc_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wc_dl.status.success(),
+        "worldcover download failed: {}",
+        String::from_utf8_lossy(&wc_dl.stderr)
+    );
+    assert!(wc_out.join("worldcover_2021_S09E108.tif").is_file());
+    assert!(wc_out.join("worldcover_manifest.json").is_file());
+    let wcj: serde_json::Value = serde_json::from_slice(&wc_dl.stdout).unwrap();
+    assert_eq!(wcj["classes"]["10"], "Tree cover");
+    assert_eq!(wcj["classes"]["95"], "Mangroves");
+
+    srv.join().unwrap();
+}

@@ -617,16 +617,26 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_fetch",
-            "description": "Download free public spatial data (OpenStreetMap roads/rivers/buildings/boundary/poi or 30m SRTM DEM tiles with optional auto-mosaic, UTM reproject & AOI clip) for any AOI shapefile, GeoJSON, or WGS84 bbox.",
+            "description": "Download free public spatial data with zero API keys: OpenStreetMap vectors (osm), 30m SRTM DEM (dem), cloud-filtered Sentinel-2 L2A COGs via Element84 STAC (sentinel), Landsat Collection 2 L2 COGs via Planetary Computer STAC + anonymous SAS (landsat), or 10m ESA WorldCover land cover tiles (worldcover). Supports --aoi, --bbox, --max-cloud, --search-only, and --clip-aoi.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "source": { "type": "string", "enum": ["osm", "dem"], "description": "Data source: osm or dem" },
+                    "source": { "type": "string", "enum": ["osm", "dem", "sentinel", "landsat", "worldcover"], "description": "Data source: osm, dem, sentinel, landsat, or worldcover" },
                     "aoi": { "type": "string", "description": "Optional AOI .shp or .geojson file path" },
                     "bbox": { "type": "string", "description": "Optional WGS84 bbox 'min_lon,min_lat,max_lon,max_lat'" },
                     "layers": { "type": "string", "description": "Comma-separated OSM layers: road,river,building,boundary,poi (for osm)" },
-                    "clip_aoi": { "type": "boolean", "description": "Auto-mosaic, reproject to AOI UTM zone, and clip SRTM DEM into dem_aoi_clipped.tif (for dem)" },
+                    "start": { "type": "string", "description": "Optional start date YYYY-MM-DD (for sentinel/landsat)" },
+                    "end": { "type": "string", "description": "Optional end date YYYY-MM-DD (for sentinel/landsat)" },
+                    "max_cloud": { "type": "number", "description": "Maximum cloud cover percentage 0-100 (default: 10, for sentinel/landsat)" },
+                    "bands": { "type": "string", "description": "Comma-separated bands e.g. 'blue,green,red,nir,swir16' or 'B02,B03,B04,B08' (for sentinel/landsat)" },
+                    "platform": { "type": "string", "description": "Optional Landsat platforms e.g. 'landsat-8,landsat-9' (for landsat)" },
+                    "limit": { "type": "integer", "description": "Number of clearest scenes to return/download (default: 1, for sentinel/landsat)" },
+                    "search_only": { "type": "boolean", "description": "List matching STAC scenes without downloading rasters (for sentinel/landsat)" },
+                    "year": { "type": "integer", "enum": [2020, 2021], "description": "ESA WorldCover map year: 2021 (default) or 2020 (for worldcover)" },
+                    "max_tiles": { "type": "integer", "description": "Maximum tiles allowed per download (for dem/worldcover)" },
+                    "clip_aoi": { "type": "boolean", "description": "Auto-mosaic, reproject to AOI UTM zone, and clip strictly to --aoi (uses fast /vsicurl/ COG windowing when GDAL is available)" },
                     "epsg": { "type": "integer", "description": "Optional target EPSG code override when clip_aoi is true (e.g. 32749)" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files (default: false Safe Mode)" },
                     "out": { "type": "string", "description": "Output directory path" }
                 },
                 "required": ["source", "out"]
@@ -769,6 +779,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_accuracy" => {
             !matches!(str_arg(args, "action"), Some("sample")) && str_arg(args, "out").is_none()
         }
+        "geokit_fetch" => bool_arg(args, "search_only"),
         _ => false,
     }
 }
@@ -1566,6 +1577,9 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             let (Some(src), Some(out)) = (str_arg(args, "source"), str_arg(args, "out")) else {
                 return ("Missing required arguments: source, out".into(), true);
             };
+            if bool_arg(args, "overwrite") {
+                cli_args.push("--overwrite".into());
+            }
             cli_args.extend(["fetch".into(), src.into(), "--out".into(), out.into()]);
             if let Some(aoi) = str_arg(args, "aoi") {
                 cli_args.extend(["--aoi".into(), aoi.into()]);
@@ -1576,11 +1590,41 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             if let Some(lyrs) = str_arg(args, "layers") {
                 cli_args.extend(["--layers".into(), lyrs.into()]);
             }
+            if let Some(st) = str_arg(args, "start") {
+                cli_args.extend(["--start".into(), st.into()]);
+            }
+            if let Some(en) = str_arg(args, "end") {
+                cli_args.extend(["--end".into(), en.into()]);
+            }
+            if let Some(mc) = args.get("max_cloud").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--max-cloud".into(), mc.to_string()]);
+            }
+            if let Some(b) = str_arg(args, "bands") {
+                cli_args.extend(["--bands".into(), b.into()]);
+            }
+            if let Some(p) = str_arg(args, "platform") {
+                cli_args.extend(["--platform".into(), p.into()]);
+            }
+            if let Some(lim) = args.get("limit").and_then(|v| v.as_u64()) {
+                cli_args.extend(["--limit".into(), lim.to_string()]);
+            }
+            if bool_arg(args, "search_only") {
+                cli_args.push("--search-only".into());
+            }
+            if let Some(yr) = args.get("year").and_then(|v| v.as_u64()) {
+                cli_args.extend(["--year".into(), yr.to_string()]);
+            }
+            if let Some(mt) = args.get("max_tiles").and_then(|v| v.as_u64()) {
+                cli_args.extend(["--max-tiles".into(), mt.to_string()]);
+            }
             if bool_arg(args, "clip_aoi") {
                 cli_args.push("--clip-aoi".into());
             }
             if let Some(epsg) = args.get("epsg").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--epsg".into(), epsg.to_string()]);
+            }
+            if matches!(src, "sentinel" | "landsat" | "worldcover") {
+                cli_args.push("--json".into());
             }
         }
         "geokit_webmap" => {
