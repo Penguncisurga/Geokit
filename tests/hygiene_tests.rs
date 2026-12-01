@@ -192,7 +192,7 @@ fn test_mcp_server_stdio_handshake_and_tools() {
 
     let list_resp: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 23);
 
     let call_resp: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
     assert_eq!(call_resp["result"]["isError"], false);
@@ -758,7 +758,7 @@ fn test_mcp_tools_schema_contract_integrity() {
     let line = String::from_utf8_lossy(&output.stdout);
     let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 23);
 
     let mut seen_names = HashSet::new();
     for tool in tools {
@@ -1991,4 +1991,133 @@ fn test_fetch_sentinel_landsat_and_worldcover_end_to_end_mock_http() {
     assert_eq!(wcj["classes"]["95"], "Mangroves");
 
     srv.join().unwrap();
+}
+
+#[test]
+fn test_model_ahp_cli_and_update_check_mock_http() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. Consistent AHP from --criteria + --pairs -> JSON + Markdown report + weighted-sum/calc-field snippets
+    let md_out = root.join("ahp_report.md");
+    let ahp_ok = geokit_bin()
+        .args([
+            "model",
+            "ahp",
+            "--criteria",
+            "Slope,Rainfall,Soil,LandCover",
+            "--pairs",
+            "Slope:Rainfall=2,Slope:Soil=4,Slope:LandCover=3,Rainfall:Soil=2,Rainfall:LandCover=2,Soil:LandCover=1/2",
+            "--rasters",
+            "slope.tif,rain.tif,soil.tif,lc.tif",
+            "--fields",
+            "S_LR,S_CH,S_TN,S_PL",
+            "--strict",
+            "--json",
+            "--out",
+            md_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ahp_ok.status.success(),
+        "model ahp failed: {}",
+        String::from_utf8_lossy(&ahp_ok.stderr)
+    );
+    let aj: serde_json::Value = serde_json::from_slice(&ahp_ok.stdout).unwrap();
+    assert_eq!(aj["consistent"], true);
+    assert!(aj["cr"].as_f64().unwrap() < 0.05);
+    assert!(aj["weighted_sum_inputs"]
+        .as_str()
+        .unwrap()
+        .contains("slope.tif:"));
+    assert!(aj["calc_field_expr"].as_str().unwrap().contains("* S_LR"));
+    assert!(md_out.is_file());
+
+    // 2. Inconsistent AHP with --strict MUST fail cleanly
+    let ahp_bad = geokit_bin()
+        .args([
+            "model",
+            "ahp",
+            "--criteria",
+            "A,B,C",
+            "--pairs",
+            "A:B=5,B:C=5,A:C=1/5",
+            "--strict",
+        ])
+        .output()
+        .unwrap();
+    assert!(!ahp_bad.status.success());
+
+    // 3. CSV matrix input round-trip
+    let csv_mat = root.join("ahp.csv");
+    fs::write(
+        &csv_mat,
+        "Criterion,Slope,Rain,Soil\nSlope,1,2,4\nRain,1/2,1,2\nSoil,1/4,1/2,1\n",
+    )
+    .unwrap();
+    let ahp_csv = geokit_bin()
+        .args([
+            "model",
+            "ahp",
+            "--matrix",
+            csv_mat.to_str().unwrap(),
+            "--strict",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(ahp_csv.status.success());
+    let cj: serde_json::Value = serde_json::from_slice(&ahp_csv.stdout).unwrap();
+    assert_eq!(cj["consistent"], true);
+    assert!(cj["cr"].as_f64().unwrap() < 1e-6);
+
+    // 4. `geokit update --check --json` against ephemeral local mock GitHub Releases API
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = serde_json::json!({
+                "tag_name": "v9.9.9",
+                "html_url": "https://github.com/Penguncisurga/Geokit/releases/tag/v9.9.9",
+                "assets": [
+                    { "name": "geokit-windows-x86_64.exe", "browser_download_url": "https://example.com/win.exe" },
+                    { "name": "geokit-linux-x86_64", "browser_download_url": "https://example.com/linux" },
+                    { "name": "geokit-macos-arm64", "browser_download_url": "https://example.com/mac" },
+                    { "name": "SHA256SUMS.txt", "browser_download_url": "https://example.com/SHA256SUMS.txt" }
+                ]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+    let upd = geokit_bin()
+        .env(
+            "GEOKIT_UPDATE_API_URL",
+            format!("http://127.0.0.1:{port}/latest"),
+        )
+        .args(["update", "--check", "--json"])
+        .output()
+        .unwrap();
+    srv.join().unwrap();
+    assert!(
+        upd.status.success(),
+        "update --check failed: {}",
+        String::from_utf8_lossy(&upd.stderr)
+    );
+    let uj: serde_json::Value = serde_json::from_slice(&upd.stdout).unwrap();
+    assert_eq!(uj["update_available"], true);
+    assert_eq!(uj["latest_version"], "v9.9.9");
+    assert_eq!(uj["asset_available"], true);
 }

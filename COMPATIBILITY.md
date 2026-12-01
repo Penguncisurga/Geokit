@@ -12,7 +12,8 @@ Legend:
 
 | Command | Native Rust | ArcGIS Pro | ArcMap 10.x | GDAL | Required Extension / Notes |
 | --- | :---: | :---: | :---: | :---: | --- |
-| `doctor`, `init`, `audit`, `report` | Yes | — | — | — | Pure Rust; no GIS license needed |
+| `doctor`, `init`, `audit`, `report`, `update` | Yes | — | — | — | Pure Rust; `update` checks GitHub Releases & verifies `SHA256SUMS.txt` natively before atomic self-replacement |
+| `model ahp` | Yes | — | — | — | Pure Rust Saaty AHP (eigenvector/geometric weights, $\lambda_{\max}$, CI, RI, CR `< 0.10` validation, top inconsistency hints, & ready-to-run `weighted-sum` / `calc-field` snippets) |
 | `accuracy sample\|matrix\|rmse\|roc` | Yes | — | — | — | Pure Rust validation suite: Stratified Random (`.shp`/`.kml`/`.geojson`/`.csv`), Confusion Matrix + Kappa + F1, RMSE/R²/BIG LE90/CE90, ROC-AUC + Youden's J |
 | `survey blocks\|gcp` | Yes | — | — | — | Pure Rust drone flight block grid (`.shp`/`.kml`/`.geojson`/`.csv` + `--split-kml` for DJI Pilot 2) & evenly distributed GCP/ICP planning |
 | `organize`, `sanitize`, `clean` | Yes | — | — | — | Transactional bundle rollback; protects `.gdb/*.lock` by default (`--include-gdb-locks` to override) |

@@ -1,6 +1,6 @@
-# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.12.0`)
+# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.13.0`)
 
-> Standard Operating Procedures (SOP) for AI assistants (Claude, Antigravity, Cursor, Codex, Gemini) controlling ArcGIS Pro, ArcMap 10.x, and GDAL via **`geokit`** CLI or **`geokit mcp`** (**22 MCP tools** + 3 built-in SOP prompts).
+> Standard Operating Procedures (SOP) for AI assistants (Claude, Antigravity, Cursor, Codex, Gemini) controlling ArcGIS Pro, ArcMap 10.x, and GDAL via **`geokit`** CLI or **`geokit mcp`** (**23 MCP tools** + 3 built-in SOP prompts).
 
 ## Golden Rules (Read First!)
 
@@ -35,7 +35,8 @@ geokit gp project ./work/00_2d --epsg 32749 --out ./work/01_utm
 geokit gp clip ./work/01_utm --aoi ./work/01_utm/batas_studi.shp --out ./work/02_clipped
 geokit gp repair ./work/02_clipped
 
-# 3. Score parameters & overlay (Vector path)
+# 3. Compute scientific AHP weights (validates Saaty CR < 0.10) & overlay (Vector path)
+geokit model ahp --criteria "Slope,LandCover" --pairs "Slope:LandCover=1" --fields "SKOR_LR,SKOR_PL" --strict --out ./output/ahp_report.md
 geokit gp classify ./work/02_clipped/tutupan_lahan.shp --field KELAS_PL --out-field SKOR_PL --rules "Hutan=1;Sawah=3;Permukiman=5"
 geokit gp union ./work/02_clipped/tutupan_lahan.shp ./work/02_clipped/lereng.shp --out ./work/03_union.shp
 geokit gp clean-fields ./work/03_union.shp

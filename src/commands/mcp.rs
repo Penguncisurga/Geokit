@@ -735,6 +735,27 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["action", "aoi", "out"]
             }
+        },
+        {
+            "name": "geokit_model",
+            "description": "Spatial modeling & multi-criteria decision analysis (100% Native Rust): compute AHP (Analytical Hierarchy Process) eigenvector/geometric priority weights, principal eigenvalue lambda_max, CI, Saaty RI, and Consistency Ratio (CR < 0.10), with ready-to-run raster weighted-sum and gp calc-field snippets.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["ahp"] },
+                    "criteria": { "type": "string", "description": "Comma-separated criterion names e.g. 'Slope,Rainfall,Soil,LandCover'" },
+                    "pairs": { "type": "string", "description": "Pairwise comparisons e.g. 'Slope:Rainfall=3,Slope:Soil=5,Rainfall:Soil=2' (supports fractions like 1/3)" },
+                    "matrix": { "type": "string", "description": "Optional path to pairwise matrix .csv or .json file" },
+                    "method": { "type": "string", "enum": ["eigenvector", "geometric"], "description": "Weighting algorithm (default: eigenvector)" },
+                    "cr_max": { "type": "number", "description": "Maximum Consistency Ratio threshold (default: 0.10)" },
+                    "rasters": { "type": "string", "description": "Optional comma-separated raster paths matching criteria order -> emits weighted-sum --inputs string" },
+                    "fields": { "type": "string", "description": "Optional comma-separated attribute field names matching criteria order -> emits calc-field --expr" },
+                    "out": { "type": "string", "description": "Optional report output path (.md, .json, or .csv)" },
+                    "strict": { "type": "boolean", "description": "Return error if CR >= cr_max" },
+                    "overwrite": { "type": "boolean", "description": "Overwrite existing output report file" }
+                },
+                "required": ["action"]
+            }
         }
     ]"#,
     )
@@ -780,6 +801,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
             !matches!(str_arg(args, "action"), Some("sample")) && str_arg(args, "out").is_none()
         }
         "geokit_fetch" => bool_arg(args, "search_only"),
+        "geokit_model" => str_arg(args, "out").is_none(),
         _ => false,
     }
 }
@@ -820,6 +842,7 @@ fn validate_mcp_workspace_paths(args: &Value) -> Result<(), String> {
         "gcp",
         "report",
         "multiband",
+        "matrix",
     ];
     for k in path_keys {
         if let Some(p) = str_arg(args, k) {
@@ -1851,6 +1874,47 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     }
                 }
                 _ => return (format!("Unknown survey action: {action}"), true),
+            }
+        }
+        "geokit_model" => {
+            let Some(action) = str_arg(args, "action") else {
+                return ("Missing required argument: action".into(), true);
+            };
+            if bool_arg(args, "overwrite") {
+                cli_args.push("--overwrite".into());
+            }
+            cli_args.extend(["model".into(), action.into(), "--json".into()]);
+            match action {
+                "ahp" => {
+                    if let Some(c) = str_arg(args, "criteria") {
+                        cli_args.extend(["--criteria".into(), c.into()]);
+                    }
+                    if let Some(p) = str_arg(args, "pairs") {
+                        cli_args.extend(["--pairs".into(), p.into()]);
+                    }
+                    if let Some(m) = str_arg(args, "matrix") {
+                        cli_args.extend(["--matrix".into(), m.into()]);
+                    }
+                    if let Some(md) = str_arg(args, "method") {
+                        cli_args.extend(["--method".into(), md.into()]);
+                    }
+                    if let Some(cm) = args.get("cr_max").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--cr-max".into(), cm.to_string()]);
+                    }
+                    if let Some(rs) = str_arg(args, "rasters") {
+                        cli_args.extend(["--rasters".into(), rs.into()]);
+                    }
+                    if let Some(fs) = str_arg(args, "fields") {
+                        cli_args.extend(["--fields".into(), fs.into()]);
+                    }
+                    if let Some(out) = str_arg(args, "out") {
+                        cli_args.extend(["--out".into(), out.into()]);
+                    }
+                    if bool_arg(args, "strict") {
+                        cli_args.push("--strict".into());
+                    }
+                }
+                _ => return (format!("Unknown model action: {action}"), true),
             }
         }
         _ => return (format!("Unknown tool: {name}"), true),

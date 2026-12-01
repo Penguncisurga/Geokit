@@ -15,6 +15,7 @@ use commands::hydro::HydroCommand;
 use commands::layout::LayoutCommand;
 use commands::live::LiveCommand;
 use commands::map::MapCommand;
+use commands::model::ModelCommand;
 use commands::pipeline::PipelineCommand;
 use commands::raster::RasterCommand;
 use commands::survey::SurveyCommand;
@@ -155,6 +156,26 @@ enum Commands {
     Accuracy {
         #[command(subcommand)]
         command: AccuracyCommand,
+    },
+    /// Spatial modeling & multi-criteria decision analysis (AHP pairwise weighting with Saaty CR < 0.10 validation, no ArcGIS needed)
+    Model {
+        #[command(subcommand)]
+        command: ModelCommand,
+    },
+    /// Check for and install the latest GeoKit GitHub Release with automatic SHA-256 verification
+    Update {
+        /// Check if a newer release is available without modifying the binary
+        #[arg(long)]
+        check: bool,
+        /// Install a specific release tag (e.g. v2.13.0) instead of latest
+        #[arg(long)]
+        version: Option<String>,
+        /// Reinstall even if already on the latest version
+        #[arg(long)]
+        force: bool,
+        /// Print machine-readable JSON output
+        #[arg(long)]
+        json: bool,
     },
     /// Run Spatial Quality Assurance checks (CRS uniformity, invalid geometry, NULL fields, polygon overlaps)
     Qa {
@@ -314,6 +335,13 @@ fn real_main() -> Result<()> {
             commands::pipeline::run(command, effective_propy, &cfg, effective_engine)
         }
         Commands::Accuracy { command } => commands::accuracy::run(command),
+        Commands::Model { command } => commands::model::run(command),
+        Commands::Update {
+            check,
+            version,
+            force,
+            json,
+        } => commands::update::run(check, version.as_deref(), force, json),
         Commands::Survey { command } => commands::survey::run(command),
         Commands::Qa {
             input,
