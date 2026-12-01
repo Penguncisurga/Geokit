@@ -45,7 +45,20 @@ pub enum PipelineCommand {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PipelineState {
     pipeline_name: String,
+    #[serde(default)]
+    pipeline_sha256: String,
+    #[serde(default)]
+    step_hashes: Vec<String>,
     completed_steps: BTreeSet<usize>,
+}
+
+fn step_fingerprint(step: &PipelineStep) -> String {
+    let canonical = serde_json::json!({
+        "name": step.name,
+        "args": step.args,
+        "continue_on_error": step.continue_on_error,
+    });
+    crate::commands::update::sha256_bytes(canonical.to_string().as_bytes())
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,18 +174,63 @@ fn run_pipeline(
         return Ok(());
     }
 
+    let pipeline_sha256 = crate::commands::update::sha256_bytes(raw.as_bytes());
+    let current_step_hashes: Vec<String> = pipeline.steps.iter().map(step_fingerprint).collect();
+
     let state_path = state_file_for(file);
     let mut state = if resume && state_path.is_file() {
-        fs::read_to_string(&state_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<PipelineState>(&s).ok())
-            .unwrap_or_else(|| PipelineState {
-                pipeline_name: pipeline.name.clone(),
-                completed_steps: BTreeSet::new(),
-            })
+        let state_raw = fs::read_to_string(&state_path).with_context(|| {
+            format!(
+                "Failed to read pipeline checkpoint {}",
+                state_path.display()
+            )
+        })?;
+        let mut loaded: PipelineState = serde_json::from_str(&state_raw).with_context(|| {
+            format!(
+                "Corrupted pipeline checkpoint '{}'. Re-run without --resume to start fresh.",
+                state_path.display()
+            )
+        })?;
+        if !loaded.completed_steps.is_empty() {
+            if loaded.step_hashes.is_empty() {
+                bail!(
+                    "Cannot safely resume from legacy checkpoint '{}' (missing step integrity hashes). Re-run without --resume to execute cleanly.",
+                    state_path.display()
+                );
+            }
+            if loaded.pipeline_name != pipeline.name {
+                bail!(
+                    "Cannot resume: pipeline name changed ('{}' -> '{}'). Re-run without --resume to start fresh.",
+                    loaded.pipeline_name,
+                    pipeline.name
+                );
+            }
+            for &idx in &loaded.completed_steps {
+                let prev_h = loaded.step_hashes.get(idx);
+                let cur_h = current_step_hashes.get(idx);
+                if prev_h.is_none() || prev_h != cur_h {
+                    let cur_name = pipeline
+                        .steps
+                        .get(idx)
+                        .map(|s| s.name.as_str())
+                        .unwrap_or("<removed>");
+                    bail!(
+                        "Cannot resume: previously completed step {} ('{}') changed or was reordered since checkpoint was saved. Re-run without --resume to execute cleanly from step 1.",
+                        idx + 1,
+                        cur_name
+                    );
+                }
+            }
+        }
+        // Keep stored hashes synced for any newly edited *uncompleted* steps
+        loaded.pipeline_sha256 = pipeline_sha256;
+        loaded.step_hashes = current_step_hashes;
+        loaded
     } else {
         PipelineState {
             pipeline_name: pipeline.name.clone(),
+            pipeline_sha256,
+            step_hashes: current_step_hashes,
             completed_steps: BTreeSet::new(),
         }
     };

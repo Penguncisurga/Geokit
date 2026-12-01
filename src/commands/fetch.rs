@@ -72,6 +72,9 @@ pub enum FetchCommand {
         /// List matching scenes without downloading rasters
         #[arg(long)]
         search_only: bool,
+        /// Allow selecting/downloading scenes missing some requested bands (marked partial=true in manifest)
+        #[arg(long)]
+        allow_partial: bool,
         /// Clip downloaded bands strictly to --aoi (uses fast cloud-native GDAL /vsicurl/ windowing when available)
         #[arg(long)]
         clip_aoi: bool,
@@ -114,6 +117,9 @@ pub enum FetchCommand {
         /// List matching scenes without downloading rasters
         #[arg(long)]
         search_only: bool,
+        /// Allow selecting/downloading scenes missing some requested bands (marked partial=true in manifest)
+        #[arg(long)]
+        allow_partial: bool,
         /// Clip downloaded bands strictly to --aoi (uses fast cloud-native GDAL /vsicurl/ windowing when available)
         #[arg(long)]
         clip_aoi: bool,
@@ -699,6 +705,7 @@ pub fn run(cmd: FetchCommand) -> Result<()> {
             bands,
             limit,
             search_only,
+            allow_partial,
             clip_aoi,
             epsg,
             json,
@@ -715,6 +722,7 @@ pub fn run(cmd: FetchCommand) -> Result<()> {
                 platform: None,
                 limit,
                 search_only,
+                allow_partial,
                 clip_aoi,
                 epsg,
                 json_out: json,
@@ -731,6 +739,7 @@ pub fn run(cmd: FetchCommand) -> Result<()> {
             bands,
             limit,
             search_only,
+            allow_partial,
             clip_aoi,
             epsg,
             json,
@@ -747,6 +756,7 @@ pub fn run(cmd: FetchCommand) -> Result<()> {
                 platform,
                 limit,
                 search_only,
+                allow_partial,
                 clip_aoi,
                 epsg,
                 json_out: json,

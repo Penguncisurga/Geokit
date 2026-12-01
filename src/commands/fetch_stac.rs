@@ -26,6 +26,7 @@ pub struct StacFetchOptions {
     pub platform: Option<String>,
     pub limit: usize,
     pub search_only: bool,
+    pub allow_partial: bool,
     pub clip_aoi: bool,
     pub epsg: Option<u32>,
     pub json_out: bool,
@@ -51,69 +52,157 @@ pub struct StacSceneSummary {
     pub cloud_cover: f64,
     pub platform: String,
     pub assets: Vec<(String, String)>,
+    pub missing_bands: Vec<String>,
 }
 
-fn validate_iso_date(raw: &str, flag: &str) -> Result<String> {
-    let s = raw.trim();
-    if s.is_empty() {
-        bail!("{flag} cannot be empty.");
-    }
-    // Accept YYYY-MM-DD or full RFC3339 timestamp
-    if s.len() == 10 {
-        let b = s.as_bytes();
-        let valid = b[4] == b'-'
-            && b[7] == b'-'
-            && b[0..4].iter().all(|c| c.is_ascii_digit())
-            && b[5..7].iter().all(|c| c.is_ascii_digit())
-            && b[8..10].iter().all(|c| c.is_ascii_digit());
-        if !valid {
-            bail!("Invalid date '{s}' for {flag}. Expected YYYY-MM-DD (e.g. 2024-06-01).");
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
         }
-        return Ok(s.to_string());
+        _ => 0,
     }
-    if s.contains('T') && s.len() >= 19 {
-        return Ok(s.to_string());
+}
+
+/// Converts a validated Gregorian calendar date + UTC time into Unix epoch seconds
+/// (Howard Hinnant's exact civil-from-days algorithm) for strict chronological comparison.
+fn civil_to_epoch_secs(year: i32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> i64 {
+    let y = year as i64 - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    days * 86_400 + (hour as i64) * 3600 + (min as i64) * 60 + (sec as i64)
+}
+
+/// Strictly validates either a calendar date (`YYYY-MM-DD`) or RFC 3339 timestamp
+/// (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|[+-]HH:MM)`), returning `(normalized_rfc3339, utc_epoch_secs)`.
+fn parse_iso_date_or_rfc3339(raw: &str, flag: &str, end_of_day: bool) -> Result<(String, i64)> {
+    let s = raw.trim();
+    if s.len() < 10 {
+        bail!("Invalid date '{s}' for {flag}. Expected YYYY-MM-DD or RFC 3339 timestamp (e.g. 2024-06-01 or 2024-06-01T00:00:00Z).");
     }
-    bail!("Invalid date '{s}' for {flag}. Expected YYYY-MM-DD (e.g. 2024-06-01).");
+    let date_part = &s[..10];
+    let db = date_part.as_bytes();
+    if db[4] != b'-'
+        || db[7] != b'-'
+        || !db[0..4].iter().all(|c| c.is_ascii_digit())
+        || !db[5..7].iter().all(|c| c.is_ascii_digit())
+        || !db[8..10].iter().all(|c| c.is_ascii_digit())
+    {
+        bail!("Invalid date '{s}' for {flag}. Expected YYYY-MM-DD (e.g. 2024-06-01).");
+    }
+    let year: i32 = date_part[0..4].parse()?;
+    let month: u32 = date_part[5..7].parse()?;
+    let day: u32 = date_part[8..10].parse()?;
+    if !(1900..=2100).contains(&year) {
+        bail!("Year {year} out of valid range (1900..=2100) for {flag}.");
+    }
+    let max_day = days_in_month(year, month);
+    if !(1..=12).contains(&month) || day < 1 || day > max_day {
+        bail!("Invalid calendar date '{date_part}' for {flag} (month {month}, day {day}).");
+    }
+
+    if s.len() == 10 {
+        let (h, mi, sc) = if end_of_day { (23, 59, 59) } else { (0, 0, 0) };
+        let norm = format!("{date_part}T{h:02}:{mi:02}:{sc:02}Z");
+        let epoch = civil_to_epoch_secs(year, month, day, h, mi, sc);
+        return Ok((norm, epoch));
+    }
+
+    let rest = &s[10..];
+    if !rest.starts_with('T') && !rest.starts_with('t') {
+        bail!("Invalid RFC 3339 timestamp '{s}' for {flag}: expected 'T' separator after date.");
+    }
+    let time_tz = &rest[1..];
+    if time_tz.len() < 9 {
+        bail!("Invalid RFC 3339 timestamp '{s}' for {flag}: expected HH:MM:SSZ or HH:MM:SS±HH:MM.");
+    }
+    let tb = time_tz.as_bytes();
+    if tb[2] != b':'
+        || tb[5] != b':'
+        || !tb[0..2].iter().all(|c| c.is_ascii_digit())
+        || !tb[3..5].iter().all(|c| c.is_ascii_digit())
+        || !tb[6..8].iter().all(|c| c.is_ascii_digit())
+    {
+        bail!("Invalid RFC 3339 time component in '{s}' for {flag}.");
+    }
+    let hour: u32 = time_tz[0..2].parse()?;
+    let min: u32 = time_tz[3..5].parse()?;
+    let sec: u32 = time_tz[6..8].parse()?;
+    if hour > 23 || min > 59 || sec > 59 {
+        bail!("Invalid RFC 3339 clock time {hour:02}:{min:02}:{sec:02} in '{s}' for {flag}.");
+    }
+
+    let mut idx = 8usize;
+    if time_tz.as_bytes().get(idx) == Some(&b'.') {
+        idx += 1;
+        let frac_start = idx;
+        while idx < time_tz.len() && time_tz.as_bytes()[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx == frac_start {
+            bail!("Invalid fractional seconds in RFC 3339 timestamp '{s}' for {flag}.");
+        }
+    }
+
+    let tz = &time_tz[idx..];
+    let offset_secs: i64 = if tz == "Z" || tz == "z" {
+        0
+    } else if tz.len() == 6 && (tz.starts_with('+') || tz.starts_with('-')) {
+        let sign = if tz.starts_with('+') { 1i64 } else { -1i64 };
+        let tzb = tz.as_bytes();
+        if tzb[3] != b':'
+            || !tzb[1..3].iter().all(|c| c.is_ascii_digit())
+            || !tzb[4..6].iter().all(|c| c.is_ascii_digit())
+        {
+            bail!("Invalid timezone offset '{tz}' in '{s}' for {flag}.");
+        }
+        let oh: u32 = tz[1..3].parse()?;
+        let om: u32 = tz[4..6].parse()?;
+        if oh > 23 || om > 59 {
+            bail!("Timezone offset '{tz}' out of range in '{s}' for {flag}.");
+        }
+        sign * ((oh as i64) * 3600 + (om as i64) * 60)
+    } else {
+        bail!(
+            "Invalid or missing RFC 3339 timezone in '{s}' for {flag} (expected 'Z' or '+HH:MM'/'-HH:MM')."
+        );
+    };
+
+    let utc_epoch = civil_to_epoch_secs(year, month, day, hour, min, sec) - offset_secs;
+    Ok((s.to_string(), utc_epoch))
 }
 
 pub fn build_stac_datetime(start: Option<&str>, end: Option<&str>) -> Result<Option<String>> {
     match (start, end) {
         (None, None) => Ok(None),
         (Some(s), Some(e)) => {
-            let s_ok = validate_iso_date(s, "--start")?;
-            let e_ok = validate_iso_date(e, "--end")?;
-            let s_ts = if s_ok.len() == 10 {
-                format!("{s_ok}T00:00:00Z")
-            } else {
-                s_ok
-            };
-            let e_ts = if e_ok.len() == 10 {
-                format!("{e_ok}T23:59:59Z")
-            } else {
-                e_ok
-            };
-            if s_ts > e_ts {
+            let (s_ts, s_ep) = parse_iso_date_or_rfc3339(s, "--start", false)?;
+            let (e_ts, e_ep) = parse_iso_date_or_rfc3339(e, "--end", true)?;
+            if s_ep > e_ep {
                 bail!("--start ({s}) must be on or before --end ({e}).");
             }
             Ok(Some(format!("{s_ts}/{e_ts}")))
         }
         (Some(s), None) => {
-            let s_ok = validate_iso_date(s, "--start")?;
-            let s_ts = if s_ok.len() == 10 {
-                format!("{s_ok}T00:00:00Z")
-            } else {
-                s_ok
-            };
+            let (s_ts, _) = parse_iso_date_or_rfc3339(s, "--start", false)?;
             Ok(Some(format!("{s_ts}/..")))
         }
         (None, Some(e)) => {
-            let e_ok = validate_iso_date(e, "--end")?;
-            let e_ts = if e_ok.len() == 10 {
-                format!("{e_ok}T23:59:59Z")
-            } else {
-                e_ok
-            };
+            let (e_ts, _) = parse_iso_date_or_rfc3339(e, "--end", true)?;
             Ok(Some(format!("../{e_ts}")))
         }
     }
@@ -242,16 +331,17 @@ pub fn parse_and_rank_stac_items(
 
         let assets_obj = feat.get("assets").and_then(|v| v.as_object());
         let mut resolved_assets = Vec::new();
-        if let Some(amap) = assets_obj {
-            for &band in requested_bands {
-                if let Some(href) = amap
-                    .get(band)
-                    .and_then(|a| a.get("href"))
-                    .and_then(|h| h.as_str())
-                {
-                    let final_url = sign_url_with_sas(href, sas_token);
-                    resolved_assets.push((band.to_string(), final_url));
-                }
+        let mut missing_bands = Vec::new();
+        for &band in requested_bands {
+            if let Some(href) = assets_obj
+                .and_then(|amap| amap.get(band))
+                .and_then(|a| a.get("href"))
+                .and_then(|h| h.as_str())
+            {
+                let final_url = sign_url_with_sas(href, sas_token);
+                resolved_assets.push((band.to_string(), final_url));
+            } else {
+                missing_bands.push(band.to_string());
             }
         }
         scenes.push(StacSceneSummary {
@@ -260,18 +350,43 @@ pub fn parse_and_rank_stac_items(
             cloud_cover,
             platform,
             assets: resolved_assets,
+            missing_bands,
         });
     }
 
-    // Sort deterministically: lowest cloud cover first, then most recent acquisition date
+    // Sort deterministically: complete scenes (fewest missing bands) first, then lowest cloud cover, then newest date
     scenes.sort_by(|a, b| {
-        a.cloud_cover
-            .partial_cmp(&b.cloud_cover)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        a.missing_bands
+            .len()
+            .cmp(&b.missing_bands.len())
+            .then_with(|| {
+                a.cloud_cover
+                    .partial_cmp(&b.cloud_cover)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then_with(|| b.datetime.cmp(&a.datetime))
             .then_with(|| a.id.cmp(&b.id))
     });
     Ok(scenes)
+}
+
+/// Checks whether an existing local raster file has a valid TIFF/GeoTIFF/BigTIFF magic header.
+pub fn is_valid_geotiff(path: &Path) -> bool {
+    let Ok(mut fh) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = fh.metadata() else {
+        return false;
+    };
+    if meta.len() < 8 {
+        return false;
+    }
+    let mut magic = [0u8; 4];
+    use std::io::Read;
+    if fh.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    matches!(&magic, b"II*\0" | b"MM\0*" | b"II+\0" | b"MM\0+")
 }
 
 pub fn sign_url_with_sas(href: &str, sas_token: Option<&str>) -> String {
@@ -590,8 +705,8 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
     }
 
     let raw_resp = curl_post_json(&stac_url, &body)?;
-    let mut scenes = parse_and_rank_stac_items(&raw_resp, &bands, sas_token.as_deref())?;
-    if scenes.is_empty() {
+    let all_scenes = parse_and_rank_stac_items(&raw_resp, &bands, sas_token.as_deref())?;
+    if all_scenes.is_empty() {
         bail!(
             "No {collection} scenes found matching bbox ({:.4},{:.4},{:.4},{:.4}) with cloud cover <= {:.1}%{}. Try raising --max-cloud or widening --start/--end.",
             bbox.0,
@@ -606,11 +721,45 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
         );
     }
 
+    let mut scenes: Vec<StacSceneSummary> = if opts.allow_partial {
+        all_scenes
+            .iter()
+            .filter(|s| !s.assets.is_empty())
+            .cloned()
+            .collect()
+    } else {
+        all_scenes
+            .iter()
+            .filter(|s| s.missing_bands.is_empty())
+            .cloned()
+            .collect()
+    };
+
+    if scenes.is_empty() {
+        let best = &all_scenes[0];
+        if opts.allow_partial {
+            bail!(
+                "None of the {} matching {collection} scene(s) contained any of the requested bands ({}).",
+                all_scenes.len(),
+                bands.join(",")
+            );
+        }
+        bail!(
+            "Found {} {collection} scene(s), but NONE contain all requested bands ({}). Best candidate '{}' is missing: [{}]. Adjust --bands or pass --allow-partial to allow incomplete scenes.",
+            all_scenes.len(),
+            bands.join(","),
+            best.id,
+            best.missing_bands.join(", ")
+        );
+    }
+
     scenes.truncate(opts.limit);
+    let any_partial = scenes.iter().any(|s| !s.missing_bands.is_empty());
 
     if opts.search_only {
         let report = json!({
             "ok": true,
+            "partial": any_partial,
             "source": sensor,
             "collection": collection,
             "search_only": true,
@@ -622,20 +771,27 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
                 "datetime": s.datetime,
                 "cloud_cover": s.cloud_cover,
                 "platform": s.platform,
+                "complete": s.missing_bands.is_empty(),
                 "available_requested_bands": s.assets.iter().map(|(b, _)| b).collect::<Vec<_>>(),
+                "missing_bands": s.missing_bands,
             })).collect::<Vec<_>>(),
         });
         if opts.json_out {
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else {
             println!(
-                "{} Found {} top scene(s) (sorted by lowest cloud cover):",
+                "{} Found {} top scene(s) (sorted by band completeness & lowest cloud cover):",
                 "[OK]".green().bold(),
                 scenes.len()
             );
             for (i, s) in scenes.iter().enumerate() {
+                let missing_note = if s.missing_bands.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | MISSING: {}", s.missing_bands.join(","))
+                };
                 println!(
-                    "  {}. {} | {} | cloud: {:.2}% | bands: {}",
+                    "  {}. {} | {} | cloud: {:.2}% | bands: {}{}",
                     i + 1,
                     s.id,
                     s.datetime,
@@ -644,7 +800,8 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
                         .iter()
                         .map(|(b, _)| b.as_str())
                         .collect::<Vec<_>>()
-                        .join(",")
+                        .join(","),
+                    missing_note
                 );
             }
         }
@@ -694,8 +851,10 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
                     } else {
                         let raw_tmp = scene_dir.join(format!("_{band}_raw.tif"));
                         curl_download(url, &raw_tmp)?;
-                        clip_and_reproject_local(&raw_tmp, aoi_path, target_epsg, &dst)?;
+                        let clip_res =
+                            clip_and_reproject_local(&raw_tmp, aoi_path, target_epsg, &dst);
                         let _ = fs::remove_file(&raw_tmp);
+                        clip_res?;
                     }
                 }
             } else {
@@ -715,13 +874,16 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
             "datetime": scene.datetime,
             "cloud_cover": scene.cloud_cover,
             "platform": scene.platform,
+            "complete": scene.missing_bands.is_empty(),
+            "missing_bands": scene.missing_bands,
             "dir": scene_dir.to_string_lossy(),
             "files": band_files,
         }));
     }
 
     let manifest = json!({
-        "ok": true,
+        "ok": !any_partial,
+        "partial": any_partial,
         "source": sensor,
         "collection": collection,
         "bbox": [bbox.0, bbox.1, bbox.2, bbox.3],
@@ -738,6 +900,13 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
     if opts.json_out {
         println!("{}", serde_json::to_string_pretty(&manifest)?);
     } else {
+        if any_partial {
+            eprintln!(
+                "{} Partial download (--allow-partial): some requested bands were missing; see missing_bands in {}",
+                "[WARN]".yellow().bold(),
+                manifest_path.display()
+            );
+        }
         println!(
             "{} Downloaded {} {} scene(s) -> {} (manifest: {})",
             "[OK]".green().bold(),
@@ -778,12 +947,26 @@ pub fn run_worldcover_fetch(opts: WorldcoverFetchOptions) -> Result<()> {
             .out
             .join(format!("worldcover_{}_{tile}.tif", opts.year));
         if dst.is_file() && !overwrite {
-            if !opts.json_out {
-                println!(
-                    "{} Reusing existing WorldCover tile -> {}",
-                    "[fetch worldcover]".cyan().bold(),
+            if is_valid_geotiff(&dst) {
+                if !opts.json_out {
+                    println!(
+                        "{} Reusing verified WorldCover tile -> {}",
+                        "[fetch worldcover]".cyan().bold(),
+                        dst.display()
+                    );
+                }
+            } else {
+                eprintln!(
+                    "{} Existing tile '{}' failed GeoTIFF header check; re-downloading cleanly...",
+                    "[WARN]".yellow().bold(),
                     dst.display()
                 );
+                let _ = fs::remove_file(&dst);
+                curl_download(url, &dst)?;
+                if !is_valid_geotiff(&dst) {
+                    let _ = fs::remove_file(&dst);
+                    bail!("Downloaded WorldCover tile {tile} is not a valid GeoTIFF.");
+                }
             }
         } else {
             if !opts.json_out {
@@ -794,6 +977,10 @@ pub fn run_worldcover_fetch(opts: WorldcoverFetchOptions) -> Result<()> {
                 );
             }
             curl_download(url, &dst)?;
+            if !is_valid_geotiff(&dst) {
+                let _ = fs::remove_file(&dst);
+                bail!("Downloaded WorldCover tile {tile} is not a valid GeoTIFF.");
+            }
         }
         downloaded.push(dst);
     }
@@ -826,6 +1013,7 @@ pub fn run_worldcover_fetch(opts: WorldcoverFetchOptions) -> Result<()> {
                 ])
                 .status()?;
             if !st.success() {
+                let _ = fs::remove_file(&merged_tmp);
                 bail!("Auto-mosaic failed for ESA WorldCover tiles.");
             }
             merged_tmp.clone()
@@ -833,8 +1021,9 @@ pub fn run_worldcover_fetch(opts: WorldcoverFetchOptions) -> Result<()> {
             downloaded[0].clone()
         };
 
-        clip_and_reproject_local(&working, aoi_path, target_epsg, &clipped_out)?;
+        let clip_res = clip_and_reproject_local(&working, aoi_path, target_epsg, &clipped_out);
         let _ = fs::remove_file(&merged_tmp);
+        clip_res?;
         clipped_path = Some(clipped_out);
     }
 
@@ -914,6 +1103,23 @@ mod tests {
         );
         assert!(build_stac_datetime(Some("2025-01-01"), Some("2024-01-01")).is_err());
         assert!(build_stac_datetime(Some("bad-date"), None).is_err());
+        // Strict Gregorian calendar & RFC 3339 checks (audit P2)
+        assert!(build_stac_datetime(Some("2024-02-29"), None).is_ok()); // leap year
+        assert!(build_stac_datetime(Some("2023-02-29"), None).is_err()); // non-leap year
+        assert!(build_stac_datetime(Some("2024-99-99"), None).is_err());
+        assert!(build_stac_datetime(Some("2024-04-31"), None).is_err());
+        assert!(build_stac_datetime(Some("2024-06-01T25:00:00Z"), None).is_err());
+        assert!(build_stac_datetime(Some("2024-06-01T12:00:00"), None).is_err()); // missing tz
+        assert!(build_stac_datetime(
+            Some("2024-06-01T10:00:00+07:00"),
+            Some("2024-06-01T02:00:00Z")
+        )
+        .is_err()); // 03:00Z > 02:00Z
+        assert!(build_stac_datetime(
+            Some("2024-06-01T09:00:00+07:00"),
+            Some("2024-06-01T02:00:00Z")
+        )
+        .is_ok()); // 02:00Z == 02:00Z
     }
 
     #[test]

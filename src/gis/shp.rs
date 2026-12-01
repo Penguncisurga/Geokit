@@ -652,6 +652,7 @@ fn write_shp_header(shape_type: i32, len_bytes: usize, bbox: [f64; 4]) -> Vec<u8
 
 fn write_dbf_and_prj_wgs84(shp_path: &Path, rows: &[Map<String, Value>]) -> Result<()> {
     let mut cols: Vec<(String, String, u8, u8)> = Vec::new(); // (orig_key, dbf_name, type, len)
+    let mut used_dbf_names = std::collections::HashSet::new();
     for k in rows[0].keys() {
         let is_num = rows
             .iter()
@@ -660,13 +661,22 @@ fn write_dbf_and_prj_wgs84(shp_path: &Path, rows: &[Map<String, Value>]) -> Resu
             && rows
                 .iter()
                 .any(|r| matches!(r.get(k), Some(Value::Number(n)) if !n.is_i64() && !n.is_u64()));
-        let mut dbf_name: String = k
+        let mut base_name: String = k
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
             .take(10)
             .collect();
-        if dbf_name.is_empty() {
-            dbf_name = "FIELD".into();
+        if base_name.is_empty() {
+            base_name = "FIELD".into();
+        }
+        // Deduplicate DBF 10-character column names so truncated keys never collide
+        let mut dbf_name = base_name.clone();
+        let mut suffix_n = 1usize;
+        while !used_dbf_names.insert(dbf_name.to_ascii_uppercase()) {
+            let suf = format!("_{suffix_n}");
+            let keep = 10usize.saturating_sub(suf.len());
+            dbf_name = format!("{}{}", &base_name[..base_name.len().min(keep)], suf);
+            suffix_n += 1;
         }
         let max_str = rows
             .iter()
@@ -680,12 +690,12 @@ fn write_dbf_and_prj_wgs84(shp_path: &Path, rows: &[Map<String, Value>]) -> Resu
             .unwrap_or(16);
         let (ftype, flen) = if is_num {
             if is_float {
-                (b'F', 18u8)
+                (b'F', 19u8)
             } else {
-                (b'N', 12u8)
+                (b'N', (max_str.clamp(12, 18)) as u8)
             }
         } else {
-            (b'C', (max_str.clamp(8, 128)) as u8)
+            (b'C', (max_str.clamp(8, 254)) as u8)
         };
         cols.push((k.clone(), dbf_name, ftype, flen));
     }
@@ -1067,5 +1077,31 @@ mod tests {
         let (min_lon, min_lat, max_lon, max_lat) = read_wgs84_bbox(&shp_path).unwrap();
         assert!((min_lon - 109.5).abs() < 1e-6 && (max_lon - 109.5).abs() < 1e-6);
         assert!(min_lat.abs() < 1e-6 && max_lat.abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_dbf_writer_deduplicates_10char_column_collisions_and_preserves_long_strings() {
+        let dir = tempdir().unwrap();
+        let shp = dir.path().join("dedup_cols.shp");
+        let mut row = Map::new();
+        row.insert("LONG_COLUMN_ALPHA".into(), Value::String("first".into()));
+        row.insert("LONG_COLUMN_BETA".into(), Value::String("second".into()));
+        let long_text = "x".repeat(180);
+        row.insert("DESCRIPTION".into(), Value::String(long_text.clone()));
+        write_point_shapefile_wgs84(&shp, &[(110.2, -7.0)], &[row]).unwrap();
+
+        let recs = read_dbf_records(&shp.with_extension("dbf")).unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(
+            recs[0].len(),
+            3,
+            "Duplicate 10-char DBF names must not overwrite each other"
+        );
+        assert_eq!(
+            recs[0].get("DESCRIPTIO").and_then(|v| v.as_str()),
+            Some(long_text.as_str())
+        );
+        let vals: Vec<&str> = recs[0].values().filter_map(|v| v.as_str()).collect();
+        assert!(vals.contains(&"first") && vals.contains(&"second"));
     }
 }

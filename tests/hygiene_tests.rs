@@ -2121,3 +2121,202 @@ fn test_model_ahp_cli_and_update_check_mock_http() {
     assert_eq!(uj["latest_version"], "v9.9.9");
     assert_eq!(uj["asset_available"], true);
 }
+
+#[test]
+fn test_audit_hardening_pipeline_resume_hash_and_stac_completeness_and_worldcover_magic() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. P1 Pipeline --resume MUST reject when a previously completed step was modified
+    let pipe = root.join("audit_pipe.toml");
+    fs::write(
+        &pipe,
+        r#"
+name = "Audit Resume Integrity"
+
+[[steps]]
+name = "Step 1"
+args = ["doctor", "--json"]
+
+[[steps]]
+name = "Step 2 fails"
+args = ["audit", "nonexistent_dir_xyz_999"]
+"#,
+    )
+    .unwrap();
+
+    let run1 = geokit_bin()
+        .args(["pipeline", "run", pipe.to_str().unwrap(), "--no-hot"])
+        .output()
+        .unwrap();
+    assert!(!run1.status.success());
+    assert!(root.join("audit_pipe.toml.state.json").is_file());
+
+    // Edit Step 1 (index 0, which is recorded as completed) -> --resume MUST fail!
+    fs::write(
+        &pipe,
+        r#"
+name = "Audit Resume Integrity"
+
+[[steps]]
+name = "Step 1 MODIFIED"
+args = ["audit", "."]
+
+[[steps]]
+name = "Step 2 fixed"
+args = ["doctor", "--json"]
+"#,
+    )
+    .unwrap();
+    let bad_resume = geokit_bin()
+        .args([
+            "pipeline",
+            "run",
+            pipe.to_str().unwrap(),
+            "--resume",
+            "--no-hot",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_resume.status.success());
+    let stderr_r = String::from_utf8_lossy(&bad_resume.stderr);
+    assert!(
+        stderr_r.contains("changed or was reordered"),
+        "Expected resume tamper error, got: {stderr_r}"
+    );
+
+    // 2. P1 STAC missing bands rejected by default, allowed explicitly with --allow-partial (ok=false, partial=true)
+    //    + WorldCover corrupt local tile auto re-downloaded cleanly
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let base_srv = base.clone();
+
+    let srv = thread::spawn(move || {
+        // 4 requests: STAC incomplete reject + STAC allow-partial + red asset + WorldCover valid GeoTIFF
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&buf[..n]);
+            let path = req_str
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (ctype, body): (&str, Vec<u8>) = if path == "/stac/incomplete" {
+                let j = serde_json::json!({
+                    "type": "FeatureCollection",
+                    "features": [{
+                        "id": "S2A_PARTIAL_ONLY",
+                        "properties": { "datetime": "2024-09-01T02:55:00Z", "eo:cloud_cover": 1.0, "platform": "sentinel-2a" },
+                        "assets": { "red": { "href": format!("{base_srv}/assets/red.tif") } }
+                    }]
+                });
+                ("application/json", j.to_string().into_bytes())
+            } else if path == "/assets/red.tif"
+                || path == "/v200/2021/map/ESA_WorldCover_10m_2021_v200_S09E108_Map.tif"
+            {
+                ("image/tiff", b"II*\0valid_geotiff_header_bytes".to_vec())
+            } else {
+                let r = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found";
+                let _ = stream.write_all(r.as_bytes());
+                continue;
+            };
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(hdr.as_bytes());
+            let _ = stream.write_all(&body);
+            let _ = stream.flush();
+        }
+    });
+
+    // Strict default rejects scene missing requested 'nir' band
+    let s_reject = geokit_bin()
+        .env(
+            "GEOKIT_SENTINEL_STAC_URL",
+            format!("{base}/stac/incomplete"),
+        )
+        .args([
+            "fetch",
+            "sentinel",
+            "--bbox",
+            "110.1,-7.1,110.3,-6.9",
+            "--bands",
+            "red,nir",
+            "--out",
+            root.join("s_reject").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!s_reject.status.success());
+    assert!(String::from_utf8_lossy(&s_reject.stderr).contains("missing: [nir]"));
+
+    // With --allow-partial, succeeds and explicitly marks partial=true, ok=false, missing_bands=["nir"]
+    let s_part_dir = root.join("s_partial");
+    let s_part = geokit_bin()
+        .env(
+            "GEOKIT_SENTINEL_STAC_URL",
+            format!("{base}/stac/incomplete"),
+        )
+        .args([
+            "fetch",
+            "sentinel",
+            "--bbox",
+            "110.1,-7.1,110.3,-6.9",
+            "--bands",
+            "red,nir",
+            "--allow-partial",
+            "--json",
+            "--out",
+            s_part_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        s_part.status.success(),
+        "partial fetch failed: {}",
+        String::from_utf8_lossy(&s_part.stderr)
+    );
+    let pj: serde_json::Value = serde_json::from_slice(&s_part.stdout).unwrap();
+    assert_eq!(pj["partial"], true);
+    assert_eq!(pj["ok"], false);
+    assert_eq!(pj["scenes"][0]["missing_bands"][0], "nir");
+
+    // Pre-seed a corrupt WorldCover file -> must detect invalid GeoTIFF magic and re-download cleanly!
+    let wc_dir = root.join("wc_corrupt");
+    fs::create_dir_all(&wc_dir).unwrap();
+    let wc_tile = wc_dir.join("worldcover_2021_S09E108.tif");
+    fs::write(&wc_tile, b"NOT_A_TIFF_GARBAGE").unwrap();
+    let wc_ok = geokit_bin()
+        .env("GEOKIT_WORLDCOVER_BASE_URL", &base)
+        .args([
+            "fetch",
+            "worldcover",
+            "--bbox",
+            "110.1,-7.1,110.3,-6.9",
+            "--year",
+            "2021",
+            "--json",
+            "--out",
+            wc_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wc_ok.status.success(),
+        "worldcover recovery failed: {}",
+        String::from_utf8_lossy(&wc_ok.stderr)
+    );
+    assert!(fs::read(&wc_tile).unwrap().starts_with(b"II*\0"));
+
+    srv.join().unwrap();
+}

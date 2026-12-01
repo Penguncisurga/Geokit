@@ -632,6 +632,7 @@ fn tool_definitions() -> Value {
                     "platform": { "type": "string", "description": "Optional Landsat platforms e.g. 'landsat-8,landsat-9' (for landsat)" },
                     "limit": { "type": "integer", "description": "Number of clearest scenes to return/download (default: 1, for sentinel/landsat)" },
                     "search_only": { "type": "boolean", "description": "List matching STAC scenes without downloading rasters (for sentinel/landsat)" },
+                    "allow_partial": { "type": "boolean", "description": "Allow incomplete scenes missing some requested bands (default: false; marks partial=true in manifest)" },
                     "year": { "type": "integer", "enum": [2020, 2021], "description": "ESA WorldCover map year: 2021 (default) or 2020 (for worldcover)" },
                     "max_tiles": { "type": "integer", "description": "Maximum tiles allowed per download (for dem/worldcover)" },
                     "clip_aoi": { "type": "boolean", "description": "Auto-mosaic, reproject to AOI UTM zone, and clip strictly to --aoi (uses fast /vsicurl/ COG windowing when GDAL is available)" },
@@ -1633,6 +1634,9 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if bool_arg(args, "search_only") {
                 cli_args.push("--search-only".into());
+            }
+            if bool_arg(args, "allow_partial") {
+                cli_args.push("--allow-partial".into());
             }
             if let Some(yr) = args.get("year").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--year".into(), yr.to_string()]);

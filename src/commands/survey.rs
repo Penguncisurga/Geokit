@@ -310,6 +310,123 @@ fn rect_intersects_aoi(x0: f64, y0: f64, x1: f64, y1: f64, parts: &[PolyPart]) -
     false
 }
 
+/// Exact Sutherland-Hodgman polygon clipping against an axis-aligned rectangle `[x0, x1] x [y0, y1]`.
+fn clip_ring_to_rect(ring: &[[f64; 2]], x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
+    if ring.len() < 3 {
+        return Vec::new();
+    }
+    let mut poly: Vec<[f64; 2]> = ring.to_vec();
+    if poly.len() > 1 && poly.first() == poly.last() {
+        poly.pop();
+    }
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+
+    // Clip sequentially against all 4 rectangle half-planes
+    type InsideFn = fn([f64; 2], f64) -> bool;
+    type IntersectFn = fn([f64; 2], [f64; 2], f64) -> [f64; 2];
+    let edges: [(InsideFn, IntersectFn, f64); 4] = [
+        (
+            |p, b| p[0] >= b,
+            |a, b, bound| {
+                let t = (bound - a[0]) / (b[0] - a[0]);
+                [bound, a[1] + t * (b[1] - a[1])]
+            },
+            x0,
+        ),
+        (
+            |p, b| p[0] <= b,
+            |a, b, bound| {
+                let t = (bound - a[0]) / (b[0] - a[0]);
+                [bound, a[1] + t * (b[1] - a[1])]
+            },
+            x1,
+        ),
+        (
+            |p, b| p[1] >= b,
+            |a, b, bound| {
+                let t = (bound - a[1]) / (b[1] - a[1]);
+                [a[0] + t * (b[0] - a[0]), bound]
+            },
+            y0,
+        ),
+        (
+            |p, b| p[1] <= b,
+            |a, b, bound| {
+                let t = (bound - a[1]) / (b[1] - a[1]);
+                [a[0] + t * (b[0] - a[0]), bound]
+            },
+            y1,
+        ),
+    ];
+
+    for (inside, intersect, bound) in edges {
+        if poly.is_empty() {
+            break;
+        }
+        let mut next = Vec::with_capacity(poly.len() + 2);
+        let mut prev = *poly.last().unwrap();
+        let mut prev_in = inside(prev, bound);
+        for &curr in &poly {
+            let curr_in = inside(curr, bound);
+            if curr_in {
+                if !prev_in {
+                    next.push(intersect(prev, curr, bound));
+                }
+                next.push(curr);
+            } else if prev_in {
+                next.push(intersect(prev, curr, bound));
+            }
+            prev = curr;
+            prev_in = curr_in;
+        }
+        poly = next;
+    }
+    poly
+}
+
+fn ring_area_abs(ring: &[[f64; 2]]) -> f64 {
+    if ring.len() < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    let n = ring.len();
+    for i in 0..n {
+        let a = ring[i];
+        let b = ring[(i + 1) % n];
+        sum += a[0] * b[1] - b[0] * a[1];
+    }
+    0.5 * sum.abs()
+}
+
+/// Computes exact geometric intersection percentage `[0.0, 100.0]` of a flight block rectangle
+/// with an AOI (including outer rings minus interior holes).
+fn exact_rect_aoi_cover_pct(x0: f64, y0: f64, x1: f64, y1: f64, parts: &[PolyPart]) -> f64 {
+    let rect_area = (x1 - x0).abs() * (y1 - y0).abs();
+    if rect_area <= 0.0 {
+        return 0.0;
+    }
+    let mut inter_area = 0.0f64;
+    for p in parts {
+        if p.bbox.2 <= x0 || p.bbox.0 >= x1 || p.bbox.3 <= y0 || p.bbox.1 >= y1 {
+            continue;
+        }
+        let outer_clipped = clip_ring_to_rect(&p.outer, x0, y0, x1, y1);
+        let mut part_area = ring_area_abs(&outer_clipped);
+        if part_area > 0.0 {
+            for hole in &p.holes {
+                let hole_clipped = clip_ring_to_rect(hole, x0, y0, x1, y1);
+                part_area -= ring_area_abs(&hole_clipped);
+            }
+            if part_area > 0.0 {
+                inter_area += part_area;
+            }
+        }
+    }
+    ((inter_area / rect_area) * 100.0).clamp(0.0, 100.0)
+}
+
 #[derive(Serialize)]
 struct BlockRecord {
     blok_id: String,
@@ -410,20 +527,10 @@ fn run_blocks(
             };
             let x0 = min_x + (c as f64) * step_lon;
             let x1 = x0 + dlon;
-            if !rect_intersects_aoi(x0, y0, x1, y1, &parts) {
+            let cover_pct = exact_rect_aoi_cover_pct(x0, y0, x1, y1, &parts);
+            if cover_pct <= 0.0 && !rect_intersects_aoi(x0, y0, x1, y1, &parts) {
                 continue;
             }
-            let mut inside_cnt = 0usize;
-            for ix in 0..5 {
-                let tx = x0 + dlon * ((ix as f64 + 0.5) / 5.0);
-                for iy in 0..5 {
-                    let ty = y0 + dlat * ((iy as f64 + 0.5) / 5.0);
-                    if point_in_aoi(tx, ty, &parts) {
-                        inside_cnt += 1;
-                    }
-                }
-            }
-            let cover_pct = (inside_cnt as f64 / 25.0) * 100.0;
             let ring = vec![[x0, y1], [x1, y1], [x1, y0], [x0, y0], [x0, y1]];
             raw_cells.push((ring, 0.5 * (x0 + x1), 0.5 * (y0 + y1), cover_pct));
         }
@@ -956,5 +1063,44 @@ mod tests {
         assert!(gcp_base.with_extension("kml").is_file());
         let csv_txt = fs::read_to_string(gcp_base.with_extension("csv")).unwrap();
         assert_eq!(csv_txt.lines().count(), 13); // header + 8 GCP + 4 ICP
+    }
+
+    #[test]
+    fn test_exact_rect_aoi_cover_pct_with_hole_and_narrow_strip() {
+        // Outer square [0..10] x [0..10] (area 100) with interior hole [2..8] x [2..8] (area 36) => net 64%
+        let donut = vec![PolyPart {
+            outer: vec![
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0],
+                [0.0, 10.0],
+                [0.0, 0.0],
+            ],
+            holes: vec![vec![
+                [2.0, 2.0],
+                [8.0, 2.0],
+                [8.0, 8.0],
+                [2.0, 8.0],
+                [2.0, 2.0],
+            ]],
+            bbox: (0.0, 0.0, 10.0, 10.0),
+        }];
+        let pct_donut = exact_rect_aoi_cover_pct(0.0, 0.0, 10.0, 10.0, &donut);
+        assert!(
+            (pct_donut - 64.0).abs() < 1e-6,
+            "Expected exact 64.0%, got {pct_donut}"
+        );
+
+        // Narrow 5% strip [0..0.5] x [0..10] that 5x5 sampling could mis-estimate => exact 5.0%
+        let strip = vec![PolyPart {
+            outer: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 10.0], [0.0, 10.0], [0.0, 0.0]],
+            holes: vec![],
+            bbox: (0.0, 0.0, 0.5, 10.0),
+        }];
+        let pct_strip = exact_rect_aoi_cover_pct(0.0, 0.0, 10.0, 10.0, &strip);
+        assert!(
+            (pct_strip - 5.0).abs() < 1e-6,
+            "Expected exact 5.0%, got {pct_strip}"
+        );
     }
 }
