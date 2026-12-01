@@ -2320,3 +2320,105 @@ args = ["doctor", "--json"]
 
     srv.join().unwrap();
 }
+
+#[test]
+fn test_pipeline_to_pyt_and_graph_exports() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let pipe = root.join("workflow.toml");
+    fs::write(
+        &pipe,
+        r#"
+name = "Hazard Mapping Pipeline"
+
+[[steps]]
+name = "Fetch DEM"
+args = ["fetch", "dem", "--aoi", "./aoi.shp", "--out", "./work/dem.tif"]
+
+[[steps]]
+name = "Compute Terrain"
+args = ["raster", "terrain", "./work/dem.tif", "--out", "./work/slope.tif"]
+
+[[steps]]
+name = "Export Webmap"
+args = ["webmap", "./work/hazard.shp", "--out", "./out/map.html"]
+"#,
+    )
+    .unwrap();
+
+    // 1. Export ModelBuilder .pyt + Safe Mode refusal on overwrite
+    let pyt_out = root.join("HazardWorkflow.pyt");
+    let st_pyt = geokit_bin()
+        .args([
+            "pipeline",
+            "to-pyt",
+            pipe.to_str().unwrap(),
+            "--out",
+            pyt_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        st_pyt.status.success(),
+        "pipeline to-pyt failed: {}",
+        String::from_utf8_lossy(&st_pyt.stderr)
+    );
+    let pyt_txt = fs::read_to_string(&pyt_out).unwrap();
+    assert!(pyt_txt.contains("class Toolbox(object):"));
+    assert!(pyt_txt.contains("class RunGeoKitPipeline(object):"));
+
+    let st_dup = geokit_bin()
+        .args([
+            "pipeline",
+            "to-pyt",
+            pipe.to_str().unwrap(),
+            "--out",
+            pyt_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!st_dup.status.success());
+
+    // 2. Graph to stdout (Mermaid), .md, .svg, and .html
+    let g_stdout = geokit_bin()
+        .args([
+            "pipeline",
+            "graph",
+            pipe.to_str().unwrap(),
+            "--direction",
+            "LR",
+        ])
+        .output()
+        .unwrap();
+    assert!(g_stdout.status.success());
+    let mmd = String::from_utf8_lossy(&g_stdout.stdout);
+    assert!(mmd.contains("flowchart LR"));
+    assert!(mmd.contains("dem.tif"));
+
+    let md_out = root.join("flow.md");
+    let svg_out = root.join("flow.svg");
+    let html_out = root.join("flow.html");
+    for dst in [&md_out, &svg_out, &html_out] {
+        let res = geokit_bin()
+            .args([
+                "pipeline",
+                "graph",
+                pipe.to_str().unwrap(),
+                "--out",
+                dst.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            res.status.success(),
+            "graph {} failed: {}",
+            dst.display(),
+            String::from_utf8_lossy(&res.stderr)
+        );
+        assert!(dst.is_file());
+    }
+    assert!(fs::read_to_string(&svg_out).unwrap().contains("<svg"));
+    assert!(fs::read_to_string(&html_out)
+        .unwrap()
+        .contains("Download SVG"));
+}

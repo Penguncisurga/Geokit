@@ -1,4 +1,4 @@
-# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.13.0`)
+# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.14.0`)
 
 > Standard Operating Procedures (SOP) for AI assistants (Claude, Antigravity, Cursor, Codex, Gemini) controlling ArcGIS Pro, ArcMap 10.x, and GDAL via **`geokit`** CLI or **`geokit mcp`** (**23 MCP tools** + 3 built-in SOP prompts).
 
@@ -127,4 +127,4 @@ geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./output/atlas_kecama
   --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN" --file-prefix "peta_longsor_"
 ```
 
-> **Reproducibility:** Analytical commands automatically emit `<out>.geokit.json` provenance sidecars, GeoTIFFs use lossless **LZW** compression by default, and multi-step `pipeline.toml` runs write `pipeline-run-<ts>.log` + support `--resume`.
+> **Reproducibility & ModelBuilder+:** Analytical commands automatically emit `<out>.geokit.json` provenance sidecars, GeoTIFFs use lossless **LZW** compression by default, multi-step `pipeline.toml` runs verify step hashes on `--resume`, and `geokit pipeline to-pyt` / `geokit pipeline graph` export any workflow directly to an ArcGIS ModelBuilder `.pyt` toolbox or Mermaid/SVG/HTML methodology flowchart.

@@ -557,15 +557,20 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_pipeline",
-            "description": "Create (`init`) or execute (`run`) a declarative multi-step GIS pipeline.toml workflow (text-based ModelBuilder).",
+            "description": "Create (`init`), execute (`run`), export to an ArcGIS ModelBuilder Python Toolbox (`to-pyt`), or render a methodology flowchart (`graph`: Mermaid .md/.mmd, vector .svg, or interactive .html) from a declarative multi-step pipeline.toml workflow.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["init", "run"] },
+                    "action": { "type": "string", "enum": ["init", "run", "to-pyt", "graph"] },
                     "file": { "type": "string", "description": "Path to pipeline.toml" },
+                    "out": { "type": "string", "description": "Output path (.pyt for to-pyt, or .md/.mmd/.svg/.html for graph)" },
+                    "name": { "type": "string", "description": "Optional custom Toolbox label (for to-pyt)" },
+                    "direction": { "type": "string", "enum": ["TD", "LR"], "description": "Mermaid flowchart direction (for graph, default: TD)" },
+                    "title": { "type": "string", "description": "Optional diagram title (for graph)" },
                     "dry_run": { "type": "boolean", "description": "Preview steps without executing (for run)" },
                     "resume": { "type": "boolean", "description": "Resume from last checkpoint state, skipping already-completed steps (for run)" },
-                    "force": { "type": "boolean", "description": "Overwrite existing file (for init)" }
+                    "force": { "type": "boolean", "description": "Overwrite existing file (for init or to-pyt)" },
+                    "overwrite": { "type": "boolean", "description": "Allow overwriting existing output file (for graph or to-pyt)" }
                 },
                 "required": ["action"]
             }
@@ -803,6 +808,9 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         }
         "geokit_fetch" => bool_arg(args, "search_only"),
         "geokit_model" => str_arg(args, "out").is_none(),
+        "geokit_pipeline" => {
+            matches!(str_arg(args, "action"), Some("graph")) && str_arg(args, "out").is_none()
+        }
         _ => false,
     }
 }
@@ -1531,25 +1539,62 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             let Some(action) = str_arg(args, "action") else {
                 return ("Missing required argument: action".into(), true);
             };
+            if bool_arg(args, "overwrite") {
+                cli_args.push("--overwrite".into());
+            }
             cli_args.extend(["pipeline".into(), action.into()]);
-            if action == "init" {
-                if let Some(f) = str_arg(args, "file") {
-                    cli_args.extend(["--out".into(), f.into()]);
+            match action {
+                "init" => {
+                    if let Some(f) = str_arg(args, "file") {
+                        cli_args.extend(["--out".into(), f.into()]);
+                    }
+                    if bool_arg(args, "force") {
+                        cli_args.push("--force".into());
+                    }
                 }
-                if bool_arg(args, "force") {
-                    cli_args.push("--force".into());
+                "run" => {
+                    let Some(f) = str_arg(args, "file") else {
+                        return ("Missing required argument: file".into(), true);
+                    };
+                    cli_args.push(f.into());
+                    if bool_arg(args, "dry_run") {
+                        cli_args.push("--dry-run".into());
+                    }
+                    if bool_arg(args, "resume") {
+                        cli_args.push("--resume".into());
+                    }
                 }
-            } else {
-                let Some(f) = str_arg(args, "file") else {
-                    return ("Missing required argument: file".into(), true);
-                };
-                cli_args.push(f.into());
-                if bool_arg(args, "dry_run") {
-                    cli_args.push("--dry-run".into());
+                "to-pyt" => {
+                    let (Some(f), Some(out)) = (str_arg(args, "file"), str_arg(args, "out")) else {
+                        return (
+                            "Missing required arguments for to-pyt: file, out".into(),
+                            true,
+                        );
+                    };
+                    cli_args.extend([f.into(), "--out".into(), out.into()]);
+                    if let Some(nm) = str_arg(args, "name") {
+                        cli_args.extend(["--name".into(), nm.into()]);
+                    }
+                    if bool_arg(args, "force") {
+                        cli_args.push("--force".into());
+                    }
                 }
-                if bool_arg(args, "resume") {
-                    cli_args.push("--resume".into());
+                "graph" => {
+                    let Some(f) = str_arg(args, "file") else {
+                        return ("Missing required argument for graph: file".into(), true);
+                    };
+                    cli_args.push(f.into());
+                    if let Some(out) = str_arg(args, "out") {
+                        cli_args.extend(["--out".into(), out.into()]);
+                    }
+                    if let Some(dir) = str_arg(args, "direction") {
+                        cli_args.extend(["--direction".into(), dir.into()]);
+                    }
+                    if let Some(t) = str_arg(args, "title") {
+                        cli_args.extend(["--title".into(), t.into()]);
+                    }
                 }
+                _ => return (format!("Unknown pipeline action: {action}"), true),
             }
         }
         "geokit_qa" => {

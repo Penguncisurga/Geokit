@@ -40,6 +40,34 @@ pub enum PipelineCommand {
         #[arg(long)]
         resume: bool,
     },
+    /// Convert a pipeline.toml workflow into a ModelBuilder-ready ArcGIS Pro / ArcMap Python Toolbox (.pyt)
+    ToPyt {
+        /// Path to pipeline.toml
+        file: PathBuf,
+        /// Output .pyt file path
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Optional custom Toolbox label (defaults to pipeline name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Overwrite existing .pyt file
+        #[arg(long)]
+        force: bool,
+    },
+    /// Export a pipeline.toml workflow into a methodology flowchart (Mermaid .mmd/.md, vector .svg, or interactive .html)
+    Graph {
+        /// Path to pipeline.toml
+        file: PathBuf,
+        /// Optional output path (.md, .mmd, .svg, or .html; omit to print Mermaid to stdout)
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Mermaid flowchart direction: TD (top-down, default) or LR (left-right)
+        #[arg(long, default_value = "TD", value_parser = ["TD", "LR", "td", "lr"])]
+        direction: String,
+        /// Optional custom diagram title (defaults to pipeline name)
+        #[arg(long)]
+        title: Option<String>,
+    },
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -62,11 +90,11 @@ fn step_fingerprint(step: &PipelineStep) -> String {
 }
 
 #[derive(Debug, Deserialize)]
-struct PipelineFile {
+pub(crate) struct PipelineFile {
     #[serde(default = "default_pipeline_name")]
-    name: String,
+    pub(crate) name: String,
     #[serde(default)]
-    steps: Vec<PipelineStep>,
+    pub(crate) steps: Vec<PipelineStep>,
 }
 
 fn default_pipeline_name() -> String {
@@ -74,11 +102,11 @@ fn default_pipeline_name() -> String {
 }
 
 #[derive(Debug, Deserialize)]
-struct PipelineStep {
-    name: String,
-    args: Vec<String>,
+pub(crate) struct PipelineStep {
+    pub(crate) name: String,
+    pub(crate) args: Vec<String>,
     #[serde(default)]
-    continue_on_error: bool,
+    pub(crate) continue_on_error: bool,
 }
 
 fn starter_pipeline_toml() -> &'static str {
@@ -432,5 +460,22 @@ pub fn run(
             no_hot,
             resume,
         } => run_pipeline(&file, dry_run, no_hot, resume, override_propy, cfg, backend),
+        PipelineCommand::ToPyt {
+            file,
+            out,
+            name,
+            force,
+        } => crate::commands::pipeline_export::run_to_pyt(&file, &out, name.as_deref(), force),
+        PipelineCommand::Graph {
+            file,
+            out,
+            direction,
+            title,
+        } => crate::commands::pipeline_export::run_graph(
+            &file,
+            out.as_deref(),
+            &direction,
+            title.as_deref(),
+        ),
     }
 }
