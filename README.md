@@ -254,7 +254,7 @@ tabular = "05_Tabular"
 
 ### 6. Built-in MCP Server (`geokit mcp`) & ArcMap 10.x Support
 
-`geokit` ships with a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdio` exposing **19 GIS tools** (including `geokit_daemon` for 5×–15× faster hot-session ArcPy execution!) and **3 built-in GIS SOP Playbook Prompts** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — see [AGENT_GUIDE.md](AGENT_GUIDE.md)), allowing AI assistants (Antigravity, Claude Desktop, Cursor, VS Code) to run end-to-end GIS workflows natively.
+`geokit` ships with a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdio` exposing **23 GIS tools** (including `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, and `geokit_model`) and **3 built-in GIS SOP Playbook Prompts** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — see [AGENT_GUIDE.md](AGENT_GUIDE.md)), allowing AI assistants (Antigravity, Claude Desktop, Cursor, VS Code) to run end-to-end GIS workflows natively. Supports read-only mode (`GEOKIT_MCP_READONLY=1`) and workspace confinement (`GEOKIT_WORKSPACE_ROOT`).
 
 Add to your MCP client configuration:
 
@@ -329,10 +329,11 @@ geokit live style batas_kab --preset boundary --outline-style admin-kab --outlin
 geokit live style dem_kendal --mode raster --preset terrain
 geokit live order sungai --position top
 geokit live labels "Batas Administrasi Desa" --show true --field NAMOBJ --halo true --font-size 8.5
-# Full 7-section PerKaBIG No. 3/2016 Pro layout (A4/A3, dual official insets, Indonesian 'U' North Arrow, RBI dual-grid blue ticks!)
-geokit live layout --template perkabig --paper a4 --title "PETA KERAWANAN BENCANA" --region "KABUPATEN KENDAL" --author "Laboratorium SIG" --inset-petunjuk ./batas_kabupaten.shp --inset-layer ./batas_provinsi.shp --grid-mode dual --north-style big --source "1. DEM SRTM 30m & Pengolahan GeoKit" --zoom-layer batas_kab --hide-legend "hillshade,Basemap" --grid true
+# Full 7-section PerKaBIG No. 3/2016 Pro layout (A4/A3/A1/A0, dual official insets, Indonesian 'U' North Arrow, RBI dual-grid blue ticks!)
+geokit live layout --template perkabig --paper a4 --title "PETA KERAWANAN BENCANA" --region "WILAYAH STUDI" --author "Laboratorium SIG" --inset-petunjuk ./batas_kabupaten.shp --inset-layer ./batas_provinsi.shp --grid-mode dual --north-style big --source "1. DEM SRTM 30m & Pengolahan GeoKit" --zoom-layer batas_studi --hide-legend "hillshade,Basemap" --grid true
 geokit live select "Batas Administrasi Desa" --where "KELAS = 'Hutan'"
-geokit live export --out ./peta_perkabig.png --dpi 200
+geokit live export --out ./peta_perkabig.png --dpi 300
+geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./atlas_out --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN"
 geokit live save --out ./peta_kerja.mxd
 
 # Discover & run ANY tool in ArcToolbox (auto-checks out Spatial/3D/Network extensions!)
@@ -358,11 +359,31 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit toolbox create GeoKit_DAS --out ./GeoKit_DAS.pyt --template das
   geokit toolbox create Batch_Prep --out ./Batch_Prep.pyt --template batch-prep
   ```
-- **Declarative Pipelines (`pipeline.toml` — text-based ModelBuilder):**
+- **Declarative Pipelines & ModelBuilder+ (`pipeline.toml` → `.pyt` & Flowchart):**
   ```bash
   geokit pipeline init --out pipeline.toml
   geokit pipeline run pipeline.toml --dry-run
-  geokit pipeline run pipeline.toml
+  geokit pipeline run pipeline.toml --resume
+  geokit pipeline to-pyt pipeline.toml --out ./Workflow.pyt
+  geokit pipeline graph pipeline.toml --out ./methodology.html
+  ```
+- **Zero-API-Key Satellite Imagery, Remote Sensing, AHP, Accuracy & Drone Planning:**
+  ```bash
+  # Free cloud-filtered Sentinel-2 L2A, Landsat C2 L2 (with thermal LST), & ESA WorldCover 10m
+  geokit fetch sentinel --aoi ./aoi.shp --max-cloud 10 --bands B02,B03,B04,B08,B11 --clip-aoi --out ./s2
+  geokit fetch landsat --aoi ./aoi.shp --max-cloud 10 --bands red,nir,lst --clip-aoi --out ./landsat
+  geokit fetch worldcover --aoi ./aoi.shp --year 2021 --clip-aoi --out ./worldcover
+
+  # Multi-sensor RGB composites & 15 spectral indices (NDVI..NBR, MNDWI, EVI, BSI, LST °C, NDTI/TSS/Chl-a)
+  geokit raster composite ./s2_stack.tif --sensor sentinel2 --preset true-color --out ./rgb.tif
+  geokit raster index --multiband ./l8_stack.tif --sensor landsat8 --type lst --out ./lst_c.tif
+
+  # Native Rust AHP weighting (Saaty CR < 0.10), Scientific Accuracy, Change Detection & Drone Survey
+  geokit model ahp --criteria "Slope,Rainfall,Soil" --pairs "Slope:Rainfall=2,Slope:Soil=4,Rainfall:Soil=2" --strict
+  geokit accuracy matrix ./validasi.csv --pred PRED --ref-field REF --out ./confusion.md
+  geokit gp change ./lc_2018.shp ./lc_2024.shp --field-t1 KELAS --field-t2 KELAS --out ./change.shp --table ./transisi.md
+  geokit survey blocks ./aoi.shp --block-ha 50 --split-kml --out ./drone_blocks
+  geokit update --check
   ```
 - **Advanced `.aprx` automation:**
   ```bash

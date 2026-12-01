@@ -3,6 +3,7 @@
 [![CI](https://github.com/Penguncisurga/Geokit/actions/workflows/ci.yml/badge.svg)](https://github.com/Penguncisurga/Geokit/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Penguncisurga/Geokit)](https://github.com/Penguncisurga/Geokit/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![M8ven Score](https://m8ven.ai/badge/mcp/penguncisurga-geokit-nxg6u9?v=bc1361fa486393ce0cbcd69f61b98bd9)](https://m8ven.ai/mcp/penguncisurga-geokit-nxg6u9?s=readme)
 
 > **CLI GIS cepat & MCP Server bawaan berbasis Rust untuk merapikan struktur data spasial, batch geoprocessing (ArcGIS Pro / ArcMap 10.x / GDAL), export layout, raster, dan hidrologi DAS.**
 
@@ -206,7 +207,7 @@ Kamu bisa mengubah nama folder `organize`, default EPSG untuk `gp project`, defa
 
 ### 6. Built-in MCP Server (`geokit mcp`) & Dukungan ArcMap 10.x (`.mxd`)
 
-`geokit` sudah memiliki **MCP Server** bawaan (`geokit mcp`) via `stdio` dengan **19 tool GIS** (termasuk `geokit_daemon` agar eksekusi multi-langkah ArcPy 5×–15× lebih cepat tanpa ulang `import arcpy`!) dan **3 SOP Playbook Prompt bawaan** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — lihat [AGENT_GUIDE.md](AGENT_GUIDE.md)), sehingga AI Agent (Antigravity, Claude Desktop, Cursor, VS Code) bisa mengolah folder bahan mentah menjadi peta analisis lengkap secara otomatis!
+`geokit` sudah memiliki **MCP Server** bawaan (`geokit mcp`) via `stdio` dengan **23 tool GIS** (termasuk `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, dan `geokit_model`) serta **3 SOP Playbook Prompt bawaan** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — lihat [AGENT_GUIDE.md](AGENT_GUIDE.md)), sehingga AI Agent (Antigravity, Claude Desktop, Cursor, VS Code) bisa mengolah folder bahan mentah menjadi peta analisis lengkap secara otomatis! Mendukung mode *read-only* (`GEOKIT_MCP_READONLY=1`) dan penguncian workspace (`GEOKIT_WORKSPACE_ROOT`).
 
 Tambahkan ke konfigurasi MCP client kamu:
 
@@ -281,10 +282,11 @@ geokit live style batas_kab --preset boundary --outline-style admin-kab --outlin
 geokit live style dem_kendal --mode raster --preset terrain
 geokit live order sungai --position top
 geokit live labels "Batas Administrasi Desa" --show true --field NAMOBJ --halo true --font-size 8.5
-# Layout 7-bagian PerKaBIG No. 3/2016 Pro (A4/A3, 2 inset resmi, Arah Utara 'U' BIG, dual-grid ticks biru RBI!)
-geokit live layout --template perkabig --paper a4 --title "PETA KERAWANAN BENCANA" --region "KABUPATEN KENDAL" --author "Laboratorium SIG" --inset-petunjuk ./batas_kabupaten.shp --inset-layer ./batas_provinsi.shp --grid-mode dual --north-style big --source "1. DEM SRTM 30m & Pengolahan GeoKit" --zoom-layer batas_kab --hide-legend "hillshade,Basemap" --grid true
+# Layout 7-bagian PerKaBIG No. 3/2016 Pro (A4/A3/A1/A0, 2 inset resmi, Arah Utara 'U' BIG, dual-grid ticks biru RBI!)
+geokit live layout --template perkabig --paper a4 --title "PETA KERAWANAN BENCANA" --region "WILAYAH STUDI" --author "Laboratorium SIG" --inset-petunjuk ./batas_kabupaten.shp --inset-layer ./batas_provinsi.shp --grid-mode dual --north-style big --source "1. DEM SRTM 30m & Pengolahan GeoKit" --zoom-layer batas_studi --hide-legend "hillshade,Basemap" --grid true
 geokit live select "Batas Administrasi Desa" --where "KELAS = 'Hutan'"
-geokit live export --out ./peta_perkabig.png --dpi 200
+geokit live export --out ./peta_perkabig.png --dpi 300
+geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./atlas_out --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN"
 geokit live save --out ./peta_kerja.mxd
 
 # Cari & jalankan SEMUA tool di ArcToolbox (otomatis checkout ekstensi Spatial/3D/Network!)
@@ -310,11 +312,31 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit toolbox create GeoKit_DAS --out ./GeoKit_DAS.pyt --template das
   geokit toolbox create Batch_Prep --out ./Batch_Prep.pyt --template batch-prep
   ```
-- **Pipeline Resep (`pipeline.toml` — ModelBuilder versi teks/AI):**
+- **Pipeline Resep & ModelBuilder+ (`pipeline.toml` → `.pyt` & Flowchart Bab III):**
   ```bash
   geokit pipeline init --out pipeline.toml
   geokit pipeline run pipeline.toml --dry-run
-  geokit pipeline run pipeline.toml
+  geokit pipeline run pipeline.toml --resume
+  geokit pipeline to-pyt pipeline.toml --out ./Workflow.pyt
+  geokit pipeline graph pipeline.toml --out ./diagram_alir.html
+  ```
+- **Unduh Citra Tanpa API Key, Penginderaan Jauh, AHP, Uji Akurasi & Survei Drone:**
+  ```bash
+  # Sentinel-2 L2A bebas awan, Landsat C2 L2 (termasuk termal LST), & ESA WorldCover 10m gratis
+  geokit fetch sentinel --aoi ./aoi.shp --max-cloud 10 --bands B02,B03,B04,B08,B11 --clip-aoi --out ./s2
+  geokit fetch landsat --aoi ./aoi.shp --max-cloud 10 --bands red,nir,lst --clip-aoi --out ./landsat
+  geokit fetch worldcover --aoi ./aoi.shp --year 2021 --clip-aoi --out ./worldcover
+
+  # Komposit RGB multi-sensor & 15 indeks spektral (NDVI..NBR, MNDWI, EVI, BSI, LST °C, NDTI/TSS/Chl-a)
+  geokit raster composite ./s2_stack.tif --sensor sentinel2 --preset true-color --out ./rgb.tif
+  geokit raster index --multiband ./l8_stack.tif --sensor landsat8 --type lst --out ./lst_c.tif
+
+  # Pembobotan AHP (Saaty CR < 0,10), Uji Akurasi, Perubahan Lahan, Blok Terbang Drone & Self-Update
+  geokit model ahp --criteria "Lereng,Hujan,Tanah" --pairs "Lereng:Hujan=2,Lereng:Tanah=4,Hujan:Tanah=2" --strict
+  geokit accuracy matrix ./validasi.csv --pred PRED --ref-field REF --out ./confusion.md
+  geokit gp change ./lc_2018.shp ./lc_2024.shp --field-t1 KELAS --field-t2 KELAS --out ./change.shp --table ./transisi.md
+  geokit survey blocks ./aoi.shp --block-ha 50 --split-kml --out ./drone_blocks
+  geokit update --check
   ```
 - **Otomasi `.aprx` Lanjutan:**
   ```bash

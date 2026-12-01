@@ -4,6 +4,80 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.14.1] - 2026-12-01
+
+### Fixed
+- **`geokit update` GitHub API 403 Rate-Limit Resilience**: Added optional `GITHUB_TOKEN`/`GH_TOKEN` support plus an automatic zero-rate-limit fallback via `github.com/.../releases/latest` HTTP redirect resolution so `geokit update` works reliably even on shared IPs where unauthenticated `api.github.com` hits HTTP 403.
+- **Documentation Sync**: Updated `README.md`, `README.id.md`, and `CHANGELOG.md` to reflect all `v2.6.1`–`v2.14.1` features and **23 MCP tools**.
+
+## [2.14.0] - 2026-12-01
+
+### Added
+- **ModelBuilder+ (`geokit pipeline to-pyt` & `geokit pipeline graph`)**:
+  - `geokit pipeline to-pyt <pipeline.toml> --out <Workflow.pyt>` compiles any declarative `pipeline.toml` into an ArcGIS Pro & ArcMap 10.x ModelBuilder-ready Python Toolbox (`.pyt`) with live progress streaming and checkpoint resume.
+  - `geokit pipeline graph <pipeline.toml> [--out flow.md|.mmd|.svg|.html]` infers step-to-step data dependencies automatically and exports publication-ready Mermaid diagrams, vector SVGs, or interactive HTML flowcharts with 1-click SVG download.
+  - Wired `to-pyt` and `graph` into MCP `geokit_pipeline`.
+
+## [2.13.1] - 2026-12-01
+
+### Fixed
+- **External Audit Hardening**:
+  - **Pipeline `--resume` Integrity**: Checkpoint `.state.json` now persists SHA-256 `pipeline_sha256` and per-step `step_hashes`; `--resume` refuses to skip any previously completed step whose definition or order changed.
+  - **STAC Band Completeness**: `fetch sentinel` / `landsat` now track `missing_bands` per scene, prefer complete scenes, and fail clearly unless `--allow-partial` is explicitly passed (marking `partial: true`, `ok: false`).
+  - **Strict Calendar & RFC 3339 Dates**: Replaced format-only date checks with strict Gregorian calendar (including leap years) and RFC 3339 UTC timestamp validation.
+  - **Exact Survey Block Coverage**: Replaced 25-point grid sampling in `survey blocks` with exact Sutherland-Hodgman polygon-rectangle intersection area (subtracting interior holes).
+  - **DBF Writer & WorldCover Reuse**: Added 10-character DBF column deduplication + 254-byte string width support in `shp.rs`, and GeoTIFF magic header validation before reusing cached WorldCover tiles.
+
+## [2.13.0] - 2026-12-01
+
+### Added
+- **Analytical Hierarchy Process (`geokit model ahp`) + 23rd MCP Tool (`geokit_model`)**: 100% Native Rust Saaty AHP pairwise weighting (`eigenvector` & `geometric`), $\lambda_{\max}$, CI, RI ($n=1\text{–}15$), CR `< 0.10` validation (`--strict`), top inconsistency diagnostics, Markdown/JSON/CSV reports, and ready-to-run `raster weighted-sum` & `gp calc-field` snippets.
+- **Self-Update (`geokit update`)**: Checks GitHub Releases, verifies `SHA256SUMS.txt` using pure-Rust FIPS 180-4 SHA-256, stops active daemons, and atomically replaces the binary across Windows/Linux/macOS.
+
+## [2.12.0] - 2026-12-01
+
+### Added
+- **Zero-API-Key Satellite & Land Cover Downloads (`geokit fetch sentinel|landsat|worldcover`)**:
+  - `fetch sentinel`: Element84 Earth Search STAC API (`sentinel-2-l2a` COGs), cloud filtering (`--max-cloud`), band aliases (`B02..B12`, `scl`, `visual`), `--search-only`, and fast `/vsicurl/` COG `--clip-aoi`.
+  - `fetch landsat`: Microsoft Planetary Computer STAC API (`landsat-c2-l2` including thermal `lwir11`/`lst`) with automatic free anonymous SAS signing.
+  - `fetch worldcover`: ESA WorldCover 10m (`2021 v200` / `2020 v100`) public AWS Open Data 3°×3° tiles + 11-class legend manifest.
+
+## [2.11.0] - 2026-12-01
+
+### Added
+- **Batch Map Series / Atlas Export (`geokit live atlas`)**: Loops over unique feature values (e.g. Kecamatan/Desa) inside live ArcMap 10.x or ArcGIS Pro, auto-zooms with padding & optional `--scale auto`, updates PerKaBIG layout elements (`lbl_nama_wilayah`, `lbl_judul`, `skala_angka`), shifts `Petunjuk Letak Peta`, respects Safe Mode (`--overwrite`), restores original map state in `finally:`, and exports 300 DPI PDF/PNG/JPG series.
+
+## [2.10.0] - 2026-11-27
+
+### Added
+- **Drone & Photogrammetry Survey Planning (`geokit survey blocks|gcp`) + 22nd MCP Tool (`geokit_survey`)**: Pure-Rust uniform flight block grid generator (serpentine ordering, `.shp`/`.kml`/`.geojson`/`.csv` + `--split-kml` for DJI Pilot 2) and farthest-point GCP/ICP ground control placement.
+
+## [2.9.0] - 2026-11-27
+
+### Added
+- **Scientific Accuracy Assessment (`geokit accuracy sample|matrix|rmse|roc`) + 21st MCP Tool (`geokit_accuracy`)**: Pure-Rust Stratified Random sampling (`.shp`/`.kml`/`.geojson`/`.csv`), Confusion Matrix (OA, Kappa, PA/UA, F1), RMSE/MAE/Bias/$R^2$/BIG CE90 & LE90, and ROC-AUC + Youden's J.
+- **Land Cover Change Detection (`geokit gp change`)**: Two-epoch polygon overlay (`KLAS_T1`, `KLAS_T2`, `PERUBAHAN`, `AREA_HA`) plus transition matrix tables.
+
+## [2.8.0] - 2026-11-27
+
+### Added
+- **Multi-Sensor Remote Sensing (`geokit raster composite` & expanded `raster index`)**:
+  - RGB composites (`true-color`, `cir`, `urban`, `agriculture`, `land-water`, `geology`, `sar`) for Landsat 5/7/8/9, Sentinel-1/2, PlanetScope, and SPOT + optional `--aoi` & `--epsg`.
+  - Expanded `raster index` to 15 spectral indices (`mndwi`, `evi`, `bsi`, `ndre`, `vari`, `exg`, **LST °C**, and relative water-quality `ndti`, `nsmi`/`tss`, `ndci`/`chla`) + direct `--multiband --sensor` stack inputs.
+
+## [2.7.0] - [2.7.2] - 2026-11-27
+
+### Added & Improved
+- **BIG Topology Suite (`geokit topo check|fix`) + 20th MCP Tool (`geokit_topo`)**: Overlaps, interior gaps, sliver elimination, line dangles/crossings, duplicate geometry cleanup, and `--strict` CI exit codes.
+- **Fundamental Vector & Raster Tools**: `gp select`, `export-table`, `join` CSV, `split`, `clean-fields`, `define-crs`, `flatten-2d`, `explode`, `centroid`, `multi-buffer`, `thiessen`, `near`, `eliminate`, `delete-duplicates`, `raster align`, `extract-points`, `morphometry` (TWI/TPI/Curvature), `georef` (QGIS `.points`/CSV + RMSE), GPX/KMZ conversion, DMS `xy2shp`, lossless LZW GeoTIFF default, `<out>.geokit.json` provenance, and DGN95 TM-3° BPN native projection support.
+- **Modularized Add-In & 3-Layer Error Handling**: Split `arcobjects.py` into `com_core.py`, `symbology.py`, `layout_perkabig.py`; added preflight bundle/lock/field validator, ArcPy error hints, rotating logs, `--verbose`/`--quiet`.
+
+## [2.6.1] - [2.6.2] - 2026-11-27
+
+### Added & Hardened
+- **Data Safety & Security Hardening**: Safe Mode default (`overwrite = false`), AST Safe Math evaluator in `calc-field`, strict `gp_run` allowlist, anti-XSS HTML escaping, localhost TCP auth token + 10 MB payload cap, workspace confinement (`GEOKIT_WORKSPACE_ROOT`), `GEOKIT_MCP_READONLY=1`, SHA-256 verified installers, and `COMPATIBILITY.md`.
+- **PerKaBIG Cartography Polish**: A1/A0 paper sizes, Fisher-Jenks Natural Breaks (`--break-method jenks`), and 23-class Indonesian KLHK Land Cover palette (`--preset klhk`), default 300 DPI export.
+
 ## [2.6.0] - 2026-11-27
 
 ### Added

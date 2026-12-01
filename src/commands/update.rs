@@ -11,6 +11,9 @@ const DEFAULT_LATEST_API_URL: &str =
     "https://api.github.com/repos/Penguncisurga/Geokit/releases/latest";
 const DEFAULT_TAG_API_BASE: &str =
     "https://api.github.com/repos/Penguncisurga/Geokit/releases/tags";
+const DEFAULT_LATEST_REDIRECT_URL: &str = "https://github.com/Penguncisurga/Geokit/releases/latest";
+const DEFAULT_RELEASE_DOWNLOAD_BASE: &str =
+    "https://github.com/Penguncisurga/Geokit/releases/download";
 
 pub fn current_platform_asset() -> Result<&'static str> {
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
@@ -155,23 +158,27 @@ fn sha256_file(path: &Path) -> Result<String> {
 }
 
 fn curl_get_github_json(url: &str) -> Result<Value> {
-    let out = Command::new("curl")
-        .args([
-            "-fsSL",
-            "-A",
-            &format!(
-                "geokit-updater/{} (+https://github.com/Penguncisurga/Geokit)",
-                env!("CARGO_PKG_VERSION")
-            ),
-            "-H",
-            "Accept: application/vnd.github+json",
-            "--connect-timeout",
-            "15",
-            "--max-time",
-            "30",
-            "--",
-            url,
-        ])
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "-A",
+        &format!(
+            "geokit-updater/{} (+https://github.com/Penguncisurga/Geokit)",
+            env!("CARGO_PKG_VERSION")
+        ),
+        "-H",
+        "Accept: application/vnd.github+json",
+    ]);
+    if let Some(tok) = std::env::var("GITHUB_TOKEN")
+        .or_else(|_| std::env::var("GH_TOKEN"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        cmd.args(["-H", &format!("Authorization: Bearer {tok}")]);
+    }
+    let out = cmd
+        .args(["--connect-timeout", "15", "--max-time", "30", "--", url])
         .output()
         .context("Failed to execute `curl`. Ensure curl is available on PATH.")?;
     if !out.status.success() {
@@ -181,6 +188,59 @@ fn curl_get_github_json(url: &str) -> Result<Value> {
     let v: Value =
         serde_json::from_slice(&out.stdout).context("Invalid JSON from GitHub Releases API")?;
     Ok(v)
+}
+
+pub fn parse_tag_from_redirect_url(effective_url: &str) -> Option<String> {
+    let clean = effective_url
+        .trim()
+        .split('?')
+        .next()?
+        .trim_end_matches('/');
+    let idx = clean.rfind("/releases/tag/")?;
+    let tag = &clean[idx + "/releases/tag/".len()..];
+    if tag.is_empty() || tag.contains('/') {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+/// Zero-rate-limit fallback: resolves `https://github.com/.../releases/latest` HTTP redirect
+/// to the latest tag name without hitting api.github.com's 60 req/hr unauthenticated limit.
+fn resolve_latest_tag_via_redirect() -> Result<(String, String)> {
+    let redir_url = std::env::var("GEOKIT_UPDATE_REDIRECT_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_LATEST_REDIRECT_URL.to_string());
+    let out = Command::new("curl")
+        .args([
+            "-fsSLI",
+            "-A",
+            &format!(
+                "geokit-updater/{} (+https://github.com/Penguncisurga/Geokit)",
+                env!("CARGO_PKG_VERSION")
+            ),
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "30",
+            "-o",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+            "-w",
+            "%{url_effective}",
+            "--",
+            &redir_url,
+        ])
+        .output()
+        .context("Failed to execute `curl` for GitHub redirect fallback.")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        bail!("GitHub redirect check ({redir_url}) failed: {err}");
+    }
+    let eff = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let tag = parse_tag_from_redirect_url(&eff)
+        .with_context(|| format!("Could not extract release tag from redirect URL: '{eff}'"))?;
+    Ok((tag, eff))
 }
 
 fn find_asset_url(release: &Value, asset_name: &str) -> Option<String> {
@@ -200,15 +260,17 @@ fn find_asset_url(release: &Value, asset_name: &str) -> Option<String> {
         })
 }
 
-pub fn run(
-    check_only: bool,
-    target_version: Option<&str>,
-    force: bool,
-    json_out: bool,
-) -> Result<()> {
-    let current = env!("CARGO_PKG_VERSION");
-    let asset_name = current_platform_asset()?;
+struct ResolvedRelease {
+    tag_name: String,
+    html_url: String,
+    asset_url: Option<String>,
+    sums_url: Option<String>,
+}
 
+fn resolve_release(target_version: Option<&str>, asset_name: &str) -> Result<ResolvedRelease> {
+    let custom_api = std::env::var("GEOKIT_UPDATE_API_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let api_url = if let Some(tag) = target_version {
         let clean_tag = if tag.starts_with('v') {
             tag.to_string()
@@ -221,25 +283,78 @@ pub fn run(
             .unwrap_or_else(|| DEFAULT_TAG_API_BASE.to_string());
         format!("{}/{clean_tag}", base.trim_end_matches('/'))
     } else {
-        std::env::var("GEOKIT_UPDATE_API_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
+        custom_api
+            .clone()
             .unwrap_or_else(|| DEFAULT_LATEST_API_URL.to_string())
     };
 
-    let release = curl_get_github_json(&api_url)?;
-    let latest_tag = release
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .context("GitHub release JSON missing 'tag_name'")?;
-    let html_url = release
-        .get("html_url")
-        .and_then(|v| v.as_str())
-        .unwrap_or("https://github.com/Penguncisurga/Geokit/releases");
-    let update_available = is_newer_version(current, latest_tag);
+    match curl_get_github_json(&api_url) {
+        Ok(release) => {
+            let tag_name = release
+                .get("tag_name")
+                .and_then(|v| v.as_str())
+                .context("GitHub release JSON missing 'tag_name'")?
+                .to_string();
+            let html_url = release
+                .get("html_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("https://github.com/Penguncisurga/Geokit/releases")
+                .to_string();
+            let asset_url = find_asset_url(&release, asset_name);
+            let sums_url = find_asset_url(&release, "SHA256SUMS.txt");
+            Ok(ResolvedRelease {
+                tag_name,
+                html_url,
+                asset_url,
+                sums_url,
+            })
+        }
+        Err(api_err) => {
+            // If an explicit mock API URL was configured (tests), propagate error directly
+            if custom_api.is_some() {
+                return Err(api_err);
+            }
+            // Fallback without api.github.com 60 req/hr rate limit
+            let (tag_name, html_url) = if let Some(tag) = target_version {
+                let t = if tag.starts_with('v') {
+                    tag.to_string()
+                } else {
+                    format!("v{tag}")
+                };
+                (
+                    t.clone(),
+                    format!("https://github.com/Penguncisurga/Geokit/releases/tag/{t}"),
+                )
+            } else {
+                resolve_latest_tag_via_redirect().with_context(|| {
+                    format!("GitHub API failed ({api_err}) and web redirect fallback also failed")
+                })?
+            };
+            let dl_base = DEFAULT_RELEASE_DOWNLOAD_BASE;
+            Ok(ResolvedRelease {
+                asset_url: Some(format!("{dl_base}/{tag_name}/{asset_name}")),
+                sums_url: Some(format!("{dl_base}/{tag_name}/SHA256SUMS.txt")),
+                tag_name,
+                html_url,
+            })
+        }
+    }
+}
 
-    let asset_url = find_asset_url(&release, asset_name);
-    let sums_url = find_asset_url(&release, "SHA256SUMS.txt");
+pub fn run(
+    check_only: bool,
+    target_version: Option<&str>,
+    force: bool,
+    json_out: bool,
+) -> Result<()> {
+    let current = env!("CARGO_PKG_VERSION");
+    let asset_name = current_platform_asset()?;
+    let rel = resolve_release(target_version, asset_name)?;
+    let latest_tag = rel.tag_name.as_str();
+    let html_url = rel.html_url.as_str();
+    let update_available = is_newer_version(current, latest_tag);
+    let asset_url = rel.asset_url;
+    let sums_url = rel.sums_url;
 
     if check_only {
         let report = json!({
@@ -443,5 +558,24 @@ mod tests {
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
         assert!(extract_expected_sha256(sums, "missing.exe").is_none());
+
+        assert_eq!(
+            parse_tag_from_redirect_url(
+                "https://github.com/Penguncisurga/Geokit/releases/tag/v2.14.0"
+            )
+            .as_deref(),
+            Some("v2.14.0")
+        );
+        assert_eq!(
+            parse_tag_from_redirect_url(
+                "https://github.com/Penguncisurga/Geokit/releases/tag/v2.14.0/?ref=x"
+            )
+            .as_deref(),
+            Some("v2.14.0")
+        );
+        assert!(
+            parse_tag_from_redirect_url("https://github.com/Penguncisurga/Geokit/releases")
+                .is_none()
+        );
     }
 }
