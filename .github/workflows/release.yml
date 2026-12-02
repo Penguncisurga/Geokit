@@ -25,14 +25,21 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
       - name: Run full test suite
         run: cargo test --locked
+
+  verify-python:
+    # ArcMap/ArcGIS Pro runners and the add-in only ever run on Windows.
+    name: Pre-Release Python runner checks (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: Run Python runner, pyflakes & Golden checks
         run: |
-          python3 -m pip install --quiet pyflakes
-          python3 tests/python_runner_checks.py
+          python -m pip install --quiet pyflakes
+          python tests/python_runner_checks.py
 
   build:
     name: Build (${{ matrix.asset }})
-    needs: verify
+    needs: [verify, verify-python]
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
