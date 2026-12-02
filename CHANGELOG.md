@@ -4,6 +4,32 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.18.0] - 2026-12-02
+
+### Fixed (Audit P0 Functional Bugs)
+- **ArcMap Add-In COM `_release` Export & Cleanup (P0-1)**: Re-exported `_release` (plus `release` alias) from `addin/arcmap/Install/arcobjects.py`, added non-raising `_safe_release(*ptrs)` in `geokit_addin.py` `finally` blocks, bumped `addin/arcmap/config.xml` `<Version>` to `2.18.0`, and rebuilt `geokit-arcmap.esriaddin`.
+- **ArcPy / ArcMap Runner NameError & Format Fixes (P0-2 + P3 `math`)**: Fixed undefined helper names (`build_output_path` -> `resolve_out_target`, `ensure_spatial_analyst` -> `checkout_spatial_analyst`, `check_safe_output` -> `_check_safe_output(..., overwrite)`), added module-level `import math` in both runners, fixed `_safe_geodesic_ha` default arg in `flood-inundation` and `exposure`, and escaped `100%%` in ArcMap HTML reports. Added `pyflakes` checks over `scripts/` and `addin/` to `tests/python_runner_checks.py` and CI.
+- **GDAL / PROJ Environment Isolation (P0-3)**: Added `derive_data_dirs_for_bin()` and `apply_gdal_env()` so GDAL child processes (`gdal`, `db`, `agri`, `fetch stac`) pair `PROJ_LIB`/`PROJ_DATA`/`GDAL_DATA` with the resolved GDAL binary (or clear foreign machine `PROJ_LIB`, e.g. PostGIS vs Conda/QGIS) and prefer sibling binaries. `geokit doctor` now prints resolved `PROJ data`.
+- **GeoJSON Auto-Engine Routing & ArcPy Staging (P0-4)**: `--engine auto` now routes `.geojson` inputs/AOIs/outputs (and `gp convert --to geojson`) to GDAL when available; ArcPy/ArcMap runners automatically stage `.geojson` inputs to temporary shapefiles via `JSONToFeatures` and clean up in `finally`.
+- **ArcGIS Pro Live Bridge Protocol Parity (P0-5)**: Aligned all 22 `live.rs` actions and keys in `scripts/arcgis_pro_live_bridge.py` (`set_definition_query`, `set_visibility` `visible`, `apply_symbology` `lyr_file`, `zoom_to_layer` `"__full__"`, `layout_update`, and `stop_bridge()`).
+- **`gp run` Argument Resolution (P0-6)**: Fixed `_maybe_absolutize_gp_arg` in both runners so expressions (`!POP! / !AREA!`), SQL clauses (`NAME = 'A/B'`), and dates (`1/1/2020`) are never mangled into filesystem paths, while real relative paths resolve cleanly against the caller's `cwd`.
+- **Windows cp1252 Piped Stdout Encoding (P0-7)**: Removed all non-ASCII literals from runner/bridge `print()` calls, moved `cmd_intersect` status output outside its `try:` block, and set `PYTHONIOENCODING=utf-8` (+ `PYTHONUTF8=1` for Pro) on all Python child spawns.
+
+### Security (Audit P1 High)
+- **Untrusted Project `geokit.toml` Interpreter Override Blocked (S1)**: Stripped `arcgis.propy` and `arcmap_python` from project-local `geokit.toml` with a stderr warning (unless `GEOKIT_TRUST_PROJECT_CONFIG=1`), loading trusted interpreter overrides from user-level `~/.geokit/config.toml`, env, or CLI flags instead.
+- **`GEOKIT_WORKSPACE_ROOT` Confinement Hardening (S2)**: Rewrote `clean_norm_path` with lexical `.`/`..` normalization, deepest-existing-ancestor canonicalization, UNC-safe `\\?\` stripping, and component-wise prefix matching on Windows; extended MCP validation to `pour_point`, `layer`, comma-separated `rasters`/`inputs`, and path-like `args`; enforced workspace root in the engine layer (`enrich_payload`) and native writers.
+- **`GEOKIT_MCP_READONLY` `dry_run` Bypass Closed (S4)**: `is_readonly_mcp_call` now honors `dry_run: true` strictly for tools that actually forward `--dry-run` (`organize`, `sanitize`, `clean`, `pipeline run`, `db push/pull`).
+
+### Fixed (Audit P1 Data Safety)
+- **Safe Mode Gaps in Python Runners (P1-DS1, DS2, DS3, DS5, DS6)**:
+  - `resolve_out_target` now refuses `dst == src` even with `--overwrite`, enforces Safe Mode on directory outputs, and disambiguates colliding batch stems (`_2`, `_3`, …) across `resolve_out_target`, `cmd_split`, `cmd_convert`, and `cmd_layout_export`.
+  - Unified `_collect_payload_inputs()` covers `overlay`, `table` (non-output actions), `extent`, `near_layer`, `points`, `raster`, `band_a`/`band_b`/`multiband`, and `pour_point` in both direct and daemon execution paths.
+  - Deferred `Delete` on pre-existing outputs until AFTER raster/contour computation succeeds in both Pro and ArcMap runners.
+  - Bounded `ast.Pow` and `pow()` exponents against CPU/memory DoS (`9**9**9**9`), and added two-pass read-only pre-evaluation to `cmd_calc_field` so mid-cursor `NULL`/division-by-zero errors leave the dataset completely untouched.
+- **Native Rust Safe Mode & `clean` Exit Code (P1-DS4, DS7)**:
+  - Added centralized `gis::check_safe_output_path()` enforcing Safe Mode, input self-overwrite protection, and `.shp` sidecar (`.shx`/`.dbf`/`.prj`) checks across `webmap`, `report`, `accuracy`, `survey`, and `agri`.
+  - `geokit clean` now exits non-zero when any clutter file fails to delete.
+
 ## [2.17.1] - 2026-12-02
 
 ### Fixed
