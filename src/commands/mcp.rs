@@ -857,11 +857,11 @@ fn mcp_readonly_enabled() -> bool {
 }
 
 fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
-    if bool_arg(args, "dry_run") {
-        return true;
-    }
+    let is_dry = bool_arg(args, "dry_run");
     match name {
         "geokit_doctor" | "geokit_audit" | "geokit_qa" => true,
+        // Only honor `dry_run: true` for tools that actually forward `--dry-run` (audit S4)
+        "geokit_organize" | "geokit_sanitize" | "geokit_clean" => is_dry,
         "geokit_topo" => {
             matches!(str_arg(args, "action"), Some("check")) && str_arg(args, "out_dir").is_none()
         }
@@ -883,9 +883,13 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_fetch" => bool_arg(args, "search_only"),
         "geokit_model" => str_arg(args, "out").is_none(),
         "geokit_pipeline" => {
-            matches!(str_arg(args, "action"), Some("graph")) && str_arg(args, "out").is_none()
+            (matches!(str_arg(args, "action"), Some("graph")) && str_arg(args, "out").is_none())
+                || (matches!(str_arg(args, "action"), Some("run")) && is_dry)
         }
-        "geokit_db" => matches!(str_arg(args, "action"), Some("tables")),
+        "geokit_db" => {
+            matches!(str_arg(args, "action"), Some("tables"))
+                || (matches!(str_arg(args, "action"), Some("push" | "pull")) && is_dry)
+        }
         "geokit_agri" => str_arg(args, "out").is_none(),
         _ => false,
     }

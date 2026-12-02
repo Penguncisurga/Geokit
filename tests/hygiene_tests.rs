@@ -3259,3 +3259,70 @@ fn test_workspace_root_blocks_dotdot_traversal_and_mcp_bypass_s2() {
         );
     }
 }
+
+#[test]
+fn test_mcp_readonly_blocks_fake_dry_run_on_mutating_tools_s4() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let in_gj = root.join("in.geojson");
+    fs::write(
+        &in_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"ID":1},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#,
+    )
+    .unwrap();
+    let rep_out = root.join("sneaky_report.md");
+
+    let mut child = geokit_bin()
+        .args(["mcp"])
+        .env("GEOKIT_MCP_READONLY", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // 1. geokit_gp clip with dry_run:true MUST be blocked in read-only mode
+    let r1 = serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"geokit_gp","arguments":{"action":"clip","input":in_gj.to_str().unwrap(),"aoi":in_gj.to_str().unwrap(),"out":root.join("out.shp").to_str().unwrap(),"dry_run":true}}
+    });
+    // 2. geokit_report with dry_run:true MUST be blocked and NOT write file
+    let r2 = serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"geokit_report","arguments":{"path":root.to_str().unwrap(),"out":rep_out.to_str().unwrap(),"dry_run":true}}
+    });
+    // 3. geokit_clean with dry_run:true genuinely supports --dry-run -> ALLOWED
+    let r3 = serde_json::json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"geokit_clean","arguments":{"path":root.to_str().unwrap(),"dry_run":true}}
+    });
+    let writer = std::thread::spawn(move || {
+        writeln!(stdin, "{r1}").unwrap();
+        writeln!(stdin, "{r2}").unwrap();
+        writeln!(stdin, "{r3}").unwrap();
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(out.status.success());
+
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["result"]["isError"], true);
+    assert!(lines[0]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("GEOKIT_MCP_READONLY"));
+    assert_eq!(lines[1]["result"]["isError"], true);
+    assert!(
+        !rep_out.exists(),
+        "geokit_report must not bypass read-only via dry_run:true"
+    );
+    assert_eq!(lines[2]["result"]["isError"], false);
+}
