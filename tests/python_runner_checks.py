@@ -533,6 +533,121 @@ def check_pyflakes_and_runner_stubs():
     print("[OK] Stubbed arcpy execution passed for flatten-2d, flood-inundation, exposure, and GeoJSON staging (Pro + ArcMap)")
 
 
+def check_live_protocol_parity():
+    """Regression test for P0-5: verify Rust live.rs actions/keys match ArcMap add-in and ArcGIS Pro bridge."""
+    import importlib.util
+    import types
+
+    live_rs = open(os.path.join(ROOT, "src", "commands", "live.rs"), "r", encoding="utf-8").read()
+    addin_src = open(os.path.join(ROOT, "addin", "arcmap", "Install", "geokit_addin.py"), "r", encoding="utf-8").read()
+    pro_src = open(os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"), "r", encoding="utf-8").read()
+
+    rust_actions = set(re.findall(r'"action"\s*:\s*"([a-z0-9_]+)"', live_rs))
+    assert len(rust_actions) >= 15, f"Expected >=15 live actions in live.rs, found {rust_actions}"
+    for act in sorted(rust_actions):
+        assert f'"{act}"' in addin_src, f"ArcMap add-in missing handler for Rust action '{act}'"
+        assert f'"{act}"' in pro_src, f"ArcGIS Pro bridge missing handler for Rust action '{act}'"
+
+    # Behavioral check on arcgis_pro_live_bridge.py with stubbed arcpy
+    class _FakeExtent:
+        def __init__(self, x0=0.0, y0=0.0, x1=10.0, y1=10.0):
+            self.XMin, self.YMin, self.XMax, self.YMax = x0, y0, x1, y1
+
+    class _FakeLayer:
+        def __init__(self, name):
+            self.name = name
+            self.visible = True
+            self.definitionQuery = ""
+            self.isFeatureLayer = True
+            self.isRasterLayer = False
+
+    class _FakeCamera:
+        def __init__(self):
+            self.extent = None
+            self.scale = 50000.0
+        def setExtent(self, ext):
+            self.extent = ext
+
+    class _FakeMapView:
+        def __init__(self):
+            self.camera = _FakeCamera()
+        def getLayerExtent(self, _lyr, *_a):
+            return _FakeExtent(100.0, 200.0, 300.0, 400.0)
+
+    class _FakeTextElem:
+        def __init__(self, name, text=""):
+            self.name = name
+            self.text = text
+
+    class _FakeLayout:
+        def __init__(self):
+            self.elems = [_FakeTextElem("lbl_judul", "OLD")]
+        def listElements(self, kind=None):
+            return self.elems if kind in (None, "TEXT_ELEMENT") else []
+
+    lyr = _FakeLayer("desa")
+    lyt = _FakeLayout()
+    mv = _FakeMapView()
+    fake_map = types.SimpleNamespace(listLayers=lambda: [lyr])
+    fake_aprx = types.SimpleNamespace(
+        activeMap=fake_map,
+        listMaps=lambda: [fake_map],
+        activeView=mv,
+        listLayouts=lambda: [lyt],
+        filePath="test.aprx",
+        save=lambda: None,
+        saveACopy=lambda _p: None,
+    )
+    applied_sym = []
+    stub_arcpy = types.ModuleType("arcpy")
+    stub_arcpy.mp = types.SimpleNamespace(ArcGISProject=lambda _s: fake_aprx)
+    stub_arcpy.Extent = _FakeExtent
+    stub_arcpy.management = types.SimpleNamespace(
+        ApplySymbologyFromLayer=lambda l, f: applied_sym.append((l.name, f))
+    )
+
+    old_arcpy = sys.modules.get("arcpy")
+    sys.modules["arcpy"] = stub_arcpy
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "gk_pro_bridge_test", os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py")
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # 1. set_visibility must honor `visible: False` (Rust protocol key)
+        r_vis = mod._handle_request({"action": "set_visibility", "layer": "desa", "visible": False})
+        assert r_vis["ok"] and lyr.visible is False, f"set_visibility failed to hide layer: {r_vis}, visible={lyr.visible}"
+
+        # 2. set_definition_query (Rust action name)
+        r_dq = mod._handle_request({"action": "set_definition_query", "layer": "desa", "where": "ID = 1"})
+        assert r_dq["ok"] and lyr.definitionQuery == "ID = 1", f"set_definition_query failed: {r_dq}"
+
+        # 3. apply_symbology must honor `lyr_file` (Rust protocol key)
+        r_sym = mod._handle_request({"action": "apply_symbology", "layer": "desa", "lyr_file": "C:/s.lyrx"})
+        assert r_sym["ok"] and applied_sym == [("desa", "C:/s.lyrx")], f"apply_symbology failed: {r_sym}, {applied_sym}"
+
+        # 4. zoom_to_layer full extent (`__full__`)
+        r_zm = mod._handle_request({"action": "zoom_to_layer", "layer": "__full__"})
+        assert r_zm["ok"] and mv.camera.extent is not None, f"zoom __full__ failed: {r_zm}"
+
+        # 5. layout_update
+        r_lyt = mod._handle_request({"action": "layout_update", "title": "NEW TITLE"})
+        assert r_lyt["ok"] and lyt.elems[0].text == "NEW TITLE", f"layout_update failed: {r_lyt}"
+
+        # 6. stop_bridge exists and cleanly stops a running bridge
+        assert hasattr(mod, "stop_bridge") and callable(mod.stop_bridge), "arcgis_pro_live_bridge missing stop_bridge()"
+        mod.start_bridge(port=0)
+        mod.stop_bridge()
+        assert mod._SERVER is None, "stop_bridge() did not clear _SERVER"
+    finally:
+        if old_arcpy is not None:
+            sys.modules["arcpy"] = old_arcpy
+        else:
+            sys.modules.pop("arcpy", None)
+    print(f"[OK] Live protocol parity verified across Rust, ArcMap Add-In, and ArcGIS Pro ({len(rust_actions)} actions)")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -542,4 +657,5 @@ if __name__ == "__main__":
     check_live_atlas_helpers()
     check_arcobjects_facade_exports()
     check_pyflakes_and_runner_stubs()
+    check_live_protocol_parity()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")
