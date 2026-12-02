@@ -56,6 +56,95 @@ fn enrich_payload<T: Serialize>(payload: &T) -> Result<Value> {
     if let Some(obj) = val.as_object_mut() {
         obj.entry("overwrite")
             .or_insert_with(|| Value::Bool(overwrite_enabled()));
+        // Enforce GEOKIT_WORKSPACE_ROOT confinement at the engine layer too (audit S2)
+        if env::var("GEOKIT_WORKSPACE_ROOT")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            const PAYLOAD_PATH_KEYS: &[&str] = &[
+                "input",
+                "out",
+                "out_dir",
+                "aoi",
+                "overlay",
+                "mask",
+                "dem",
+                "zones",
+                "table",
+                "extent",
+                "near_layer",
+                "points",
+                "raster",
+                "reference",
+                "band_a",
+                "band_b",
+                "gcp",
+                "multiband",
+                "polygon_out",
+                "pour_point",
+                "inset_layer",
+                "inset_petunjuk",
+                "lyr",
+                "lyrx",
+                "lyr_file",
+                "template",
+                "mxd",
+                "aprx",
+            ];
+            for k in PAYLOAD_PATH_KEYS {
+                if let Some(p) = obj.get(*k).and_then(|v| v.as_str()) {
+                    if !p.trim().is_empty() {
+                        crate::gis::validate_within_workspace_root(Path::new(p))?;
+                    }
+                }
+            }
+            if let Some(layer_val) = obj.get("layer").and_then(|v| v.as_str()) {
+                if crate::gis::is_path_like_arg(layer_val) {
+                    crate::gis::validate_within_workspace_root(Path::new(layer_val.trim()))?;
+                }
+            }
+            for multi_key in ["inputs", "rasters"] {
+                if let Some(v) = obj.get(multi_key) {
+                    if let Some(arr) = v.as_array() {
+                        for item in arr {
+                            if let Some(p) = item.as_str() {
+                                if !p.trim().is_empty() {
+                                    crate::gis::validate_within_workspace_root(Path::new(p))?;
+                                }
+                            }
+                        }
+                    } else if let Some(csv) = v.as_str() {
+                        for tok in crate::gis::csv_path_tokens(csv) {
+                            crate::gis::validate_within_workspace_root(Path::new(tok))?;
+                        }
+                    }
+                }
+            }
+            if let Some(arr) = obj.get("weighted_inputs").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(pair) = item.as_array() {
+                        if let Some(p) = pair.first().and_then(|v| v.as_str()) {
+                            if !p.trim().is_empty() {
+                                crate::gis::validate_within_workspace_root(Path::new(p))?;
+                            }
+                        }
+                    } else if let Some(s) = item.as_str() {
+                        for tok in crate::gis::csv_path_tokens(s) {
+                            crate::gis::validate_within_workspace_root(Path::new(tok))?;
+                        }
+                    }
+                }
+            }
+            if let Some(arr) = obj.get("args").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        if crate::gis::is_path_like_arg(s) {
+                            crate::gis::validate_within_workspace_root(Path::new(s.trim()))?;
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(val)
 }
@@ -388,7 +477,8 @@ pub fn start_daemon(
                 bail!("ArcMap 10.x Python (python.exe) was not found.");
             };
             let mut c = Command::new(python_exe);
-            c.arg(&script_path)
+            c.env("PYTHONIOENCODING", "utf-8")
+                .arg(&script_path)
                 .arg("--serve")
                 .arg(port.to_string())
                 .arg("--idle-minutes")
@@ -402,7 +492,9 @@ pub fn start_daemon(
             };
             if let Some(py_exe) = resolve_pro_python_exe(&propy) {
                 let mut c = Command::new(py_exe);
-                c.arg(&script_path)
+                c.env("PYTHONIOENCODING", "utf-8")
+                    .env("PYTHONUTF8", "1")
+                    .arg(&script_path)
                     .arg("--serve")
                     .arg(port.to_string())
                     .arg("--idle-minutes")
@@ -410,7 +502,9 @@ pub fn start_daemon(
                 c
             } else {
                 let mut c = Command::new("cmd");
-                c.arg("/C")
+                c.env("PYTHONIOENCODING", "utf-8")
+                    .env("PYTHONUTF8", "1")
+                    .arg("/C")
                     .arg(&propy)
                     .arg(&script_path)
                     .arg("--serve")
@@ -680,6 +774,8 @@ pub fn run_arcpy_job<T: Serialize>(override_propy: Option<&Path>, payload: &T) -
             .unwrap_or(false)
     {
         Command::new("cmd")
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1")
             .arg("/C")
             .arg(&propy)
             .arg(script_file.path())
@@ -691,6 +787,8 @@ pub fn run_arcpy_job<T: Serialize>(override_propy: Option<&Path>, payload: &T) -
             .with_context(|| format!("Failed to invoke {}", propy.display()))?
     } else {
         Command::new(&propy)
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1")
             .arg(script_file.path())
             .arg(payload_file.path())
             .stdin(Stdio::null())
@@ -767,6 +865,7 @@ pub fn run_arcmap_job<T: Serialize>(
         .context("Failed to write temporary payload file")?;
 
     let status = Command::new(&python_exe)
+        .env("PYTHONIOENCODING", "utf-8")
         .arg(script_file.path())
         .arg(payload_file.path())
         .stdin(Stdio::null())

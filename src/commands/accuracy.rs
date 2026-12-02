@@ -182,14 +182,8 @@ fn csv_cell(s: &str) -> String {
     }
 }
 
-fn check_out_safe(p: &Path) -> Result<()> {
-    if p.exists() && !crate::engine::overwrite_enabled() {
-        bail!(
-            "Output already exists: '{}'. Pass --overwrite to replace it.",
-            p.display()
-        );
-    }
-    Ok(())
+fn check_out_safe(p: &Path, inputs: &[&Path]) -> Result<()> {
+    crate::gis::check_safe_output_path(p, inputs, crate::engine::overwrite_enabled())
 }
 
 fn split_csv_row(line: &str) -> Vec<String> {
@@ -236,7 +230,7 @@ fn read_table_rows(input: &Path) -> Result<Vec<Map<String, Value>>> {
     } else if ext == "dbf" {
         read_dbf_records(input)?
     } else if ext == "geojson" || ext == "json" {
-        let v: Value = serde_json::from_str(&fs::read_to_string(input)?)?;
+        let v: Value = serde_json::from_str(&crate::gis::read_text_no_bom(input)?)?;
         v.get("features")
             .and_then(|f| f.as_array())
             .map(|arr| {
@@ -246,7 +240,7 @@ fn read_table_rows(input: &Path) -> Result<Vec<Map<String, Value>>> {
             })
             .unwrap_or_default()
     } else if ext == "csv" {
-        let raw = fs::read_to_string(input)?;
+        let raw = crate::gis::read_text_no_bom(input)?;
         let mut lines = raw.lines().filter(|l| !l.trim().is_empty());
         let Some(hdr_line) = lines.next() else {
             bail!("Empty CSV file: {}", input.display());
@@ -587,7 +581,7 @@ fn run_sample(
     let gj_out = base.with_extension("geojson");
     let csv_out = base.with_extension("csv");
     for p in [&shp_out, &kml_out, &gj_out, &csv_out] {
-        check_out_safe(p)?;
+        check_out_safe(p, &[input])?;
     }
     if let Some(parent) = shp_out.parent() {
         if !parent.as_os_str().is_empty() {
@@ -752,7 +746,7 @@ fn run_matrix(
     });
 
     if let Some(out_path) = out {
-        check_out_safe(out_path)?;
+        check_out_safe(out_path, &[input])?;
         if let Some(parent) = out_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
@@ -983,7 +977,7 @@ fn run_rmse(
     }
 
     if let Some(out_path) = out {
-        check_out_safe(out_path)?;
+        check_out_safe(out_path, &[input])?;
         if let Some(parent) = out_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
@@ -1099,7 +1093,7 @@ fn run_roc(
     });
 
     if let Some(out_path) = out {
-        check_out_safe(out_path)?;
+        check_out_safe(out_path, &[input])?;
         if let Some(parent) = out_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;

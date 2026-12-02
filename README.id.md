@@ -7,7 +7,7 @@
 
 > **CLI GIS cepat & MCP Server bawaan berbasis Rust untuk merapikan struktur data spasial, batch geoprocessing (ArcGIS Pro / ArcMap 10.x / GDAL), export layout, raster, dan hidrologi DAS.**
 
-[Read in English (README.md)](README.md) · [Panduan SOP AI Agent (AGENT_GUIDE.md)](AGENT_GUIDE.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+[Read in English (README.md)](README.md) · [Panduan SOP AI Agent (AGENT_GUIDE.md)](AGENT_GUIDE.md) · [Kompatibilitas](COMPATIBILITY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 ---
 
@@ -207,7 +207,7 @@ Kamu bisa mengubah nama folder `organize`, default EPSG untuk `gp project`, defa
 
 ### 6. Built-in MCP Server (`geokit mcp`) & Dukungan ArcMap 10.x (`.mxd`)
 
-`geokit` sudah memiliki **MCP Server** bawaan (`geokit mcp`) via `stdio` dengan **23 tool GIS** (termasuk `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, dan `geokit_model`) serta **3 SOP Playbook Prompt bawaan** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — lihat [AGENT_GUIDE.md](AGENT_GUIDE.md)), sehingga AI Agent (Antigravity, Claude Desktop, Cursor, VS Code) bisa mengolah folder bahan mentah menjadi peta analisis lengkap secara otomatis! Mendukung mode *read-only* (`GEOKIT_MCP_READONLY=1`) dan penguncian workspace (`GEOKIT_WORKSPACE_ROOT`).
+`geokit` sudah memiliki **MCP Server** bawaan (`geokit mcp`) via `stdio` dengan **25 tool GIS** (termasuk `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, `geokit_model`, `geokit_db`, dan `geokit_agri`) serta **3 SOP Playbook Prompt bawaan** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — lihat [AGENT_GUIDE.md](AGENT_GUIDE.md)), sehingga AI Agent (Antigravity, Claude Desktop, Cursor, VS Code) bisa mengolah folder bahan mentah menjadi peta analisis lengkap secara otomatis! Mendukung mode *read-only* (`GEOKIT_MCP_READONLY=1`) dan penguncian workspace (`GEOKIT_WORKSPACE_ROOT`).
 
 Tambahkan ke konfigurasi MCP client kamu:
 
@@ -331,8 +331,11 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit raster composite ./s2_stack.tif --sensor sentinel2 --preset true-color --out ./rgb.tif
   geokit raster index --multiband ./l8_stack.tif --sensor landsat8 --type lst --out ./lst_c.tif
 
-  # Pembobotan AHP (Saaty CR < 0,10), Uji Akurasi, Perubahan Lahan, Blok Terbang Drone & Self-Update
+  # Pembobotan AHP (Saaty CR < 0,10), GAP/EUDR Perkebunan, Uji Akurasi, Perubahan Lahan, Blok Terbang Drone & Self-Update
   geokit model ahp --criteria "Lereng,Hujan,Tanah" --pairs "Lereng:Hujan=2,Lereng:Tanah=4,Hujan:Tanah=2" --strict
+  geokit agri eudr-check ./kebun.shp --exclude ./gambut.shp --peat-depth-field DEPTH_M --out ./eudr_out --strict
+  geokit agri population ./kebun.shp --commodity sawit --exclude ./sungai.shp --buffer-preset sungai-besar --reserve-pct 10 --out ./populasi.md
+  geokit agri slope-guide ./lereng.shp --slope-field LERENG_PCT --out ./konservasi_lereng.md
   geokit accuracy matrix ./validasi.csv --pred PRED --ref-field REF --out ./confusion.md
   geokit gp change ./lc_2018.shp ./lc_2024.shp --field-t1 KELAS --field-t2 KELAS --out ./change.shp --table ./transisi.md
   geokit survey blocks ./aoi.shp --block-ha 50 --split-kml --out ./drone_blocks

@@ -165,6 +165,7 @@ pub fn run(path: &Path, out: &Path) -> Result<()> {
     if !path.is_dir() {
         bail!("Path must be an existing directory: {}", path.display());
     }
+    crate::gis::check_safe_output_path(out, &[path], crate::engine::overwrite_enabled())?;
     let report = scan_directory(path);
     let ext = out
         .extension()

@@ -35,6 +35,8 @@ pub fn run(
     if inputs.is_empty() {
         bail!("Provide at least one .shp or .geojson input file.");
     }
+    let input_refs: Vec<&Path> = inputs.iter().map(|p| p.as_path()).collect();
+    crate::gis::check_safe_output_path(out, &input_refs, crate::engine::overwrite_enabled())?;
 
     let mut layers_payload: Vec<Value> = Vec::new();
     let mut total_features = 0usize;

@@ -468,6 +468,8 @@ fn curl_post_json(url: &str, body: &Value) -> Result<String> {
     let out = Command::new("curl")
         .args([
             "-fsSL",
+            "--noproxy",
+            "127.0.0.1,localhost",
             "-A",
             "geokit-gis-cli/2.12 (+https://github.com/Penguncisurga/Geokit)",
             "--connect-timeout",
@@ -498,6 +500,8 @@ fn curl_get_text(url: &str) -> Result<String> {
     let out = Command::new("curl")
         .args([
             "-fsSL",
+            "--noproxy",
+            "127.0.0.1,localhost",
             "-A",
             "geokit-gis-cli/2.12 (+https://github.com/Penguncisurga/Geokit)",
             "--connect-timeout",
@@ -533,13 +537,15 @@ fn fetch_planetary_computer_sas(sas_url: &str) -> Result<String> {
 /// Returns `Ok(true)` if downloaded & clipped cleanly, `Ok(false)` if GDAL is unavailable or `/vsicurl/` failed
 /// (caller then falls back to full `curl_download` + local clip).
 fn try_gdal_vsicurl_clip(url: &str, aoi_path: &Path, target_epsg: Option<u32>, dst: &Path) -> bool {
-    let Some(gdalwarp) = detect_gdal().gdalwarp else {
+    let gdal = detect_gdal();
+    let Some(ref gdalwarp) = gdal.gdalwarp else {
         return false;
     };
     let part = dst.with_extension("tif.part");
     let _ = fs::remove_file(&part);
     let vsi_src = format!("/vsicurl/{url}");
     let mut cmd = Command::new(gdalwarp);
+    crate::engine::gdal::apply_gdal_env(&mut cmd, &gdal);
     cmd.env("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
         .env("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif,.TIF,.tiff")
         .args([
@@ -632,6 +638,10 @@ fn resolve_target_epsg(aoi: Option<&Path>, epsg: Option<u32>) -> Option<u32> {
 }
 
 pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
+    crate::gis::validate_within_workspace_root(&opts.out)?;
+    if let Some(a) = opts.aoi.as_deref() {
+        crate::gis::validate_within_workspace_root(a)?;
+    }
     let is_landsat = sensor == "landsat";
     if !(0.0..=100.0).contains(&opts.max_cloud) || !opts.max_cloud.is_finite() {
         bail!("--max-cloud must be between 0 and 100.");
@@ -920,6 +930,10 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
 }
 
 pub fn run_worldcover_fetch(opts: WorldcoverFetchOptions) -> Result<()> {
+    crate::gis::validate_within_workspace_root(&opts.out)?;
+    if let Some(a) = opts.aoi.as_deref() {
+        crate::gis::validate_within_workspace_root(a)?;
+    }
     if opts.clip_aoi && opts.aoi.is_none() {
         bail!("--clip-aoi requires --aoi <polygon.shp|.geojson>.");
     }

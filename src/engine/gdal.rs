@@ -27,19 +27,84 @@ impl GdalEnvironment {
     }
 }
 
+fn find_sibling_or_path(bin_dir: &Path, name: &str) -> Option<PathBuf> {
+    let exe_name = if cfg!(target_os = "windows") {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    let sibling = bin_dir.join(&exe_name);
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    find_on_path(name)
+}
+
+/// Derives matching `proj_data` and `gdal_data` directories relative to a GDAL binary path
+/// (handles conda `Library/bin` -> `Library/share/proj`, QGIS/OSGeo4W `bin` -> `share/proj`,
+/// and Unix `/usr/bin` or `/opt/homebrew/bin` -> `../share/proj`).
+pub fn derive_data_dirs_for_bin(bin_path: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let Some(bin_dir) = bin_path.parent() else {
+        return (None, None);
+    };
+    let prefix = bin_dir.parent();
+
+    let mut proj_candidates: Vec<PathBuf> = Vec::new();
+    let mut gdal_candidates: Vec<PathBuf> = Vec::new();
+    if let Some(pref) = prefix {
+        proj_candidates.push(pref.join("share").join("proj"));
+        proj_candidates.push(pref.join("Library").join("share").join("proj"));
+        proj_candidates.push(pref.join("proj"));
+
+        gdal_candidates.push(pref.join("share").join("gdal"));
+        gdal_candidates.push(pref.join("apps").join("gdal").join("share").join("gdal"));
+        gdal_candidates.push(pref.join("Library").join("share").join("gdal"));
+        gdal_candidates.push(pref.join("gdal"));
+    }
+    proj_candidates.push(bin_dir.join("proj"));
+    gdal_candidates.push(bin_dir.join("gdal-data"));
+
+    let proj_data = proj_candidates
+        .into_iter()
+        .find(|p| p.join("proj.db").is_file());
+    let gdal_data = gdal_candidates.into_iter().find(|p| p.is_dir());
+    (proj_data, gdal_data)
+}
+
+/// Applies isolated PROJ/GDAL environment variables to a child GDAL process.
+/// When a matching `proj_data` dir is derived for the resolved GDAL binary, it always
+/// overrides any inherited `PROJ_LIB` / `PROJ_DATA`. When none is derived, both inherited
+/// variables are removed so GDAL uses its compiled-in search path: the mere presence of a
+/// `proj.db` does not make a directory compatible (a PostGIS proj.db with an older layout
+/// version is exactly what broke reprojection in audit P0-3 / N1).
+pub fn apply_gdal_env(cmd: &mut Command, gdal: &GdalEnvironment) {
+    if let Some(proj) = &gdal.proj_data {
+        cmd.env("PROJ_DATA", proj).env("PROJ_LIB", proj);
+    } else {
+        cmd.env_remove("PROJ_DATA").env_remove("PROJ_LIB");
+    }
+    if let Some(gd) = &gdal.gdal_data {
+        cmd.env("GDAL_DATA", gd);
+    } else {
+        cmd.env_remove("GDAL_DATA");
+    }
+}
+
 /// Auto-detects GDAL/OGR binaries from PATH or standard QGIS installations on Windows.
 pub fn detect_gdal() -> GdalEnvironment {
     if let Some(ogr2ogr) = find_on_path("ogr2ogr") {
+        let bin_dir = ogr2ogr.parent().unwrap_or_else(|| Path::new("."));
+        let (proj_data, gdal_data) = derive_data_dirs_for_bin(&ogr2ogr);
         return GdalEnvironment {
+            ogrinfo: find_sibling_or_path(bin_dir, "ogrinfo"),
+            gdalinfo: find_sibling_or_path(bin_dir, "gdalinfo"),
+            gdal_translate: find_sibling_or_path(bin_dir, "gdal_translate"),
+            gdalwarp: find_sibling_or_path(bin_dir, "gdalwarp"),
+            gdaldem: find_sibling_or_path(bin_dir, "gdaldem"),
+            proj_data,
+            gdal_data,
+            source: Some(format!("System PATH ({})", bin_dir.display())),
             ogr2ogr: Some(ogr2ogr),
-            ogrinfo: find_on_path("ogrinfo"),
-            gdalinfo: find_on_path("gdalinfo"),
-            gdal_translate: find_on_path("gdal_translate"),
-            gdalwarp: find_on_path("gdalwarp"),
-            gdaldem: find_on_path("gdaldem"),
-            proj_data: None,
-            gdal_data: None,
-            source: Some("System PATH".to_string()),
         };
     }
 
@@ -254,12 +319,7 @@ fn collect_inputs(input: &Path, include_rasters: bool) -> Vec<(PathBuf, bool)> {
 
 fn run_cmd(gdal: &GdalEnvironment, bin: &Path, args: &[String]) -> Result<()> {
     let mut cmd = Command::new(bin);
-    if let Some(proj) = &gdal.proj_data {
-        cmd.env("PROJ_DATA", proj).env("PROJ_LIB", proj);
-    }
-    if let Some(gd) = &gdal.gdal_data {
-        cmd.env("GDAL_DATA", gd);
-    }
+    apply_gdal_env(&mut cmd, gdal);
     let status = cmd
         .args(args)
         .stdin(Stdio::null())
@@ -273,7 +333,15 @@ fn run_cmd(gdal: &GdalEnvironment, bin: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn validate_gdal_paths(paths: &[&Path]) -> Result<()> {
+    for p in paths {
+        crate::gis::validate_within_workspace_root(p)?;
+    }
+    Ok(())
+}
+
 pub fn gdal_info(gdal: &GdalEnvironment, input: &Path) -> Result<()> {
+    validate_gdal_paths(&[input])?;
     let Some(ogrinfo) = &gdal.ogrinfo else {
         bail!("ogrinfo not found in GDAL environment.");
     };
@@ -325,6 +393,10 @@ fn geotiff_lzw_args(dst: &Path) -> Vec<String> {
 }
 
 fn check_safe_gdal_output(dst: &Path, inputs: &[&Path]) -> Result<()> {
+    crate::gis::validate_within_workspace_root(dst)?;
+    for inp in inputs {
+        crate::gis::validate_within_workspace_root(inp)?;
+    }
     let dst_key = normalize_path_key(dst);
     for inp in inputs {
         if normalize_path_key(inp) == dst_key {
@@ -344,6 +416,7 @@ fn check_safe_gdal_output(dst: &Path, inputs: &[&Path]) -> Result<()> {
 }
 
 pub fn gdal_project(gdal: &GdalEnvironment, input: &Path, epsg: u32, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -429,6 +502,7 @@ pub fn gdal_project(gdal: &GdalEnvironment, input: &Path, epsg: u32, out: &Path)
 }
 
 pub fn gdal_clip(gdal: &GdalEnvironment, input: &Path, aoi: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, aoi, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -513,6 +587,7 @@ pub fn gdal_clip(gdal: &GdalEnvironment, input: &Path, aoi: &Path, out: &Path) -
 }
 
 pub fn gdal_merge(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -543,6 +618,7 @@ pub fn gdal_merge(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()
 }
 
 pub fn gdal_pack_gpkg(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -589,6 +665,7 @@ pub fn gdal_pack_gpkg(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Resul
 }
 
 pub fn gdal_unpack(gdal: &GdalEnvironment, input: &Path, out_dir: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out_dir])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -605,6 +682,7 @@ pub fn gdal_unpack(gdal: &GdalEnvironment, input: &Path, out_dir: &Path) -> Resu
 }
 
 pub fn gdal_mosaic(gdal: &GdalEnvironment, input_dir: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input_dir, out])?;
     let Some(warp) = &gdal.gdalwarp else {
         bail!("gdalwarp not found in GDAL environment.");
     };
@@ -647,6 +725,7 @@ pub fn gdal_terrain(
     aspect: bool,
     hillshade: bool,
 ) -> Result<()> {
+    validate_gdal_paths(&[dem, out_dir])?;
     let Some(gdaldem) = &gdal.gdaldem else {
         bail!("gdaldem not found in GDAL environment.");
     };
@@ -700,6 +779,7 @@ pub fn gdal_xy2shp(
     epsg: u32,
     out: &Path,
 ) -> Result<()> {
+    validate_gdal_paths(&[input_csv, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -748,6 +828,7 @@ pub fn gdal_xy2shp(
 }
 
 pub fn gdal_convert(gdal: &GdalEnvironment, input: &Path, to_fmt: &str, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -853,6 +934,7 @@ pub fn gdal_select(
     where_clause: &str,
     out: &Path,
 ) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -878,6 +960,7 @@ pub fn gdal_select(
 }
 
 pub fn gdal_export_table(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -898,6 +981,7 @@ pub fn gdal_export_table(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Re
 }
 
 pub fn gdal_flatten_2d(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -945,6 +1029,7 @@ pub fn gdal_flatten_2d(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Resu
 }
 
 pub fn gdal_define_crs(gdal: &GdalEnvironment, input: &Path, epsg: u32) -> Result<()> {
+    validate_gdal_paths(&[input])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -983,6 +1068,7 @@ pub fn gdal_define_crs(gdal: &GdalEnvironment, input: &Path, epsg: u32) -> Resul
 }
 
 pub fn gdal_explode(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -1007,6 +1093,7 @@ pub fn gdal_explode(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<
 }
 
 pub fn gdal_split(gdal: &GdalEnvironment, input: &Path, field: &str, out_dir: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out_dir])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -1094,12 +1181,7 @@ pub fn gdal_split(gdal: &GdalEnvironment, input: &Path, field: &str, out_dir: &P
 
 fn run_cmd_capture(gdal: &GdalEnvironment, bin: &Path, args: &[String]) -> Result<String> {
     let mut cmd = Command::new(bin);
-    if let Some(proj) = &gdal.proj_data {
-        cmd.env("PROJ_DATA", proj).env("PROJ_LIB", proj);
-    }
-    if let Some(gd) = &gdal.gdal_data {
-        cmd.env("GDAL_DATA", gd);
-    }
+    apply_gdal_env(&mut cmd, gdal);
     let output = cmd
         .args(args)
         .stdin(Stdio::null())
@@ -1147,6 +1229,10 @@ pub fn gdal_raster_align(
     out: &Path,
     resampling: &str,
 ) -> Result<()> {
+    let mut check_paths: Vec<&Path> = inputs.iter().map(|p| p.as_path()).collect();
+    check_paths.push(reference);
+    check_paths.push(out);
+    validate_gdal_paths(&check_paths)?;
     let Some(warp) = &gdal.gdalwarp else {
         bail!("gdalwarp not found in GDAL environment.");
     };
@@ -1266,6 +1352,10 @@ pub fn gdal_raster_composite(
     epsg: Option<u32>,
     out: &Path,
 ) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
+    if let Some(a) = aoi {
+        crate::gis::validate_within_workspace_root(a)?;
+    }
     let Some(translate) = &gdal.gdal_translate else {
         bail!("gdal_translate not found in GDAL environment.");
     };
@@ -1338,6 +1428,7 @@ pub fn gdal_raster_georef(
     order: u8,
     out: &Path,
 ) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(translate) = &gdal.gdal_translate else {
         bail!("gdal_translate not found in GDAL environment.");
     };
@@ -1397,4 +1488,99 @@ pub fn gdal_raster_georef(
         out.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_derive_data_dirs_for_conda_and_qgis_layouts() {
+        let dir = tempdir().unwrap();
+        let lib_bin = dir.path().join("Library").join("bin");
+        let lib_proj = dir.path().join("Library").join("share").join("proj");
+        let lib_gdal = dir.path().join("Library").join("share").join("gdal");
+        fs::create_dir_all(&lib_bin).unwrap();
+        fs::create_dir_all(&lib_proj).unwrap();
+        fs::create_dir_all(&lib_gdal).unwrap();
+        let ogr = lib_bin.join("ogr2ogr.exe");
+        fs::write(&ogr, b"").unwrap();
+        fs::write(lib_proj.join("proj.db"), b"dummy").unwrap();
+
+        let (proj, gdal) = derive_data_dirs_for_bin(&ogr);
+        assert_eq!(proj.as_deref(), Some(lib_proj.as_path()));
+        assert_eq!(gdal.as_deref(), Some(lib_gdal.as_path()));
+
+        // L1: an empty share/proj dir WITHOUT proj.db must NOT be picked
+        fs::remove_file(lib_proj.join("proj.db")).unwrap();
+        let (proj_empty, _) = derive_data_dirs_for_bin(&ogr);
+        assert_eq!(proj_empty, None);
+    }
+
+    /// N1: with no PROJ dir derived for the GDAL binary, an inherited PROJ_LIB/PROJ_DATA must be
+    /// removed from the child even if it contains a `proj.db` — a foreign (e.g. PostGIS) proj.db
+    /// with an incompatible layout version is exactly what caused P0-3.
+    #[test]
+    fn test_apply_gdal_env_clears_inherited_proj_without_derived_dir() {
+        struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                for (k, v) in &self.0 {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+        let _restore = RestoreEnv(
+            ["PROJ_LIB", "PROJ_DATA"]
+                .iter()
+                .map(|k| (*k, std::env::var_os(k)))
+                .collect(),
+        );
+
+        let dir = tempdir().unwrap();
+        let foreign = dir.path().join("postgis").join("proj");
+        let valid = dir.path().join("valid").join("proj");
+        for d in [&foreign, &valid] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("proj.db"), b"dummy").unwrap();
+        }
+        let gdal = GdalEnvironment {
+            ogr2ogr: Some(dir.path().join("ogr2ogr")),
+            ogrinfo: None,
+            gdalinfo: None,
+            gdal_translate: None,
+            gdalwarp: None,
+            gdaldem: None,
+            proj_data: None,
+            gdal_data: None,
+            source: None,
+        };
+        let removed = |cmd: &Command, key: &str| {
+            cmd.get_envs()
+                .any(|(k, v)| k.eq_ignore_ascii_case(key) && v.is_none())
+        };
+
+        // (a) foreign PROJ_LIB that contains a proj.db (PostGIS installer case)
+        std::env::remove_var("PROJ_DATA");
+        std::env::set_var("PROJ_LIB", &foreign);
+        let mut cmd = Command::new("ogr2ogr");
+        apply_gdal_env(&mut cmd, &gdal);
+        assert!(
+            removed(&cmd, "PROJ_LIB") && removed(&cmd, "PROJ_DATA"),
+            "foreign PROJ_LIB was inherited"
+        );
+
+        // (b) valid PROJ_DATA mixed with a foreign PROJ_LIB must not leak the foreign one
+        std::env::set_var("PROJ_DATA", &valid);
+        let mut cmd = Command::new("ogr2ogr");
+        apply_gdal_env(&mut cmd, &gdal);
+        assert!(
+            removed(&cmd, "PROJ_LIB") && removed(&cmd, "PROJ_DATA"),
+            "mixed PROJ vars were inherited"
+        );
+    }
 }

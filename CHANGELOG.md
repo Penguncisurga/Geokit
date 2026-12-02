@@ -4,6 +4,88 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.18.1] - 2026-12-02
+
+### Security (Verification Follow-up M1, M3, L6)
+- **`gp run` / `live run-gp` Workspace Confinement Bypass Closed (M1)**: Replaced loose `=` / `in_memory` skips with `gis::is_path_like_arg()` so paths containing `=`, spoofed `in_memoryX\..\..`, and bare relative dataset names (`evil.shp`) are strictly confined under `GEOKIT_WORKSPACE_ROOT` while preserving expressions (`!POP! / !AREA!`), SQL (`NAME = 'A/B'`), and dates (`1/1/2020`).
+- **`gp run` Path Detection Matches the Runners (N3)**: `gis::is_path_like_arg()` also treats extension-less relative args with a separator (e.g. `outputs\roads_buf`) as paths — mirroring the runners' `_maybe_absolutize_gp_arg()` rule — so they are confined too.
+- **`GEOKIT_WORKSPACE_ROOT` Enforcement in GDAL, fetch, raster, pipeline & ArcGIS payloads (M3)**: Enforced `GEOKIT_WORKSPACE_ROOT` directly across all 19 path-taking GDAL engine entry points (`engine/gdal.rs`), `fetch` / `fetch_stac` (before directory creation or network requests), `raster align` / `extract-points` (before file existence checks), `pipeline` entry points, and expanded ArcGIS/ArcMap `enrich_payload` keys (`reference`, `band_a`, `band_b`, `layer`, `args`, `weighted_inputs`, CSV `inputs`/`rasters`).
+- **`geokit organize` `[folders]` Path Traversal Blocked (L6)**: Validated all `[folders]` targets from `geokit.toml` to reject absolute paths or `..` traversal outside the target directory.
+
+### Fixed (Verification Follow-up M2, L1, L2, L4, L5)
+- **Batch Safe Mode Per-Item Resilience (M2)**: Moved `resolve_out_target` inside per-item `try` blocks across 16 batch loops in `arcpy_runner.py` and `arcmap_runner.py` so a single Safe Mode conflict records a per-item failure and continues processing remaining items instead of aborting the whole batch.
+- **GDAL `PROJ_LIB` Detection Accuracy (L1, N1)**: `derive_data_dirs_for_bin()` now requires `proj.db` inside candidate `proj` dirs. When no binary-adjacent `proj` dir can be derived, `apply_gdal_env()` removes both inherited `PROJ_LIB` and `PROJ_DATA` so GDAL uses its compiled-in search path — an inherited dir is never trusted just because it contains a `proj.db` (a PostGIS `proj.db` with an incompatible layout version caused P0-3).
+- **`gp run` Relative Path Heuristic (L2)**: `_maybe_absolutize_gp_arg()` no longer absolutizes bare field names/keywords (like `data`, `.`) that happen to match a file in `cwd`, while resolving relative extensionless paths with separators (e.g. `outputs\roads_buf`) against caller `cwd`.
+- **ArcMap Python 2.7 Unicode Path Normalization (L4)**: `_norm_path()` in `arcmap_runner.py` now handles `unicode` paths safely without `UnicodeEncodeError`.
+- **ArcMap `AddInFoldersList.xml` Case-Insensitive Dedup (L5)**: `install-addin` deduplicates folder paths case-insensitively on Windows so mixed/upper-case duplicates are never added.
+
+### Changed / Behaviour Notes (L3 — v2.18.0 & v2.18.1)
+- `geokit webmap` and `geokit report` now follow Safe Mode by default and refuse to overwrite an existing output file unless `--overwrite` is passed.
+- `geokit gp convert <in> --to geojson` with `--engine auto` now routes to GDAL automatically when GDAL is available.
+- With `GEOKIT_WORKSPACE_ROOT` set, **inputs are confined as well as outputs** (GDAL engine, `fetch --aoi`, `raster align` inputs, `pipeline run <file>`), matching the MCP layer: reading from a shared data folder outside the root is refused. Not yet confined on the plain CLI: `toolbox`, `model ahp --out`, `gp export-table` / `gp summary` native writers, `raster georef --report`, `agri` directory outputs, bundle copy, and `init`.
+- Batch geoprocessing (`project`, `clip`, `buffer`, `dissolve`, `intersect`, `erase`, `spatial-join`, `flatten-2d`) now enforces Safe Mode per item in output directories (refusing existing targets without `--overwrite`, counting them as item failures, and continuing the rest of the batch).
+
+## [2.18.0] - 2026-12-02
+
+### Fixed (Audit P0 Functional Bugs)
+- **ArcMap Add-In COM `_release` Export & Cleanup (P0-1)**: Re-exported `_release` (plus `release` alias) from `addin/arcmap/Install/arcobjects.py`, added non-raising `_safe_release(*ptrs)` in `geokit_addin.py` `finally` blocks, bumped `addin/arcmap/config.xml` `<Version>` to `2.18.0`, and rebuilt `geokit-arcmap.esriaddin`.
+- **ArcPy / ArcMap Runner NameError & Format Fixes (P0-2 + P3 `math`)**: Fixed undefined helper names (`build_output_path` -> `resolve_out_target`, `ensure_spatial_analyst` -> `checkout_spatial_analyst`, `check_safe_output` -> `_check_safe_output(..., overwrite)`), added module-level `import math` in both runners, fixed `_safe_geodesic_ha` default arg in `flood-inundation` and `exposure`, and escaped `100%%` in ArcMap HTML reports. Added `pyflakes` checks over `scripts/` and `addin/` to `tests/python_runner_checks.py` and CI.
+- **GDAL / PROJ Environment Isolation (P0-3)**: Added `derive_data_dirs_for_bin()` and `apply_gdal_env()` so GDAL child processes (`gdal`, `db`, `agri`, `fetch stac`) pair `PROJ_LIB`/`PROJ_DATA`/`GDAL_DATA` with the resolved GDAL binary (or clear foreign machine `PROJ_LIB`, e.g. PostGIS vs Conda/QGIS) and prefer sibling binaries. `geokit doctor` now prints resolved `PROJ data`.
+- **GeoJSON Auto-Engine Routing & ArcPy Staging (P0-4)**: `--engine auto` now routes `.geojson` inputs/AOIs/outputs (and `gp convert --to geojson`) to GDAL when available; ArcPy/ArcMap runners automatically stage `.geojson` inputs to temporary shapefiles via `JSONToFeatures` and clean up in `finally`.
+- **ArcGIS Pro Live Bridge Protocol Parity (P0-5)**: Aligned all 22 `live.rs` actions and keys in `scripts/arcgis_pro_live_bridge.py` (`set_definition_query`, `set_visibility` `visible`, `apply_symbology` `lyr_file`, `zoom_to_layer` `"__full__"`, `layout_update`, and `stop_bridge()`).
+- **`gp run` Argument Resolution (P0-6)**: Fixed `_maybe_absolutize_gp_arg` in both runners so expressions (`!POP! / !AREA!`), SQL clauses (`NAME = 'A/B'`), and dates (`1/1/2020`) are never mangled into filesystem paths, while real relative paths resolve cleanly against the caller's `cwd`.
+- **Windows cp1252 Piped Stdout Encoding (P0-7)**: Removed all non-ASCII literals from runner/bridge `print()` calls, moved `cmd_intersect` status output outside its `try:` block, and set `PYTHONIOENCODING=utf-8` (+ `PYTHONUTF8=1` for Pro) on all Python child spawns.
+
+### Security (Audit P1 High)
+- **Untrusted Project `geokit.toml` Interpreter Override Blocked (S1)**: Stripped `arcgis.propy` and `arcmap_python` from project-local `geokit.toml` with a stderr warning (unless `GEOKIT_TRUST_PROJECT_CONFIG=1`), loading trusted interpreter overrides from user-level `~/.geokit/config.toml`, env, or CLI flags instead.
+- **`GEOKIT_WORKSPACE_ROOT` Confinement Hardening (S2)**: Rewrote `clean_norm_path` with lexical `.`/`..` normalization, deepest-existing-ancestor canonicalization, UNC-safe `\\?\` stripping, and component-wise prefix matching on Windows; extended MCP validation to `pour_point`, `layer`, comma-separated `rasters`/`inputs`, and path-like `args`; enforced workspace root in the engine layer (`enrich_payload`) and native writers.
+- **`GEOKIT_MCP_READONLY` `dry_run` Bypass Closed (S4)**: `is_readonly_mcp_call` now honors `dry_run: true` strictly for tools that actually forward `--dry-run` (`organize`, `sanitize`, `clean`, `pipeline run`, `db push/pull`).
+
+### Fixed (Audit P1 Data Safety)
+- **Safe Mode Gaps in Python Runners (P1-DS1, DS2, DS3, DS5, DS6)**:
+  - `resolve_out_target` now refuses `dst == src` even with `--overwrite`, enforces Safe Mode on directory outputs, and disambiguates colliding batch stems (`_2`, `_3`, …) across `resolve_out_target`, `cmd_split`, `cmd_convert`, and `cmd_layout_export`.
+  - Unified `_collect_payload_inputs()` covers `overlay`, `table` (non-output actions), `extent`, `near_layer`, `points`, `raster`, `band_a`/`band_b`/`multiband`, and `pour_point` in both direct and daemon execution paths.
+  - Deferred `Delete` on pre-existing outputs until AFTER raster/contour computation succeeds in both Pro and ArcMap runners.
+  - Bounded `ast.Pow` and `pow()` exponents against CPU/memory DoS (`9**9**9**9`), and added two-pass read-only pre-evaluation to `cmd_calc_field` so mid-cursor `NULL`/division-by-zero errors leave the dataset completely untouched.
+- **Native Rust Safe Mode & `clean` Exit Code (P1-DS4, DS7)**:
+  - Added centralized `gis::check_safe_output_path()` enforcing Safe Mode, input self-overwrite protection, and `.shp` sidecar (`.shx`/`.dbf`/`.prj`) checks across `webmap`, `report`, `accuracy`, `survey`, and `agri`.
+  - `geokit clean` now exits non-zero when any clutter file fails to delete.
+
+## [2.17.1] - 2026-12-02
+
+### Fixed
+- **MCP Duplicate `--overwrite` Crash (6 Tools)**: Removed redundant per-tool `--overwrite` pushes in `geokit_hydro`, `geokit_live`, `geokit_pipeline`, `geokit_fetch`, `geokit_model`, and `geokit_db` (which collided with the global `--overwrite` flag and caused `clap` to reject `overwrite: true`), and removed local `--overwrite` shadowing on `geokit live atlas`.
+- **MCP `GEOKIT_WORKSPACE_ROOT` Confinement Accuracy**: Added missing path keys (`polygon_out`, `inset_layer`, `inset_petunjuk`, `lyr`, `lyrx`) to workspace confinement validation, and exempted `geokit_db`'s SQL `table` name argument from filesystem path checks.
+- **Universal Windows UTF-8 BOM Resilience**: Added centralized `read_text_no_bom()` across `geokit.toml`, `pipeline.toml`, pipeline checkpoints, `accuracy`, `model ahp`, `gp summary`, `gp export-table`, `shp.rs`, and `agri` so files saved with UTF-8 BOM (PowerShell 5.1, Notepad, Excel CSV UTF-8) never fail to parse.
+- **EUDR Raw GeoJSON Coordinate Precision**: `geokit agri eudr-check` now inspects raw GeoJSON coordinate tokens before `f64` parsing strips trailing zeros (`111.600000` -> 6 decimals with 0 false `LOW_PRECISION` warnings, while truncated `111.601` still warns accurately).
+
+### Added
+- **`TROUBLESHOOTING.md`** & documentation sync across `README.md` and `README.id.md` (25 MCP tools).
+
+## [2.17.0] - 2026-12-02
+
+### Added
+- **Good Agricultural Practices (GAP) & Plantation Agronomy (`geokit agri`, 100% Native Rust) + 25th MCP Tool (`geokit_agri`)**:
+  - `geokit agri eudr-check`: Audits plantation `.shp`/`.geojson` plots against **Regulation (EU) 2023/1115 Art. 2(28) & EU TRACES NT** (WGS84 `EPSG:4326`, `[lon, lat]` swap detection, `> 4 ha` mandatory Polygon rule, `>= 6` decimal precision check, ring closure, segment self-intersection, pairwise plot overlaps, `<= 25 MB` payload limit) + optional `--exclude` conservation overlays with **PP No. 38/2011 & Permen PUPR No. 28/PRT/M/2015** riparian/spring buffer presets (`sungai-besar` 100m, `sungai-kecil` 50m, `danau` 50m, `mata-air` 200m) and **PP No. 57/2016** protected peat depth filter (`>= 3.0 m`). Exports clean `eudr_ready.geojson` (RFC 7946 winding, 6 decimals, TRACES properties) and Markdown/CSV/JSON audit reports with legal citations.
+  - `geokit agri population`: Computes gross area, exact non-double-counted exclusion deduction (horizontal slab union-intersection engine), unproductive infrastructure deduction (`--unproductive-pct`), effective planting area, and tree/seedling population (`--reserve-pct`) using verified **Ditjenbun / PPKS / Puslitkoka / Puslit Karet** presets (`sawit`, `sawit-mineral`, `sawit-gambut`, `kopi-arabika`, `kopi-arabika-tinggi`, `kopi-robusta`, `kopi-robusta-miring`, `kakao`, `karet`, `karet-lebar`) or `--commodity custom` overrides.
+  - `geokit agri slope-guide`: Classifies agricultural slope datasets (`.shp`, `.geojson`, `.csv`, `.asc`, or `.tif` via GDAL) into **Permentan No. 47/Permentan/OT.140/10/2006** conservation classes (`<8%`, `8-15%`, `15-25%`, `25-40%`, `>40%`) with seasonal-vs-perennial crop area quotas and terracing recommendations, or custom user `--breaks`.
+
+## [2.16.0] - 2026-12-02
+
+### Added
+- **Coastal / Rob Flood Inundation (`geokit hydro flood-inundation`)**: Multi-scenario Bathtub Model (`--levels 0.5,1.0,1.5`, optional `--aoi`) generating lossless LZW depth GeoTIFFs (`depth_<L>m.tif`), dissolved flood polygons with `LEVEL_M` & geodesic `AREA_HA`, and Markdown/CSV/JSON summary tables on both ArcGIS Pro and ArcMap 10.x.
+- **Hazard Exposure & Economic Loss Estimation (`geokit gp exposure`)**: Intersects hazard zones with polygon, polyline, or point assets (buildings, cropland, roads) with native preflight validation, geodesic exposure quantities (`ha`/`km`/`count`), configurable `--damage-ratios`, `--value-field` / `--unit-value` economic loss calculation, and Markdown/CSV/HTML/JSON reports.
+- **MCP Integration**: Added `flood-inundation` to `geokit_hydro` and `exposure` to `geokit_gp` (including workspace path enforcement on `assets`).
+
+## [2.15.0] - 2026-12-02
+
+### Added
+- **Batch PostGIS Sync (`geokit db push|pull|tables`) + 24th MCP Tool (`geokit_db`)**:
+  - `geokit db push <file|folder> --dsn ... [--schema public] [--srid 32749] [--mode fail|append|overwrite]`: Batch-uploads `.shp`/`.gpkg`/`.geojson`/`.kml`/`.gpx` into PostgreSQL/PostGIS via GDAL `ogr2ogr` with `PG_USE_COPY`, `UTF-8`, automatic `GIST` spatial index, `PROMOTE_TO_MULTI`, SQL identifier validation, and Safe Mode default (`fail`).
+  - `geokit db pull --tables t1,t2|--all --out <dir|file.gpkg> [--to gpkg|shp|geojson] [--where ...]`: Exports PostGIS spatial tables to multi-layer GeoPackage, Shapefile, or GeoJSON.
+  - `geokit db tables`: Lists spatial tables in a schema (read-only).
+  - Supports `GEOKIT_PG_DSN` env var and **redacts passwords** across all stdout, stderr, `--dry-run`, and JSON reports.
+
 ## [2.14.1] - 2026-12-01
 
 ### Fixed

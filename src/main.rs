@@ -8,7 +8,9 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 use commands::accuracy::AccuracyCommand;
+use commands::agri::AgriCommand;
 use commands::daemon::DaemonCommand;
+use commands::db::DbCommand;
 use commands::fetch::FetchCommand;
 use commands::gp::GpCommand;
 use commands::hydro::HydroCommand;
@@ -216,6 +218,11 @@ enum Commands {
         #[command(subcommand)]
         command: FetchCommand,
     },
+    /// Batch push/pull vector layers between local GIS files (.shp/.gpkg/.geojson) and PostgreSQL/PostGIS via GDAL
+    Db {
+        #[command(subcommand)]
+        command: DbCommand,
+    },
     /// Export one or more .shp/.geojson layers into a single self-contained multi-layer interactive Leaflet HTML webmap (no ArcGIS needed)
     Webmap {
         /// One or more input shapefile (.shp) or GeoJSON (.geojson) layers
@@ -256,6 +263,11 @@ enum Commands {
     Survey {
         #[command(subcommand)]
         command: SurveyCommand,
+    },
+    /// Good Agricultural Practices (GAP): EUDR/TRACES compliance audit, Indonesian riparian/peat exclusions, plantation population, & Permentan 47/2006 slope guidance (100% Native Rust)
+    Agri {
+        #[command(subcommand)]
+        command: AgriCommand,
     },
 }
 
@@ -343,6 +355,7 @@ fn real_main() -> Result<()> {
             json,
         } => commands::update::run(check, version.as_deref(), force, json),
         Commands::Survey { command } => commands::survey::run(command),
+        Commands::Agri { command } => commands::agri::run(command),
         Commands::Qa {
             input,
             expected_epsg,
@@ -368,6 +381,7 @@ fn real_main() -> Result<()> {
         }
         Commands::Report { path, out } => commands::report::run(&path, &out),
         Commands::Fetch { command } => commands::fetch::run(command),
+        Commands::Db { command } => commands::db::run(command),
         Commands::Webmap {
             inputs,
             out,

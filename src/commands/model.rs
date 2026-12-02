@@ -118,8 +118,7 @@ pub fn parse_saaty_number(raw: &str) -> Result<f64> {
 }
 
 fn load_matrix_from_json(path: &Path) -> Result<(Vec<String>, Vec<Vec<f64>>)> {
-    let raw =
-        fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let raw = crate::gis::read_text_no_bom(path)?;
     let v: Value = serde_json::from_str(&raw).context("Invalid AHP JSON file")?;
     let criteria: Vec<String> = v
         .get("criteria")
@@ -195,8 +194,7 @@ fn load_matrix_from_csv(
     path: &Path,
     fallback_criteria: Option<&[String]>,
 ) -> Result<(Vec<String>, Vec<Vec<f64>>)> {
-    let raw =
-        fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let raw = crate::gis::read_text_no_bom(path)?;
     let lines: Vec<&str> = raw
         .lines()
         .map(str::trim)

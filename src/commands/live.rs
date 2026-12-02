@@ -366,9 +366,6 @@ pub enum LiveCommand {
         /// Optional maximum number of pages to export (useful for previewing first N pages)
         #[arg(long)]
         limit: Option<usize>,
-        /// Overwrite existing exported files (default: false — Safe Mode skips existing files)
-        #[arg(long)]
-        overwrite: bool,
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
@@ -473,6 +470,30 @@ fn detect_arcmap_versions() -> Vec<String> {
     found
 }
 
+fn upsert_addin_folder_xml(existing: Option<&str>, dir_str: &str) -> String {
+    let entry = format!(r#"<AddinFolder Path="{dir_str}"/>"#);
+    let needle = dir_str.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    if let Some(existing) = existing {
+        // Case-insensitive deduplication so Windows mixed/upper-case paths are never registered twice (audit L5)
+        let lower = existing.to_ascii_lowercase();
+        let needle_a = format!(r#"path="{needle}""#);
+        let needle_b = format!(r#"path="{needle}\""#);
+        let needle_c = format!(r#"path="{needle}/""#);
+        if lower.contains(&needle_a) || lower.contains(&needle_b) || lower.contains(&needle_c) {
+            return existing.to_string();
+        }
+        if existing.contains("<ARCMAP/>") {
+            return existing.replace("<ARCMAP/>", &format!("<ARCMAP>{entry}</ARCMAP>"));
+        }
+        if existing.contains("</ARCMAP>") {
+            return existing.replace("</ARCMAP>", &format!("{entry}</ARCMAP>"));
+        }
+    }
+    format!(
+        "<?xml version=\"1.0\"?>\n<ESRI.ArcGIS.AddInFolders ver=\"1\"><ARCMAP>{entry}</ARCMAP></ESRI.ArcGIS.AddInFolders>\n"
+    )
+}
+
 fn register_addin_folder_xml(ver: &str, dir_str: &str) -> Result<PathBuf> {
     let appdata = std::env::var("APPDATA")
         .context("APPDATA environment variable not found (Windows required for ArcMap).")?;
@@ -482,25 +503,12 @@ fn register_addin_folder_xml(ver: &str, dir_str: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(&esri_dir)?;
     let xml_path = esri_dir.join("AddInFoldersList.xml");
 
-    let entry = format!(r#"<AddinFolder Path="{dir_str}"/>"#);
-    let updated = if xml_path.is_file() {
-        let existing = std::fs::read_to_string(&xml_path)?;
-        if existing.contains(dir_str) {
-            existing
-        } else if existing.contains("<ARCMAP/>") {
-            existing.replace("<ARCMAP/>", &format!("<ARCMAP>{entry}</ARCMAP>"))
-        } else if existing.contains("</ARCMAP>") {
-            existing.replace("</ARCMAP>", &format!("{entry}</ARCMAP>"))
-        } else {
-            format!(
-                "<?xml version=\"1.0\"?>\n<ESRI.ArcGIS.AddInFolders ver=\"1\"><ARCMAP>{entry}</ARCMAP></ESRI.ArcGIS.AddInFolders>\n"
-            )
-        }
+    let existing = if xml_path.is_file() {
+        Some(std::fs::read_to_string(&xml_path)?)
     } else {
-        format!(
-            "<?xml version=\"1.0\"?>\n<ESRI.ArcGIS.AddInFolders ver=\"1\"><ARCMAP>{entry}</ARCMAP></ESRI.ArcGIS.AddInFolders>\n"
-        )
+        None
     };
+    let updated = upsert_addin_folder_xml(existing.as_deref(), dir_str);
 
     std::fs::write(&xml_path, updated)
         .with_context(|| format!("Failed to update {}", xml_path.display()))?;
@@ -1069,7 +1077,6 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
             only,
             file_prefix,
             limit,
-            overwrite,
             port,
         } => {
             if field.trim().is_empty() {
@@ -1097,7 +1104,7 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
                     "only": only,
                     "file_prefix": file_prefix,
                     "limit": limit,
-                    "overwrite": overwrite,
+                    "overwrite": crate::engine::overwrite_enabled(),
                 }),
             )?
         }
@@ -1153,5 +1160,17 @@ mod tests {
         let fc = gdb.join("batas_desa");
         let fc_res = resolve_live_add_targets(&fc).unwrap();
         assert_eq!(fc_res, vec![fc]);
+    }
+
+    #[test]
+    fn test_upsert_addin_folder_xml_deduplicates_case_insensitively_l5() {
+        let existing = "<?xml version=\"1.0\"?>\n<ESRI.ArcGIS.AddInFolders ver=\"1\"><ARCMAP><AddinFolder Path=\"C:\\USERS\\ALICE\\DOCUMENTS\\ARCGIS\\ADDINS\\DESKTOP10.7\"/></ARCMAP></ESRI.ArcGIS.AddInFolders>\n";
+        let mixed = r"C:\Users\Alice\Documents\ArcGIS\AddIns\Desktop10.7";
+        let out = upsert_addin_folder_xml(Some(existing), mixed);
+        assert_eq!(
+            out.matches("<AddinFolder").count(),
+            1,
+            "L5: same folder with different case must not be registered twice: {out}"
+        );
     }
 }

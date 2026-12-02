@@ -1,7 +1,9 @@
 pub mod accuracy;
+pub mod agri;
 pub mod audit;
 pub mod clean;
 pub mod daemon;
+pub mod db;
 pub mod doctor;
 pub mod fetch;
 pub mod fetch_stac;

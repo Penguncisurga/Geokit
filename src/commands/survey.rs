@@ -108,14 +108,8 @@ struct PolyPart {
     bbox: BBox,
 }
 
-fn check_out_safe(p: &Path) -> Result<()> {
-    if p.exists() && !crate::engine::overwrite_enabled() {
-        bail!(
-            "Output already exists: '{}'. Pass --overwrite to replace it.",
-            p.display()
-        );
-    }
-    Ok(())
+fn check_out_safe(p: &Path, inputs: &[&Path]) -> Result<()> {
+    crate::gis::check_safe_output_path(p, inputs, crate::engine::overwrite_enabled())
 }
 
 fn esc_html(s: &str) -> String {
@@ -550,7 +544,7 @@ fn run_blocks(
     let gj_out = base.with_extension("geojson");
     let csv_out = base.with_extension("csv");
     for p in [&shp_out, &kml_out, &gj_out, &csv_out] {
-        check_out_safe(p)?;
+        check_out_safe(p, &[aoi])?;
     }
     if let Some(parent) = shp_out.parent() {
         if !parent.as_os_str().is_empty() {
@@ -614,7 +608,7 @@ fn run_blocks(
         kml.push_str(&placemark);
         if split_kml {
             let one_kml_path = split_dir.join(format!("{blok_id}.kml"));
-            check_out_safe(&one_kml_path)?;
+            check_out_safe(&one_kml_path, &[aoi])?;
             let one_kml = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n<Document>\n<name>{}</name>\n\
                  <Style id=\"blkStyle\"><LineStyle><color>ff00ffff</color><width>2.2</width></LineStyle><PolyStyle><color>3300ffff</color></PolyStyle></Style>\n\
@@ -886,7 +880,7 @@ fn run_gcp(
     let gj_out = base.with_extension("geojson");
     let csv_out = base.with_extension("csv");
     for p in [&shp_out, &kml_out, &gj_out, &csv_out] {
-        check_out_safe(p)?;
+        check_out_safe(p, &[aoi])?;
     }
     if let Some(parent) = shp_out.parent() {
         if !parent.as_os_str().is_empty() {

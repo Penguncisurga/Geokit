@@ -285,14 +285,20 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["info", "values", "classify", "calc-field", "union", "change", "select", "export-table", "flatten-2d", "define-crs", "split", "clean-fields", "explode", "centroid", "join", "multi-buffer", "thiessen", "near", "eliminate", "delete-duplicates", "project", "clip", "merge", "pack", "unpack", "repair", "buffer", "dissolve", "calc-geom", "intersect", "erase", "spatial-join", "xy2shp", "convert", "tools", "tool-usage", "run"]
+                        "enum": ["info", "values", "classify", "calc-field", "union", "change", "exposure", "select", "export-table", "flatten-2d", "define-crs", "split", "clean-fields", "explode", "centroid", "join", "multi-buffer", "thiessen", "near", "eliminate", "delete-duplicates", "project", "clip", "merge", "pack", "unpack", "repair", "buffer", "dissolve", "calc-geom", "intersect", "erase", "spatial-join", "xy2shp", "convert", "tools", "tool-usage", "run"]
                     },
-                    "input": { "type": "string", "description": "Input file, folder, .gdb, or keyword pattern (for tools)" },
+                    "input": { "type": "string", "description": "Input file, folder, .gdb, hazard polygon (for exposure), or keyword pattern (for tools)" },
                     "inputs": { "type": "array", "items": { "type": "string" }, "description": "List of input polygon paths (for union)" },
                     "t1": { "type": "string", "description": "Earlier period (T1) vector layer path (for change)" },
                     "t2": { "type": "string", "description": "Later period (T2) vector layer path (for change)" },
                     "field_t1": { "type": "string", "description": "Class field name in T1 layer (for change)" },
                     "field_t2": { "type": "string", "description": "Optional class field name in T2 layer (for change; defaults to field_t1)" },
+                    "assets": { "type": "string", "description": "Exposed assets layer path e.g. buildings/cropland/roads (for exposure)" },
+                    "hazard_field": { "type": "string", "description": "Hazard class field name in hazard layer (for exposure)" },
+                    "asset_field": { "type": "string", "description": "Optional asset category field name in assets layer (for exposure)" },
+                    "value_field": { "type": "string", "description": "Optional numeric economic value field on assets layer (for exposure)" },
+                    "unit_value": { "type": "number", "description": "Optional flat economic value per unit (feature/km/ha, for exposure)" },
+                    "damage_ratios": { "type": "string", "description": "Optional damage ratio per hazard class e.g. 'Rendah=0.1,Sedang=0.4,Tinggi=0.8' (for exposure)" },
                     "out": { "type": "string", "description": "Output file, folder, or .gdb (when required)" },
                     "engine": { "type": "string", "enum": ["auto", "arcgis", "arcmap", "gdal"], "description": "Backend engine" },
                     "epsg": { "type": "integer", "description": "Target EPSG code (for project or xy2shp)" },
@@ -426,16 +432,21 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation or basin extraction via ArcGIS Pro or ArcMap 10.x Spatial Analyst.",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin"] },
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation"] },
                     "dem": { "type": "string", "description": "Input DEM raster path" },
                     "out": { "type": "string", "description": "Output directory" },
                     "engine": { "type": "string", "enum": ["auto", "arcgis", "arcmap"] },
                     "threshold": { "type": "integer", "description": "Stream accumulation threshold (for delineate)" },
-                    "pour_point": { "type": "string", "description": "Optional outlet point shapefile (for delineate)" }
+                    "pour_point": { "type": "string", "description": "Optional outlet point shapefile (for delineate)" },
+                    "levels": { "type": "string", "description": "Comma-separated water-level scenarios in meters e.g. '0.5,1.0,1.5' (for flood-inundation)" },
+                    "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation)" },
+                    "polygons": { "type": "boolean", "description": "Export dissolved flood polygons with AREA_HA (default: true, for flood-inundation)" },
+                    "table": { "type": "string", "description": "Optional summary report path (.md/.csv/.json, for flood-inundation)" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
                 },
                 "required": ["action", "dem", "out"]
             }
@@ -762,6 +773,69 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["action"]
             }
+        },
+        {
+            "name": "geokit_db",
+            "description": "Batch push/pull vector layers (.shp, .gpkg, .geojson) to/from PostgreSQL/PostGIS via GDAL ogr2ogr, or list spatial tables (tables). Credentials are always redacted from outputs and can be supplied via GEOKIT_PG_DSN env var.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["push", "pull", "tables"] },
+                    "dsn": { "type": "string", "description": "Optional PostGIS DSN ('postgresql://...' or 'PG:...'); omit to use GEOKIT_PG_DSN env var" },
+                    "input": { "type": "string", "description": "Input vector file or folder to upload (for push)" },
+                    "schema": { "type": "string", "description": "PostgreSQL schema name (default: public)" },
+                    "table": { "type": "string", "description": "Explicit target table name (for single-file push)" },
+                    "tables": { "type": "string", "description": "Comma-separated PostGIS table names to export (for pull)" },
+                    "all": { "type": "boolean", "description": "Pull all spatial tables in schema (for pull)" },
+                    "out": { "type": "string", "description": "Output directory or file path (for pull)" },
+                    "to": { "type": "string", "enum": ["gpkg", "shp", "geojson"], "description": "Export format (default: gpkg, for pull)" },
+                    "srid": { "type": "integer", "description": "Optional target EPSG SRID (e.g. 4326 or 32749)" },
+                    "geom_col": { "type": "string", "description": "Geometry column name in PostGIS (default: geom, for push)" },
+                    "mode": { "type": "string", "enum": ["fail", "append", "overwrite"], "description": "Table collision mode (default: fail Safe Mode, for push)" },
+                    "where": { "type": "string", "description": "Optional SQL WHERE filter (for pull)" },
+                    "dry_run": { "type": "boolean", "description": "Preview planned PostGIS operations without connecting" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files/tables" }
+                },
+                "required": ["action"]
+            }
+        },
+        {
+            "name": "geokit_agri",
+            "description": "Good Agricultural Practices (GAP) & plantation agronomy (100% Native Rust): EUDR/TRACES NT spatial compliance audit with Indonesian PP 38/2011 riparian buffers & PP 57/2016 >=3m peat filters (`eudr-check`), effective planting area & tree/seedling population using PPKS/Puslitkoka/Puslit Karet/Ditjenbun standards or custom spacing (`population`), and Permentan 47/2006 agricultural slope conservation guidance (`slope-guide`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["eudr-check", "population", "slope-guide"] },
+                    "input": { "type": "string", "description": "Input plantation plots (.shp/.geojson) or slope table/grid (.csv/.asc/.tif for slope-guide)" },
+                    "out": { "type": "string", "description": "Optional output directory or report file (.geojson/.md/.csv/.json)" },
+                    "id_field": { "type": "string", "description": "Plot/block ID column name" },
+                    "producer_field": { "type": "string", "description": "ProducerName attribute column (for eudr-check)" },
+                    "producer": { "type": "string", "description": "Fallback ProducerName string (for eudr-check)" },
+                    "country": { "type": "string", "description": "ISO 3166-1 alpha-2 country code (default: ID, for eudr-check)" },
+                    "commodity": { "type": "string", "description": "Commodity preset (sawit, sawit-mineral, sawit-gambut, kopi-arabika, kopi-arabika-tinggi, kopi-robusta, kopi-robusta-miring, kakao, karet, karet-lebar, custom) or label" },
+                    "pattern": { "type": "string", "enum": ["triangle", "square"], "description": "Override planting pattern (for population)" },
+                    "spacing_x": { "type": "number", "description": "Plant spacing X in meters (for population)" },
+                    "spacing_y": { "type": "number", "description": "Row spacing Y in meters (for population)" },
+                    "max_point_ha": { "type": "number", "description": "Max area (ha) allowed as Point (default: 4.0 per EU 2023/1115, for eudr-check)" },
+                    "min_decimals": { "type": "integer", "description": "Minimum decimal digits required (default: 6 per TRACES NT, for eudr-check)" },
+                    "max_file_mb": { "type": "number", "description": "Max GeoJSON size in MB (default: 25.0 per TRACES NT, for eudr-check)" },
+                    "exclude": { "type": "array", "items": { "type": "string" }, "description": "Optional exclusion/protected overlay layer paths (.shp/.geojson)" },
+                    "exclude_buffer_m": { "type": "number", "description": "Custom buffer distance in meters applied to exclude layers" },
+                    "buffer_preset": { "type": "string", "enum": ["sungai-besar", "sungai-kecil", "danau", "mata-air"], "description": "Official PP 38/2011 & Permen PUPR 28/2015 buffer preset" },
+                    "peat_depth_field": { "type": "string", "description": "Peat depth attribute field in exclude layers (filters >= peat_min_depth_m per PP 57/2016)" },
+                    "peat_min_depth_m": { "type": "number", "description": "Minimum peat depth in meters (default: 3.0 per PP 57/2016 Pasal 9)" },
+                    "unproductive_pct": { "type": "number", "description": "Unproductive internal infrastructure deduction % (for population, default: 0)" },
+                    "reserve_pct": { "type": "number", "description": "Seedling reserve/sulaman % (for population, default: 0)" },
+                    "skip_plot_overlaps": { "type": "boolean", "description": "Skip plot-to-plot overlap checks (for eudr-check)" },
+                    "slope_field": { "type": "string", "description": "Slope column name (for slope-guide .shp/.geojson/.csv)" },
+                    "area_field": { "type": "string", "description": "Area (ha) column name (for slope-guide .csv)" },
+                    "units": { "type": "string", "enum": ["pct", "deg"], "description": "Input slope units: pct (default) or deg (for slope-guide)" },
+                    "breaks": { "type": "string", "description": "Custom comma-separated slope thresholds in % (overrides Permentan 47/2006 default '8,15,25,40')" },
+                    "strict": { "type": "boolean", "description": "Fail non-zero if any plot fails EUDR checks (for eudr-check)" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
+                },
+                "required": ["action", "input"]
+            }
         }
     ]"#,
     )
@@ -783,11 +857,11 @@ fn mcp_readonly_enabled() -> bool {
 }
 
 fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
-    if bool_arg(args, "dry_run") {
-        return true;
-    }
+    let is_dry = bool_arg(args, "dry_run");
     match name {
         "geokit_doctor" | "geokit_audit" | "geokit_qa" => true,
+        // Only honor `dry_run: true` for tools that actually forward `--dry-run` (audit S4)
+        "geokit_organize" | "geokit_sanitize" | "geokit_clean" => is_dry,
         "geokit_topo" => {
             matches!(str_arg(args, "action"), Some("check")) && str_arg(args, "out_dir").is_none()
         }
@@ -809,13 +883,19 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_fetch" => bool_arg(args, "search_only"),
         "geokit_model" => str_arg(args, "out").is_none(),
         "geokit_pipeline" => {
-            matches!(str_arg(args, "action"), Some("graph")) && str_arg(args, "out").is_none()
+            (matches!(str_arg(args, "action"), Some("graph")) && str_arg(args, "out").is_none())
+                || (matches!(str_arg(args, "action"), Some("run")) && is_dry)
         }
+        "geokit_db" => {
+            matches!(str_arg(args, "action"), Some("tables"))
+                || (matches!(str_arg(args, "action"), Some("push" | "pull")) && is_dry)
+        }
+        "geokit_agri" => str_arg(args, "out").is_none(),
         _ => false,
     }
 }
 
-fn validate_mcp_workspace_paths(args: &Value) -> Result<(), String> {
+fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), String> {
     if std::env::var("GEOKIT_WORKSPACE_ROOT")
         .map(|v| v.trim().is_empty())
         .unwrap_or(true)
@@ -839,8 +919,13 @@ fn validate_mcp_workspace_paths(args: &Value) -> Result<(), String> {
         "band_a",
         "band_b",
         "out_poly",
+        "polygon_out",
+        "lyr",
         "lyr_file",
+        "lyrx",
         "logo",
+        "inset_layer",
+        "inset_petunjuk",
         "table",
         "extent",
         "near",
@@ -852,20 +937,63 @@ fn validate_mcp_workspace_paths(args: &Value) -> Result<(), String> {
         "report",
         "multiband",
         "matrix",
+        "assets",
+        "pour_point",
     ];
     for k in path_keys {
+        // In geokit_db, `table` is a PostgreSQL SQL table name rather than a filesystem path.
+        if k == "table" && tool_name == "geokit_db" {
+            continue;
+        }
         if let Some(p) = str_arg(args, k) {
             if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(p)) {
                 return Err(e.to_string());
             }
         }
     }
-    if let Some(arr) = args.get("inputs").and_then(|v| v.as_array()) {
-        for item in arr {
-            if let Some(p) = item.as_str() {
-                if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(p))
+    // Validate `layer` when it looks like a filesystem path (e.g. map add-layer or live add)
+    if let Some(lyr) = str_arg(args, "layer") {
+        if lyr.contains('\\') || lyr.contains('/') || lyr.contains("..") {
+            if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(lyr)) {
+                return Err(e.to_string());
+            }
+        }
+    }
+    // Validate comma-separated path strings (e.g. `rasters`, or `inputs` in weighted-sum "a.tif:0.5,b.tif:0.5")
+    for csv_key in ["rasters", "inputs"] {
+        if let Some(csv) = str_arg(args, csv_key) {
+            for path_part in crate::gis::csv_path_tokens(csv) {
+                if let Err(e) =
+                    crate::gis::validate_within_workspace_root(std::path::Path::new(path_part))
                 {
                     return Err(e.to_string());
+                }
+            }
+        }
+    }
+    for arr_key in ["inputs", "exclude"] {
+        if let Some(arr) = args.get(arr_key).and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(p) = item.as_str() {
+                    if let Err(e) =
+                        crate::gis::validate_within_workspace_root(std::path::Path::new(p))
+                    {
+                        return Err(e.to_string());
+                    }
+                }
+            }
+        }
+    }
+    // Validate path-like positional args passed to `gp run` / `live run-gp`
+    if let Some(arr) = args.get("args").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                if crate::gis::is_path_like_arg(s) {
+                    if let Err(e) =
+                        crate::gis::validate_within_workspace_root(std::path::Path::new(s.trim()))
+                    {
+                        return Err(e.to_string());
+                    }
                 }
             }
         }
@@ -911,7 +1039,7 @@ fn execute_tool(name: &str, args: &Value) -> (String, bool) {
         append_mcp_audit_log(name, read_only, true, started.elapsed().as_millis());
         return (msg, true);
     }
-    if let Err(msg) = validate_mcp_workspace_paths(args) {
+    if let Err(msg) = validate_mcp_workspace_paths(name, args) {
         append_mcp_audit_log(name, read_only, true, started.elapsed().as_millis());
         return (msg, true);
     }
@@ -1114,6 +1242,24 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(ft2) = str_arg(args, "field_t2") {
                 cli_args.extend(["--field-t2".into(), ft2.into()]);
+            }
+            if let Some(ass) = str_arg(args, "assets") {
+                cli_args.extend(["--assets".into(), ass.into()]);
+            }
+            if let Some(hf) = str_arg(args, "hazard_field") {
+                cli_args.extend(["--hazard-field".into(), hf.into()]);
+            }
+            if let Some(af) = str_arg(args, "asset_field") {
+                cli_args.extend(["--asset-field".into(), af.into()]);
+            }
+            if let Some(vf) = str_arg(args, "value_field") {
+                cli_args.extend(["--value-field".into(), vf.into()]);
+            }
+            if let Some(uv) = args.get("unit_value").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--unit-value".into(), uv.to_string()]);
+            }
+            if let Some(dr) = str_arg(args, "damage_ratios") {
+                cli_args.extend(["--damage-ratios".into(), dr.into()]);
             }
             if let Some(lim) = args.get("limit").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--limit".into(), lim.to_string()]);
@@ -1320,6 +1466,21 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             if let Some(pp) = str_arg(args, "pour_point") {
                 cli_args.extend(["--pour-point".into(), pp.into()]);
             }
+            if let Some(lv) = str_arg(args, "levels") {
+                cli_args.extend(["--levels".into(), lv.into()]);
+            }
+            if let Some(aoi) = str_arg(args, "aoi") {
+                cli_args.extend(["--aoi".into(), aoi.into()]);
+            }
+            if let Some(p) = args.get("polygons").and_then(|v| v.as_bool()) {
+                cli_args.extend(["--polygons".into(), p.to_string()]);
+            }
+            if let Some(tbl) = str_arg(args, "table") {
+                cli_args.extend(["--table".into(), tbl.into()]);
+            }
+            if action == "flood-inundation" {
+                cli_args.push("--json".into());
+            }
         }
         "geokit_live" => {
             let Some(action) = str_arg(args, "action") else {
@@ -1503,9 +1664,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             if let Some(lim) = args.get("limit").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--limit".into(), lim.to_string()]);
             }
-            if bool_arg(args, "overwrite") {
-                cli_args.push("--overwrite".into());
-            }
             if let Some(tool) = str_arg(args, "tool") {
                 cli_args.push(tool.into());
             }
@@ -1539,9 +1697,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             let Some(action) = str_arg(args, "action") else {
                 return ("Missing required argument: action".into(), true);
             };
-            if bool_arg(args, "overwrite") {
-                cli_args.push("--overwrite".into());
-            }
             cli_args.extend(["pipeline".into(), action.into()]);
             match action {
                 "init" => {
@@ -1646,9 +1801,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             let (Some(src), Some(out)) = (str_arg(args, "source"), str_arg(args, "out")) else {
                 return ("Missing required arguments: source, out".into(), true);
             };
-            if bool_arg(args, "overwrite") {
-                cli_args.push("--overwrite".into());
-            }
             cli_args.extend(["fetch".into(), src.into(), "--out".into(), out.into()]);
             if let Some(aoi) = str_arg(args, "aoi") {
                 cli_args.extend(["--aoi".into(), aoi.into()]);
@@ -1929,9 +2081,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             let Some(action) = str_arg(args, "action") else {
                 return ("Missing required argument: action".into(), true);
             };
-            if bool_arg(args, "overwrite") {
-                cli_args.push("--overwrite".into());
-            }
             cli_args.extend(["model".into(), action.into(), "--json".into()]);
             match action {
                 "ahp" => {
@@ -1964,6 +2113,214 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     }
                 }
                 _ => return (format!("Unknown model action: {action}"), true),
+            }
+        }
+        "geokit_db" => {
+            let Some(action) = str_arg(args, "action") else {
+                return ("Missing required argument: action".into(), true);
+            };
+            cli_args.extend(["db".into(), action.into()]);
+            match action {
+                "push" => {
+                    let Some(input) = str_arg(args, "input") else {
+                        return ("Missing required argument for db push: input".into(), true);
+                    };
+                    cli_args.push(input.into());
+                    if let Some(d) = str_arg(args, "dsn") {
+                        cli_args.extend(["--dsn".into(), d.into()]);
+                    }
+                    if let Some(sc) = str_arg(args, "schema") {
+                        cli_args.extend(["--schema".into(), sc.into()]);
+                    }
+                    if let Some(t) = str_arg(args, "table") {
+                        cli_args.extend(["--table".into(), t.into()]);
+                    }
+                    if let Some(srid) = args.get("srid").and_then(|v| v.as_u64()) {
+                        cli_args.extend(["--srid".into(), srid.to_string()]);
+                    }
+                    if let Some(gc) = str_arg(args, "geom_col") {
+                        cli_args.extend(["--geom-col".into(), gc.into()]);
+                    }
+                    if let Some(m) = str_arg(args, "mode") {
+                        cli_args.extend(["--mode".into(), m.into()]);
+                    }
+                    if bool_arg(args, "dry_run") {
+                        cli_args.push("--dry-run".into());
+                    }
+                    cli_args.push("--json".into());
+                }
+                "pull" => {
+                    let Some(out) = str_arg(args, "out") else {
+                        return ("Missing required argument for db pull: out".into(), true);
+                    };
+                    cli_args.extend(["--out".into(), out.into()]);
+                    if let Some(d) = str_arg(args, "dsn") {
+                        cli_args.extend(["--dsn".into(), d.into()]);
+                    }
+                    if let Some(t) = str_arg(args, "tables") {
+                        cli_args.extend(["--tables".into(), t.into()]);
+                    }
+                    if bool_arg(args, "all") {
+                        cli_args.push("--all".into());
+                    }
+                    if let Some(sc) = str_arg(args, "schema") {
+                        cli_args.extend(["--schema".into(), sc.into()]);
+                    }
+                    if let Some(to) = str_arg(args, "to") {
+                        cli_args.extend(["--to".into(), to.into()]);
+                    }
+                    if let Some(srid) = args.get("srid").and_then(|v| v.as_u64()) {
+                        cli_args.extend(["--srid".into(), srid.to_string()]);
+                    }
+                    if let Some(w) = str_arg(args, "where") {
+                        cli_args.extend(["--where".into(), w.into()]);
+                    }
+                    if bool_arg(args, "dry_run") {
+                        cli_args.push("--dry-run".into());
+                    }
+                    cli_args.push("--json".into());
+                }
+                "tables" => {
+                    if let Some(d) = str_arg(args, "dsn") {
+                        cli_args.extend(["--dsn".into(), d.into()]);
+                    }
+                    if let Some(sc) = str_arg(args, "schema") {
+                        cli_args.extend(["--schema".into(), sc.into()]);
+                    }
+                    cli_args.push("--json".into());
+                }
+                _ => return (format!("Unknown db action: {action}"), true),
+            }
+        }
+        "geokit_agri" => {
+            let Some(action) = str_arg(args, "action") else {
+                return ("Missing required argument: action".into(), true);
+            };
+            let Some(input) = str_arg(args, "input") else {
+                return ("Missing required argument: input".into(), true);
+            };
+            cli_args.extend(["agri".into(), action.into(), input.into()]);
+            match action {
+                "eudr-check" => {
+                    if let Some(o) = str_arg(args, "out") {
+                        cli_args.extend(["--out".into(), o.into()]);
+                    }
+                    if let Some(f) = str_arg(args, "id_field") {
+                        cli_args.extend(["--id-field".into(), f.into()]);
+                    }
+                    if let Some(f) = str_arg(args, "producer_field") {
+                        cli_args.extend(["--producer-field".into(), f.into()]);
+                    }
+                    if let Some(p) = str_arg(args, "producer") {
+                        cli_args.extend(["--producer".into(), p.into()]);
+                    }
+                    if let Some(c) = str_arg(args, "country") {
+                        cli_args.extend(["--country".into(), c.into()]);
+                    }
+                    if let Some(c) = str_arg(args, "commodity") {
+                        cli_args.extend(["--commodity".into(), c.into()]);
+                    }
+                    if let Some(v) = args.get("max_point_ha").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--max-point-ha".into(), v.to_string()]);
+                    }
+                    if let Some(v) = args.get("min_decimals").and_then(|v| v.as_u64()) {
+                        cli_args.extend(["--min-decimals".into(), v.to_string()]);
+                    }
+                    if let Some(v) = args.get("max_file_mb").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--max-file-mb".into(), v.to_string()]);
+                    }
+                    if let Some(arr) = args.get("exclude").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            if let Some(p) = item.as_str() {
+                                cli_args.extend(["--exclude".into(), p.into()]);
+                            }
+                        }
+                    }
+                    if let Some(v) = args.get("exclude_buffer_m").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--exclude-buffer-m".into(), v.to_string()]);
+                    }
+                    if let Some(bp) = str_arg(args, "buffer_preset") {
+                        cli_args.extend(["--buffer-preset".into(), bp.into()]);
+                    }
+                    if let Some(pf) = str_arg(args, "peat_depth_field") {
+                        cli_args.extend(["--peat-depth-field".into(), pf.into()]);
+                    }
+                    if let Some(pm) = args.get("peat_min_depth_m").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--peat-min-depth-m".into(), pm.to_string()]);
+                    }
+                    if bool_arg(args, "skip_plot_overlaps") {
+                        cli_args.push("--skip-plot-overlaps".into());
+                    }
+                    if bool_arg(args, "strict") {
+                        cli_args.push("--strict".into());
+                    }
+                    cli_args.push("--json".into());
+                }
+                "population" => {
+                    if let Some(c) = str_arg(args, "commodity") {
+                        cli_args.extend(["--commodity".into(), c.into()]);
+                    }
+                    if let Some(p) = str_arg(args, "pattern") {
+                        cli_args.extend(["--pattern".into(), p.into()]);
+                    }
+                    if let Some(v) = args.get("spacing_x").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--spacing-x".into(), v.to_string()]);
+                    }
+                    if let Some(v) = args.get("spacing_y").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--spacing-y".into(), v.to_string()]);
+                    }
+                    if let Some(f) = str_arg(args, "id_field") {
+                        cli_args.extend(["--id-field".into(), f.into()]);
+                    }
+                    if let Some(arr) = args.get("exclude").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            if let Some(p) = item.as_str() {
+                                cli_args.extend(["--exclude".into(), p.into()]);
+                            }
+                        }
+                    }
+                    if let Some(v) = args.get("exclude_buffer_m").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--exclude-buffer-m".into(), v.to_string()]);
+                    }
+                    if let Some(bp) = str_arg(args, "buffer_preset") {
+                        cli_args.extend(["--buffer-preset".into(), bp.into()]);
+                    }
+                    if let Some(pf) = str_arg(args, "peat_depth_field") {
+                        cli_args.extend(["--peat-depth-field".into(), pf.into()]);
+                    }
+                    if let Some(pm) = args.get("peat_min_depth_m").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--peat-min-depth-m".into(), pm.to_string()]);
+                    }
+                    if let Some(v) = args.get("unproductive_pct").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--unproductive-pct".into(), v.to_string()]);
+                    }
+                    if let Some(v) = args.get("reserve_pct").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--reserve-pct".into(), v.to_string()]);
+                    }
+                    if let Some(o) = str_arg(args, "out") {
+                        cli_args.extend(["--out".into(), o.into()]);
+                    }
+                    cli_args.push("--json".into());
+                }
+                "slope-guide" => {
+                    if let Some(sf) = str_arg(args, "slope_field") {
+                        cli_args.extend(["--slope-field".into(), sf.into()]);
+                    }
+                    if let Some(af) = str_arg(args, "area_field") {
+                        cli_args.extend(["--area-field".into(), af.into()]);
+                    }
+                    if let Some(u) = str_arg(args, "units") {
+                        cli_args.extend(["--units".into(), u.into()]);
+                    }
+                    if let Some(b) = str_arg(args, "breaks") {
+                        cli_args.extend(["--breaks".into(), b.into()]);
+                    }
+                    if let Some(o) = str_arg(args, "out") {
+                        cli_args.extend(["--out".into(), o.into()]);
+                    }
+                    cli_args.push("--json".into());
+                }
+                _ => return (format!("Unknown agri action: {action}"), true),
             }
         }
         _ => return (format!("Unknown tool: {name}"), true),

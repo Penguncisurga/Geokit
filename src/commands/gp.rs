@@ -453,6 +453,38 @@ pub enum GpCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Hazard exposure & economic loss estimation: overlay hazard zones against assets (buildings, cropland, roads)
+    Exposure {
+        /// Hazard polygon layer (.shp or .gdb feature class)
+        hazard: PathBuf,
+        /// Exposed assets layer (polygons, polylines, or points — e.g. buildings, cropland, roads)
+        #[arg(long)]
+        assets: PathBuf,
+        /// Hazard class attribute field in the hazard layer (e.g. KELAS_RWN, LEVEL_M)
+        #[arg(long)]
+        hazard_field: String,
+        /// Optional asset category field in the assets layer for cross-tabulation (e.g. JENIS, TIPE_BGN)
+        #[arg(long)]
+        asset_field: Option<String>,
+        /// Optional numeric economic value field on the assets layer (e.g. NILAI_RP)
+        #[arg(long)]
+        value_field: Option<String>,
+        /// Optional flat economic value per unit (per feature for points, per km for lines, per ha for polygons)
+        #[arg(long)]
+        unit_value: Option<f64>,
+        /// Optional damage ratio per hazard class e.g. "Rendah=0.1,Sedang=0.4,Tinggi=0.8" (values 0..1; default 1.0)
+        #[arg(long)]
+        damage_ratios: Option<String>,
+        /// Output intersected exposed-assets layer (.shp or .gdb) with HAZ_CLASS, ASSET_CAT, EXP_QTY, DMG_RATIO, EST_LOSS
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Optional summary report output (.md, .csv, .html, or .json)
+        #[arg(long)]
+        table: Option<PathBuf>,
+        /// Print JSON exposure & loss summary to stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -496,6 +528,34 @@ struct GpPayload {
     search_radius: Option<String>,
     min_area: Option<f64>,
     tolerance: Option<String>,
+    unit_value: Option<f64>,
+    damage_ratios: Option<String>,
+    cwd: Option<String>,
+}
+
+fn is_geojson_path(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("geojson"))
+        .unwrap_or(false)
+}
+
+fn should_prefer_gdal_for_geojson(cmd: &GpCommand) -> bool {
+    match cmd {
+        GpCommand::Info { input, .. }
+        | GpCommand::Project { input, .. }
+        | GpCommand::Merge { input, .. }
+        | GpCommand::Select { input, .. }
+        | GpCommand::Flatten2d { input, .. }
+        | GpCommand::DefineCrs { input, .. }
+        | GpCommand::Split { input, .. }
+        | GpCommand::Explode { input, .. } => is_geojson_path(input),
+        GpCommand::Clip { input, aoi, .. } => is_geojson_path(input) || is_geojson_path(aoi),
+        GpCommand::Convert { input, to, .. } => {
+            is_geojson_path(input) || to.eq_ignore_ascii_case("geojson")
+        }
+        _ => false,
+    }
 }
 
 pub fn run(
@@ -558,6 +618,48 @@ pub fn run(
             check_fields_exist_native(t2, f2)?;
             check_output_not_locked(out)?;
         }
+        GpCommand::Exposure {
+            hazard,
+            assets,
+            hazard_field,
+            asset_field,
+            value_field,
+            unit_value,
+            damage_ratios,
+            out,
+            ..
+        } => {
+            check_shapefile_bundle(hazard)?;
+            check_shapefile_bundle(assets)?;
+            check_fields_exist_native(hazard, hazard_field)?;
+            if let Some(af) = asset_field.as_deref() {
+                check_fields_exist_native(assets, af)?;
+            }
+            if let Some(vf) = value_field.as_deref() {
+                check_fields_exist_native(assets, vf)?;
+            }
+            if let Some(uv) = unit_value {
+                if !uv.is_finite() || *uv < 0.0 {
+                    bail!("--unit-value must be finite and >= 0.");
+                }
+            }
+            if let Some(dr) = damage_ratios.as_deref() {
+                for tok in dr.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let Some((_, rhs)) = tok.split_once('=') else {
+                        bail!("Invalid --damage-ratios entry '{tok}'. Expected 'Class=0.5'.");
+                    };
+                    let r: f64 = rhs.trim().parse().map_err(|_| {
+                        anyhow::anyhow!(
+                            "Invalid numeric damage ratio in '{tok}' (expected 0.0..=1.0)."
+                        )
+                    })?;
+                    if !r.is_finite() || !(0.0..=1.0).contains(&r) {
+                        bail!("Damage ratio in '{tok}' must be between 0.0 and 1.0.");
+                    }
+                }
+            }
+            check_output_not_locked(out)?;
+        }
         GpCommand::Info { input, .. }
         | GpCommand::Repair { input }
         | GpCommand::CalcGeom { input, .. }
@@ -601,7 +703,17 @@ pub fn run(
         }
     }
 
-    let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
+    let mut resolved =
+        resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
+    // ArcGIS Pro/ArcMap cannot read raw .geojson directly in many GP tools (ERROR 000732);
+    // in Auto mode prefer GDAL natively whenever GDAL is available and supports the command.
+    if backend == EngineBackend::Auto
+        && resolved != ResolvedBackend::Gdal
+        && should_prefer_gdal_for_geojson(&cmd)
+        && detect_gdal().is_available()
+    {
+        resolved = ResolvedBackend::Gdal;
+    }
     if resolved == ResolvedBackend::Gdal {
         let gdal = detect_gdal();
         if !gdal.is_available() {
@@ -921,6 +1033,7 @@ pub fn run(
             action: "gp_run".into(),
             tool: Some(tool),
             args: Some(args),
+            cwd: std::env::current_dir().ok().map(|p| abs_string(&p)),
             ..Default::default()
         },
         GpCommand::Xy2shp {
@@ -956,7 +1069,9 @@ pub fn run(
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if matches!(fmt.as_str(), "fgb" | "kml") || matches!(src_ext.as_str(), "gpx" | "kmz") {
+            if matches!(fmt.as_str(), "fgb" | "kml")
+                || matches!(src_ext.as_str(), "gpx" | "kmz" | "geojson")
+            {
                 let gdal = detect_gdal();
                 if gdal.is_available() {
                     return gdal_convert(&gdal, &input, &fmt, &out);
@@ -1310,6 +1425,39 @@ pub fn run(
                 ..Default::default()
             }
         }
+        GpCommand::Exposure {
+            hazard,
+            assets,
+            hazard_field,
+            asset_field,
+            value_field,
+            unit_value,
+            damage_ratios,
+            out,
+            table,
+            json,
+        } => {
+            if !hazard.exists() && !is_gdb_member(&hazard) {
+                bail!("Hazard layer does not exist: {}", hazard.display());
+            }
+            if !assets.exists() && !is_gdb_member(&assets) {
+                bail!("Assets layer does not exist: {}", assets.display());
+            }
+            GpPayload {
+                action: "exposure".into(),
+                input: abs_string(&hazard),
+                overlay: Some(abs_string(&assets)),
+                in_field: Some(hazard_field),
+                join_field: asset_field,
+                field: value_field,
+                unit_value,
+                damage_ratios,
+                out: Some(abs_string(&out)),
+                table: table.map(|p| abs_string(&p)),
+                json: Some(json),
+                ..Default::default()
+            }
+        }
         GpCommand::Summary { .. } => unreachable!(),
     };
 
@@ -1361,7 +1509,7 @@ fn run_native_export_table(input: &Path, out: &Path) -> Result<()> {
         }
         crate::gis::shp::read_dbf_records(&dbf)?
     } else {
-        let raw = std::fs::read_to_string(input)?;
+        let raw = crate::gis::read_text_no_bom(input)?;
         let val: Value = serde_json::from_str(&raw)?;
         val.get("features")
             .and_then(|v| v.as_array())
@@ -1447,7 +1595,7 @@ fn run_native_summary(
     let records: Vec<Map<String, Value>> = if ext == "shp" || ext == "dbf" {
         read_dbf_records(&input.with_extension("dbf"))?
     } else if ext == "geojson" || ext == "json" {
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(input)?)?;
+        let v: Value = serde_json::from_str(&crate::gis::read_text_no_bom(input)?)?;
         v.get("features")
             .and_then(|f| f.as_array())
             .map(|arr| {

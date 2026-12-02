@@ -132,5 +132,9 @@ pub fn run(path: &Path, include_xml: bool, include_gdb_locks: bool, dry_run: boo
         failed
     );
 
+    if failed > 0 {
+        bail!("Failed to remove {} clutter file(s).", failed);
+    }
+
     Ok(())
 }

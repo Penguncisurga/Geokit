@@ -192,8 +192,7 @@ fn run_pipeline(
     if !file.is_file() {
         bail!("Pipeline file does not exist: {}", file.display());
     }
-    let raw =
-        fs::read_to_string(file).with_context(|| format!("Failed to read {}", file.display()))?;
+    let raw = crate::gis::read_text_no_bom(file)?;
     let pipeline: PipelineFile =
         toml::from_str(&raw).with_context(|| format!("Invalid TOML in {}", file.display()))?;
 
@@ -207,7 +206,7 @@ fn run_pipeline(
 
     let state_path = state_file_for(file);
     let mut state = if resume && state_path.is_file() {
-        let state_raw = fs::read_to_string(&state_path).with_context(|| {
+        let state_raw = crate::gis::read_text_no_bom(&state_path).with_context(|| {
             format!(
                 "Failed to read pipeline checkpoint {}",
                 state_path.display()
@@ -439,6 +438,7 @@ pub fn run(
 ) -> Result<()> {
     match cmd {
         PipelineCommand::Init { out, force } => {
+            crate::gis::validate_within_workspace_root(&out)?;
             if out.exists() && !force {
                 bail!(
                     "{} already exists. Use `--force` to overwrite.",
@@ -459,23 +459,36 @@ pub fn run(
             dry_run,
             no_hot,
             resume,
-        } => run_pipeline(&file, dry_run, no_hot, resume, override_propy, cfg, backend),
+        } => {
+            crate::gis::validate_within_workspace_root(&file)?;
+            run_pipeline(&file, dry_run, no_hot, resume, override_propy, cfg, backend)
+        }
         PipelineCommand::ToPyt {
             file,
             out,
             name,
             force,
-        } => crate::commands::pipeline_export::run_to_pyt(&file, &out, name.as_deref(), force),
+        } => {
+            crate::gis::validate_within_workspace_root(&file)?;
+            crate::gis::validate_within_workspace_root(&out)?;
+            crate::commands::pipeline_export::run_to_pyt(&file, &out, name.as_deref(), force)
+        }
         PipelineCommand::Graph {
             file,
             out,
             direction,
             title,
-        } => crate::commands::pipeline_export::run_graph(
-            &file,
-            out.as_deref(),
-            &direction,
-            title.as_deref(),
-        ),
+        } => {
+            crate::gis::validate_within_workspace_root(&file)?;
+            if let Some(o) = out.as_deref() {
+                crate::gis::validate_within_workspace_root(o)?;
+            }
+            crate::commands::pipeline_export::run_graph(
+                &file,
+                out.as_deref(),
+                &direction,
+                title.as_deref(),
+            )
+        }
     }
 }

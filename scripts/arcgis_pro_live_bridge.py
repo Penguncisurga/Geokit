@@ -314,10 +314,14 @@ def _handle_request(req):
         lyr = _find_layer(m, req.get("layer", ""))
         if not lyr:
             return {"ok": False, "error": f"Layer not found: {req.get('layer')}"}
-        lyr.visible = bool(req.get("show", True))
+        if "visible" in req:
+            vis = bool(req.get("visible"))
+        else:
+            vis = bool(req.get("show", True))
+        lyr.visible = vis
         return {"ok": True, "layer": lyr.name, "visible": lyr.visible}
 
-    if action == "definition_query":
+    if action in ("set_definition_query", "definition_query"):
         lyr = _find_layer(m, req.get("layer", ""))
         if not lyr:
             return {"ok": False, "error": f"Layer not found: {req.get('layer')}"}
@@ -326,32 +330,56 @@ def _handle_request(req):
 
     if action == "apply_symbology":
         lyr = _find_layer(m, req.get("layer", ""))
-        lyr_file = req.get("lyr", "")
+        lyr_file = req.get("lyr_file") or req.get("lyr") or ""
         if not lyr:
             return {"ok": False, "error": f"Layer not found: {req.get('layer')}"}
+        if not lyr_file:
+            return {"ok": False, "error": "Missing symbology layer file (`lyr_file`)."}
         arcpy.management.ApplySymbologyFromLayer(lyr, lyr_file)
         return {"ok": True, "layer": lyr.name, "applied": lyr_file}
 
     if action == "zoom_to_layer":
-        lyr = _find_layer(m, req.get("layer", ""))
-        if not lyr:
-            return {"ok": False, "error": f"Layer not found: {req.get('layer')}"}
+        target = (req.get("layer") or "").strip()
         mv = aprx.activeView
-        if mv and hasattr(mv, "camera"):
+        if not (mv and hasattr(mv, "camera")):
+            return {"ok": False, "error": "Active view does not support camera zoom."}
+        pad = float(req.get("padding") if req.get("padding") is not None else 0.12)
+        if target in ("", "__full__"):
+            exts = []
+            for cand in m.listLayers():
+                try:
+                    e = mv.getLayerExtent(cand, False, True)
+                    if e and e.XMax > e.XMin and e.YMax > e.YMin:
+                        exts.append(e)
+                except Exception:
+                    pass
+            if not exts:
+                return {"ok": False, "error": "No valid layer extents found for full-extent zoom."}
+            xmin = min(e.XMin for e in exts)
+            ymin = min(e.YMin for e in exts)
+            xmax = max(e.XMax for e in exts)
+            ymax = max(e.YMax for e in exts)
+            dx = (xmax - xmin) * pad
+            dy = (ymax - ymin) * pad
+            mv.camera.setExtent(arcpy.Extent(xmin - dx, ymin - dy, xmax + dx, ymax + dy))
+            zoomed_name = "__full__"
+        else:
+            lyr = _find_layer(m, target)
+            if not lyr:
+                return {"ok": False, "error": f"Layer not found: {target}"}
             ext = mv.getLayerExtent(lyr, False, True)
-            pad = float(req.get("padding") if req.get("padding") is not None else 0.12)
             dx = (ext.XMax - ext.XMin) * pad
             dy = (ext.YMax - ext.YMin) * pad
             mv.camera.setExtent(arcpy.Extent(ext.XMin - dx, ext.YMin - dy, ext.XMax + dx, ext.YMax + dy))
-            sc = req.get("scale")
-            if sc:
-                if str(sc).lower() == "auto":
-                    stds = [5000, 10000, 25000, 50000, 75000, 100000, 150000, 200000, 250000, 300000, 350000, 500000, 1000000]
-                    mv.camera.scale = next((s for s in stds if s >= mv.camera.scale), stds[-1])
-                else:
-                    mv.camera.scale = float(sc)
-            return {"ok": True, "zoomed_to": lyr.name, "scale": int(round(mv.camera.scale))}
-        return {"ok": False, "error": "Active view does not support camera zoom."}
+            zoomed_name = lyr.name
+        sc = req.get("scale")
+        if sc:
+            if str(sc).lower() == "auto":
+                stds = [5000, 10000, 25000, 50000, 75000, 100000, 150000, 200000, 250000, 300000, 350000, 500000, 1000000]
+                mv.camera.scale = next((s for s in stds if s >= mv.camera.scale), stds[-1])
+            else:
+                mv.camera.scale = float(sc)
+        return {"ok": True, "zoomed_to": zoomed_name, "scale": int(round(mv.camera.scale))}
 
     if action == "order_layer":
         lyr = _find_layer(m, req.get("layer", ""))
@@ -455,6 +483,37 @@ def _handle_request(req):
             if cand.isFeatureLayer:
                 arcpy.management.SelectLayerByAttribute(cand, "CLEAR_SELECTION")
         return {"ok": True, "cleared": "all"}
+
+    if action == "layout_update":
+        if (req.get("template") or "").lower() == "perkabig":
+            return {
+                "ok": False,
+                "error": "Automated 7-section PerKaBIG layout template generation is currently supported in the ArcMap 10.x Add-In; in ArcGIS Pro, open a Layout template first and use `layout_update` to update text elements (title/region/subtitle/source/author/edition/note).",
+            }
+        layouts = aprx.listLayouts()
+        av = aprx.activeView
+        lyt = av if hasattr(av, "listElements") else (layouts[0] if layouts else None)
+        if lyt is None:
+            return {"ok": False, "error": "No Layout found in ArcGIS Pro project."}
+        key_map = {
+            "title": ("lbl_judul", "title", "judul"),
+            "subtitle": ("lbl_subjudul", "subtitle", "subjudul"),
+            "region": ("lbl_nama_wilayah", "region", "wilayah"),
+            "source": ("lbl_sumber", "source", "sumber"),
+            "author": ("lbl_pembuat", "author", "pembuat"),
+            "edition": ("lbl_edisi", "edition", "edisi"),
+            "note": ("lbl_catatan", "note", "catatan"),
+        }
+        updated = []
+        for elem in lyt.listElements("TEXT_ELEMENT"):
+            ename = (getattr(elem, "name", "") or "").lower()
+            for req_key, aliases in key_map.items():
+                val = req.get(req_key)
+                if val is not None and any(a in ename for a in aliases):
+                    elem.text = str(val)
+                    updated.append(getattr(elem, "name", req_key))
+                    break
+        return {"ok": True, "engine": "ArcGIS Pro", "updated_elements": updated}
 
     if action == "export_view":
         out_path = req.get("out", "")
@@ -786,7 +845,20 @@ def start_bridge(port=PORT):
     _SERVER = srv
     _SERVER_THREAD = threading.Thread(target=_serve_loop, args=(srv,), daemon=True)
     _SERVER_THREAD.start()
-    print(f"[GeoKit Pro Bridge] Listening on {HOST}:{port} — ready for `geokit live` & MCP!")
+    print(f"[GeoKit Pro Bridge] Listening on {HOST}:{port} - ready for `geokit live` & MCP!")
+
+
+def stop_bridge():
+    global _SERVER, _SERVER_THREAD
+    srv = _SERVER
+    _SERVER = None
+    _SERVER_THREAD = None
+    if srv is not None:
+        try:
+            srv.close()
+        except Exception:
+            pass
+    print("[GeoKit Pro Bridge] Stopped.")
 
 
 if __name__ == "__main__":

@@ -192,7 +192,7 @@ fn test_mcp_server_stdio_handshake_and_tools() {
 
     let list_resp: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 25);
 
     let call_resp: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
     assert_eq!(call_resp["result"]["isError"], false);
@@ -758,7 +758,7 @@ fn test_mcp_tools_schema_contract_integrity() {
     let line = String::from_utf8_lossy(&output.stdout);
     let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 25);
 
     let mut seen_names = HashSet::new();
     for tool in tools {
@@ -2110,12 +2110,12 @@ fn test_model_ahp_cli_and_update_check_mock_http() {
         .args(["update", "--check", "--json"])
         .output()
         .unwrap();
-    srv.join().unwrap();
     assert!(
         upd.status.success(),
         "update --check failed: {}",
         String::from_utf8_lossy(&upd.stderr)
     );
+    srv.join().unwrap();
     let uj: serde_json::Value = serde_json::from_slice(&upd.stdout).unwrap();
     assert_eq!(uj["update_available"], true);
     assert_eq!(uj["latest_version"], "v9.9.9");
@@ -2421,4 +2421,1275 @@ args = ["webmap", "./work/hazard.shp", "--out", "./out/map.html"]
     assert!(fs::read_to_string(&html_out)
         .unwrap()
         .contains("Download SVG"));
+}
+
+#[test]
+fn test_db_push_and_pull_dry_run_redacts_password_and_validates_identifiers() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let vec_dir = root.join("layers");
+    fs::create_dir_all(&vec_dir).unwrap();
+    let gj1 = vec_dir.join("Batas Desa (2024).geojson");
+    let gj2 = vec_dir.join("Jalan Utama.geojson");
+    let sample_gj = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"NAMA":"A"},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#;
+    fs::write(&gj1, sample_gj).unwrap();
+    fs::write(&gj2, sample_gj).unwrap();
+
+    let secret_dsn = "postgresql://gis_admin:TopSecretPass99@db.example.local:5432/geodb";
+
+    // 1. Batch folder push --dry-run --json MUST redact password and sanitize table names
+    let push_out = geokit_bin()
+        .args([
+            "db",
+            "push",
+            vec_dir.to_str().unwrap(),
+            "--dsn",
+            secret_dsn,
+            "--schema",
+            "spatial",
+            "--srid",
+            "32749",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        push_out.status.success(),
+        "db push dry-run failed: {}",
+        String::from_utf8_lossy(&push_out.stderr)
+    );
+    let stdout_str = String::from_utf8_lossy(&push_out.stdout);
+    let stderr_str = String::from_utf8_lossy(&push_out.stderr);
+    assert!(!stdout_str.contains("TopSecretPass99"));
+    assert!(!stderr_str.contains("TopSecretPass99"));
+    let pj: serde_json::Value = serde_json::from_str(&stdout_str).unwrap();
+    assert_eq!(pj["count"], 2);
+    assert_eq!(pj["layers"][0]["target"], "spatial.batas_desa_2024");
+    assert_eq!(pj["layers"][1]["target"], "spatial.jalan_utama");
+
+    // 2. Reject SQL-injection schema identifier
+    let bad_schema = geokit_bin()
+        .args([
+            "db",
+            "push",
+            gj1.to_str().unwrap(),
+            "--dsn",
+            secret_dsn,
+            "--schema",
+            "public; DROP TABLE users",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_schema.status.success());
+
+    // 3. Pull --dry-run --json into multi-layer .gpkg & Safe Mode blocks existing file
+    let gpkg_out = root.join("export.gpkg");
+    let pull_ok = geokit_bin()
+        .env("GEOKIT_PG_DSN", secret_dsn)
+        .args([
+            "db",
+            "pull",
+            "--tables",
+            "batas_desa,sungai",
+            "--out",
+            gpkg_out.to_str().unwrap(),
+            "--to",
+            "gpkg",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        pull_ok.status.success(),
+        "db pull dry-run failed: {}",
+        String::from_utf8_lossy(&pull_ok.stderr)
+    );
+    let pull_stdout = String::from_utf8_lossy(&pull_ok.stdout);
+    assert!(!pull_stdout.contains("TopSecretPass99"));
+    let plj: serde_json::Value = serde_json::from_str(&pull_stdout).unwrap();
+    assert_eq!(plj["count"], 2);
+
+    // Pre-create export.gpkg -> Safe Mode without --overwrite MUST fail
+    fs::write(&gpkg_out, b"existing").unwrap();
+    let pull_safe_fail = geokit_bin()
+        .env("GEOKIT_PG_DSN", secret_dsn)
+        .args([
+            "db",
+            "pull",
+            "--tables",
+            "batas_desa",
+            "--out",
+            gpkg_out.to_str().unwrap(),
+            "--to",
+            "gpkg",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(!pull_safe_fail.status.success());
+}
+
+#[test]
+fn test_hydro_flood_inundation_and_gp_exposure_preflight() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. flood-inundation rejects bad --levels cleanly before spawning Python
+    let fake_dem = root.join("dem.tif");
+    fs::write(&fake_dem, b"II*\0dummy").unwrap();
+    let bad_lv = geokit_bin()
+        .args([
+            "hydro",
+            "flood-inundation",
+            fake_dem.to_str().unwrap(),
+            "--levels",
+            "0.5,not_a_number",
+            "--out",
+            root.join("flood_out").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_lv.status.success());
+    assert!(String::from_utf8_lossy(&bad_lv.stderr).contains("Invalid water level"));
+
+    // 2. gp exposure preflight rejects missing hazard field & out-of-range damage ratios
+    let aoi = root.join("aoi.geojson");
+    fs::write(
+        &aoi,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"KELAS":"Tinggi"},"geometry":{"type":"Polygon","coordinates":[[[110.0,-7.0],[110.01,-7.0],[110.01,-6.99],[110.0,-6.99],[110.0,-7.0]]]}}]}"#,
+    )
+    .unwrap();
+    let sample_dir = root.join("pts");
+    let gen = geokit_bin()
+        .args([
+            "survey",
+            "blocks",
+            aoi.to_str().unwrap(),
+            "--cols",
+            "1",
+            "--rows",
+            "1",
+            "--out",
+            sample_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(gen.status.success());
+    let shp = sample_dir.join("flight_blocks.shp");
+
+    let bad_field = geokit_bin()
+        .args([
+            "gp",
+            "exposure",
+            shp.to_str().unwrap(),
+            "--assets",
+            shp.to_str().unwrap(),
+            "--hazard-field",
+            "NO_SUCH_FIELD",
+            "--out",
+            root.join("exp_out.shp").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_field.status.success());
+    assert!(String::from_utf8_lossy(&bad_field.stderr).contains("NO_SUCH_FIELD"));
+
+    let bad_ratio = geokit_bin()
+        .args([
+            "gp",
+            "exposure",
+            shp.to_str().unwrap(),
+            "--assets",
+            shp.to_str().unwrap(),
+            "--hazard-field",
+            "BLOK_ID",
+            "--damage-ratios",
+            "BLOK_01=1.5",
+            "--out",
+            root.join("exp_out2.shp").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_ratio.status.success());
+    assert!(String::from_utf8_lossy(&bad_ratio.stderr).contains("between 0.0 and 1.0"));
+}
+
+#[test]
+fn test_agri_eudr_check_population_and_slope_guide_native_rust() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. EUDR check: 1 valid polygon (>4 ha, 6 decimals), 1 valid point (<=4 ha),
+    //    1 invalid point (>4 ha), 1 bowtie self-intersecting polygon, 1 plot overlapping peat >= 3m
+    let plots_gj = root.join("plots.geojson");
+    fs::write(
+        &plots_gj,
+        r#"{
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": { "PLOT_ID": "BLK_OK", "PRODUCER": "Koperasi Makmur" },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.100000, -7.000000], [110.103000, -7.000000], [110.103000, -6.997000], [110.100000, -6.997000], [110.100000, -7.000000]]]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": { "PLOT_ID": "PT_SMALL", "PRODUCER": "Petani A", "Area": 2.5 },
+              "geometry": { "type": "Point", "coordinates": [110.120000, -7.000000] }
+            },
+            {
+              "type": "Feature",
+              "properties": { "PLOT_ID": "PT_TOO_BIG", "PRODUCER": "Petani B", "Area": 6.2 },
+              "geometry": { "type": "Point", "coordinates": [110.130000, -7.000000] }
+            },
+            {
+              "type": "Feature",
+              "properties": { "PLOT_ID": "BLK_BOWTIE", "PRODUCER": "Petani C" },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.140000, -7.000000], [110.142000, -6.998000], [110.142000, -7.000000], [110.140000, -6.998000], [110.140000, -7.000000]]]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": { "PLOT_ID": "BLK_PEAT", "PRODUCER": "PT Sawit" },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.160000, -7.000000], [110.162000, -7.000000], [110.162000, -6.998000], [110.160000, -6.998000], [110.160000, -7.000000]]]
+              }
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    // Peat layer: 1 shallow polygon (1.5m, allowed) + 1 deep protected polygon (3.5m >= 3.0m per PP 57/2016)
+    let peat_gj = root.join("gambut.geojson");
+    fs::write(
+        &peat_gj,
+        r#"{
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": { "DEPTH_M": 1.5 },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.100000, -7.000000], [110.103000, -7.000000], [110.103000, -6.997000], [110.100000, -6.997000], [110.100000, -7.000000]]]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": { "DEPTH_M": 3.5 },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.160500, -7.000000], [110.162000, -7.000000], [110.162000, -6.998000], [110.160500, -6.998000], [110.160500, -7.000000]]]
+              }
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let eudr_dir = root.join("eudr_out");
+    let eudr_res = geokit_bin()
+        .args([
+            "agri",
+            "eudr-check",
+            plots_gj.to_str().unwrap(),
+            "--exclude",
+            peat_gj.to_str().unwrap(),
+            "--peat-depth-field",
+            "DEPTH_M",
+            "--out",
+            eudr_dir.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        eudr_res.status.success(),
+        "eudr-check failed: {}",
+        String::from_utf8_lossy(&eudr_res.stderr)
+    );
+    let ej: serde_json::Value = serde_json::from_slice(&eudr_res.stdout).unwrap();
+    assert_eq!(ej["total_plots"], 5);
+    assert_eq!(ej["compliant_plots"], 2); // BLK_OK (1.5m peat ignored) & PT_SMALL (<=4 ha)
+    assert_eq!(ej["failed_plots"], 3); // PT_TOO_BIG, BLK_BOWTIE, BLK_PEAT (>=3.0m peat)
+    assert_eq!(ej["overall_compliant"], false);
+    assert!(eudr_dir.join("eudr_ready.geojson").is_file());
+    assert!(eudr_dir.join("eudr_audit_report.md").is_file());
+    assert!(eudr_dir.join("eudr_audit_report.csv").is_file());
+    let ready_gj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(eudr_dir.join("eudr_ready.geojson")).unwrap())
+            .unwrap();
+    assert_eq!(ready_gj["features"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        ready_gj["features"][0]["properties"]["ProducerName"],
+        "Koperasi Makmur"
+    );
+
+    // --strict must exit non-zero on non-compliant dataset
+    let strict_res = geokit_bin()
+        .args([
+            "agri",
+            "eudr-check",
+            plots_gj.to_str().unwrap(),
+            "--strict",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!strict_res.status.success());
+
+    // 2. Plantation population: PPKS sawit preset with river buffer exclusion (PP 38/2011) + reserve
+    let clean_block = root.join("blok_sawit.geojson");
+    fs::write(
+        &clean_block,
+        r#"{
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": { "BLOK": "AFD-01" },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.000000, 0.000000], [110.008983, 0.000000], [110.008983, 0.009044], [110.000000, 0.009044], [110.000000, 0.000000]]]
+              }
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let river_gj = root.join("sungai.geojson");
+    fs::write(
+        &river_gj,
+        r#"{
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": { "NAMA": "Sungai Utama" },
+              "geometry": {
+                "type": "LineString",
+                "coordinates": [[110.000000, 0.004522], [110.008983, 0.004522]]
+              }
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let pop_md = root.join("pop_report.md");
+    let pop_res = geokit_bin()
+        .args([
+            "agri",
+            "population",
+            clean_block.to_str().unwrap(),
+            "--commodity",
+            "sawit",
+            "--exclude",
+            river_gj.to_str().unwrap(),
+            "--buffer-preset",
+            "sungai-besar",
+            "--unproductive-pct",
+            "5",
+            "--reserve-pct",
+            "10",
+            "--out",
+            pop_md.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        pop_res.status.success(),
+        "population failed: {}",
+        String::from_utf8_lossy(&pop_res.stderr)
+    );
+    let pj: serde_json::Value = serde_json::from_slice(&pop_res.stdout).unwrap();
+    let gross_ha = pj["totals"]["gross_ha"].as_f64().unwrap();
+    let excl_ha = pj["totals"]["excluded_ha"].as_f64().unwrap();
+    let eff_ha = pj["totals"]["effective_ha"].as_f64().unwrap();
+    let trees = pj["totals"]["trees"].as_u64().unwrap();
+    let seedlings = pj["totals"]["seedlings_with_reserve"].as_u64().unwrap();
+    assert!((gross_ha - 100.0).abs() < 1.0, "gross_ha={gross_ha}");
+    assert!(
+        (excl_ha - 20.0).abs() < 1.5,
+        "100m*2*1000m river buffer ~20 ha, got {excl_ha}"
+    );
+    assert!((eff_ha - (gross_ha - excl_ha) * 0.95).abs() < 0.1);
+    assert!(trees > 10_000 && trees < 11_500, "trees={trees}");
+    assert!(seedlings >= ((trees as f64) * 1.10) as u64);
+    assert!(pop_md.is_file());
+
+    // 3. Slope guide: Permentan 47/2006 on ESRI ASCII Grid (.asc) + custom breaks on CSV
+    let slope_asc = root.join("slope.asc");
+    fs::write(
+        &slope_asc,
+        "ncols 4\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 100\nNODATA_value -9999\n5 12 20 35\n45 -9999 10 50\n",
+    )
+    .unwrap();
+    let sg_res = geokit_bin()
+        .args(["agri", "slope-guide", slope_asc.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        sg_res.status.success(),
+        "slope-guide failed: {}",
+        String::from_utf8_lossy(&sg_res.stderr)
+    );
+    let sj: serde_json::Value = serde_json::from_slice(&sg_res.stdout).unwrap();
+    assert_eq!(sj["total_observations"], 7); // 1 NODATA excluded
+    assert!((sj["total_area_ha"].as_f64().unwrap() - 7.0).abs() < 1e-4);
+    let classes = sj["classes"].as_array().unwrap();
+    assert_eq!(classes.len(), 5);
+    assert_eq!(classes[0]["count"], 1); // 5%
+    assert_eq!(classes[1]["count"], 2); // 12%, 10%
+    assert_eq!(classes[2]["count"], 1); // 20%
+    assert_eq!(classes[3]["count"], 1); // 35%
+    assert_eq!(classes[4]["count"], 2); // 45%, 50%
+
+    // 4. MCP tool `geokit_agri` read-only call over stdio
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = geokit_bin()
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/call",
+        "params": {
+            "name": "geokit_agri",
+            "arguments": {
+                "action": "population",
+                "input": clean_block.to_str().unwrap(),
+                "commodity": "kopi-arabika"
+            }
+        }
+    });
+    let writer = std::thread::spawn(move || {
+        writeln!(stdin, "{req}").unwrap();
+    });
+    let mcp_out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(mcp_out.status.success());
+    let mcp_resp: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&mcp_out.stdout).trim()).unwrap();
+    assert_eq!(mcp_resp["result"]["isError"], false);
+    let txt = mcp_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(txt.contains("kopi-arabika") && txt.contains("2000"));
+}
+
+#[test]
+fn test_v2171_hardening_mcp_overwrite_bom_confinement_and_eudr_precision() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let outside = tempdir().unwrap();
+
+    // 1. UTF-8 BOM resilience across geokit.toml, pipeline.toml, model ahp .json, gp summary .geojson, & agri eudr-check
+    let bom = "\u{feff}";
+    fs::write(
+        root.join("geokit.toml"),
+        format!("{bom}[defaults]\nepsg = 32749\n"),
+    )
+    .unwrap();
+    let pipe_toml = root.join("pipe_bom.toml");
+    fs::write(
+        &pipe_toml,
+        format!("{bom}name = \"BOM Pipeline\"\n[[steps]]\nname = \"s1\"\nargs = [\"doctor\"]\n"),
+    )
+    .unwrap();
+    let graph_out = root.join("pipe.mmd");
+    let g_res = geokit_bin()
+        .current_dir(root)
+        .args([
+            "pipeline",
+            "graph",
+            pipe_toml.to_str().unwrap(),
+            "--out",
+            graph_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        g_res.status.success(),
+        "BOM pipeline.toml/geokit.toml failed: {}",
+        String::from_utf8_lossy(&g_res.stderr)
+    );
+
+    let ahp_json = root.join("ahp_bom.json");
+    fs::write(
+        &ahp_json,
+        format!("{bom}{{\"criteria\":[\"A\",\"B\"],\"pairs\":{{\"A:B\":2}}}}"),
+    )
+    .unwrap();
+    let ahp_out = root.join("ahp_out.md");
+    fs::write(&ahp_out, "pre-existing").unwrap();
+
+    let bom_gj = root.join("bom_plots.geojson");
+    fs::write(
+        &bom_gj,
+        format!(
+            "{bom}{{\"type\":\"FeatureCollection\",\"features\":[\
+              {{\"type\":\"Feature\",\"properties\":{{\"PLOT_ID\":\"P6\",\"KELAS\":\"A\",\"Area\":2.0}},\"geometry\":{{\"type\":\"Point\",\"coordinates\":[111.600000,-2.500000]}}}},\
+              {{\"type\":\"Feature\",\"properties\":{{\"PLOT_ID\":\"P3\",\"KELAS\":\"A\",\"Area\":2.0}},\"geometry\":{{\"type\":\"Point\",\"coordinates\":[111.601,-2.502]}}}}\
+            ]}}"
+        ),
+    )
+    .unwrap();
+
+    // gp summary must parse UTF-8 BOM GeoJSON cleanly
+    let sum_res = geokit_bin()
+        .args([
+            "gp",
+            "summary",
+            bom_gj.to_str().unwrap(),
+            "--group-by",
+            "KELAS",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        sum_res.status.success(),
+        "BOM gp summary failed: {}",
+        String::from_utf8_lossy(&sum_res.stderr)
+    );
+
+    // agri eudr-check: P6 (111.600000) must have 0 warnings (PASS), P3 (111.601) must warn LOW_PRECISION
+    let eudr_res = geokit_bin()
+        .args(["agri", "eudr-check", bom_gj.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(eudr_res.status.success());
+    let ej: serde_json::Value = serde_json::from_slice(&eudr_res.stdout).unwrap();
+    assert_eq!(ej["plots"][0]["status"], "PASS");
+    assert_eq!(ej["plots"][0]["min_decimals"], 6);
+    assert_eq!(ej["plots"][1]["status"], "PASS_WITH_WARNINGS");
+    assert_eq!(ej["plots"][1]["min_decimals"], 3);
+
+    // 2. MCP regression checks:
+    //    (a) geokit_model with overwrite:true must NOT crash with duplicate --overwrite
+    //    (b) geokit_db push dry_run with overwrite:true and table:"batas_desa" under GEOKIT_WORKSPACE_ROOT succeeds
+    //    (c) geokit_raster with polygon_out outside GEOKIT_WORKSPACE_ROOT is BLOCKED
+    let mut child = geokit_bin()
+        .args(["mcp"])
+        .env("GEOKIT_WORKSPACE_ROOT", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let req1 = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "geokit_model",
+            "arguments": {
+                "action": "ahp",
+                "matrix": ahp_json.to_str().unwrap(),
+                "out": ahp_out.to_str().unwrap(),
+                "overwrite": true
+            }
+        }
+    });
+    let req2 = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "geokit_db",
+            "arguments": {
+                "action": "push",
+                "input": bom_gj.to_str().unwrap(),
+                "dsn": "postgresql://u:p@localhost:5432/gis",
+                "table": "batas_desa",
+                "dry_run": true,
+                "overwrite": true
+            }
+        }
+    });
+    let req3 = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "geokit_raster",
+            "arguments": {
+                "action": "index",
+                "input": bom_gj.to_str().unwrap(),
+                "out": root.join("ndvi.tif").to_str().unwrap(),
+                "polygon_out": outside.path().join("escaped.shp").to_str().unwrap()
+            }
+        }
+    });
+    let writer = std::thread::spawn(move || {
+        writeln!(stdin, "{req1}").unwrap();
+        writeln!(stdin, "{req2}").unwrap();
+        writeln!(stdin, "{req3}").unwrap();
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(out.status.success());
+
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(
+        lines[0]["result"]["isError"], false,
+        "geokit_model overwrite:true failed: {}",
+        lines[0]
+    );
+    assert_eq!(
+        lines[1]["result"]["isError"], false,
+        "geokit_db push dry_run with table + overwrite failed: {}",
+        lines[1]
+    );
+    assert_eq!(
+        lines[2]["result"]["isError"], true,
+        "geokit_raster polygon_out outside workspace must be blocked: {}",
+        lines[2]
+    );
+    assert!(lines[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("GEOKIT_WORKSPACE_ROOT"));
+}
+
+#[test]
+fn test_gdal_isolates_foreign_proj_lib_env_on_path_gdal() {
+    let doc = geokit_bin().args(["doctor", "--json"]).output().unwrap();
+    assert!(doc.status.success());
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    let Some(ogr_str) = doc_json["gdal"]["ogr2ogr"].as_str() else {
+        return;
+    };
+    let ogr_dir = std::path::Path::new(ogr_str).parent().unwrap();
+    let cur_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![ogr_dir.to_path_buf()];
+    paths.extend(std::env::split_paths(&cur_path));
+    let new_path = std::env::join_paths(paths).unwrap();
+
+    let dir = tempdir().unwrap();
+    let src_gj = dir.path().join("p03_src.geojson");
+    fs::write(
+        &src_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"ID":1},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#,
+    )
+    .unwrap();
+    let out_shp = dir.path().join("p03_utm49s.shp");
+
+    // Poison PROJ_LIB and PROJ_DATA with a bogus foreign directory while ogr2ogr is on PATH
+    let res = geokit_bin()
+        .env("PATH", &new_path)
+        .env("PROJ_LIB", dir.path().join("foreign_postgis_proj"))
+        .env("PROJ_DATA", dir.path().join("foreign_postgis_proj"))
+        .args([
+            "--engine",
+            "gdal",
+            "gp",
+            "project",
+            src_gj.to_str().unwrap(),
+            "--epsg",
+            "32749",
+            "--out",
+            out_shp.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "GDAL project must ignore foreign PROJ_LIB/PROJ_DATA (P0-3): {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert!(out_shp.is_file());
+}
+
+#[test]
+fn test_gp_geojson_auto_engine_routes_cleanly_p04() {
+    let doc = geokit_bin().args(["doctor", "--json"]).output().unwrap();
+    assert!(doc.status.success());
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    if doc_json["gdal"]["ogr2ogr"].is_null() {
+        return;
+    }
+
+    let dir = tempdir().unwrap();
+    let src_gj = dir.path().join("aoi_p04.geojson");
+    fs::write(
+        &src_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"ID":1},"geometry":{"type":"Polygon","coordinates":[[[110.1,-7.0],[110.2,-7.0],[110.2,-6.9],[110.1,-6.9],[110.1,-7.0]]]}}]}"#,
+    )
+    .unwrap();
+    let out_shp = dir.path().join("converted_auto.shp");
+
+    // Default `--engine auto` (NOT `--engine gdal`) must succeed on .geojson even when ArcGIS Pro is installed!
+    let res = geokit_bin()
+        .args([
+            "gp",
+            "convert",
+            src_gj.to_str().unwrap(),
+            "--to",
+            "shp",
+            "--out",
+            out_shp.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "gp convert .geojson failed under default auto engine (P0-4): {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert!(out_shp.is_file());
+}
+
+#[test]
+fn test_workspace_root_blocks_dotdot_traversal_and_mcp_bypass_s2() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let ws_parent = tempdir().unwrap();
+    let ws = ws_parent.path().join("workspace");
+    let sibling = ws_parent.path().join("workspace_evil");
+    fs::create_dir_all(&ws).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+
+    let in_gj = ws.join("in.geojson");
+    fs::write(
+        &in_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"ID":1},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#,
+    )
+    .unwrap();
+
+    // Traversal targeting a not-yet-existing output via `..` (previously bypassed canonicalize!)
+    let escaped_dotdot = ws.join("sub").join("..").join("..").join("escaped_out.md");
+    let escaped_sibling = sibling.join("spoofed.md");
+    let escaped_arg = ws.join("..").join("outside.shp");
+
+    let mut child = geokit_bin()
+        .args(["mcp"])
+        .env("GEOKIT_WORKSPACE_ROOT", &ws)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let req1 = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {
+            "name": "geokit_report",
+            "arguments": { "path": ws.to_str().unwrap(), "out": escaped_dotdot.to_str().unwrap() }
+        }
+    });
+    let req2 = serde_json::json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {
+            "name": "geokit_report",
+            "arguments": { "path": ws.to_str().unwrap(), "out": escaped_sibling.to_str().unwrap() }
+        }
+    });
+    let req3 = serde_json::json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {
+            "name": "geokit_gp",
+            "arguments": { "action": "run", "tool": "CopyFeatures_management", "args": [in_gj.to_str().unwrap(), escaped_arg.to_str().unwrap()] }
+        }
+    });
+    let req4 = serde_json::json!({
+        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {
+            "name": "geokit_model",
+            "arguments": { "action": "ahp", "criteria": "A,B", "pairs": "A:B=2", "rasters": format!("{},{}", in_gj.display(), escaped_arg.display()) }
+        }
+    });
+    let writer = std::thread::spawn(move || {
+        writeln!(stdin, "{req1}").unwrap();
+        writeln!(stdin, "{req2}").unwrap();
+        writeln!(stdin, "{req3}").unwrap();
+        writeln!(stdin, "{req4}").unwrap();
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(out.status.success());
+
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 4);
+    for (idx, resp) in lines.iter().enumerate() {
+        assert_eq!(
+            resp["result"]["isError"],
+            true,
+            "S2 escape case #{} MUST be blocked: {}",
+            idx + 1,
+            resp
+        );
+        assert!(
+            resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("GEOKIT_WORKSPACE_ROOT"),
+            "Expected GEOKIT_WORKSPACE_ROOT error on case #{}: {}",
+            idx + 1,
+            resp
+        );
+    }
+}
+
+#[test]
+fn test_mcp_gp_run_args_cannot_bypass_workspace_root_m1() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let ws_parent = tempdir().unwrap();
+    let ws = ws_parent.path().join("workspace");
+    fs::create_dir_all(&ws).unwrap();
+    let in_shp = ws.join("in.shp");
+    fs::write(&in_shp, b"shp").unwrap();
+
+    // Each arg previously slipped past the `=` / `in_memory` / no-separator exemptions.
+    let outside_eq = ws_parent.path().join("out=1.shp");
+    let bypass_args = [
+        outside_eq.to_str().unwrap().to_string(),
+        r"in_memoryX\..\..\escaped.shp".to_string(),
+        "evil.shp".to_string(), // relative: resolves against the server cwd (outside the workspace)
+    ];
+
+    let mut child = geokit_bin()
+        .args(["mcp"])
+        .current_dir(ws_parent.path())
+        .env("GEOKIT_WORKSPACE_ROOT", &ws)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let reqs: Vec<serde_json::Value> = bypass_args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
+                "params": { "name": "geokit_gp", "arguments": {
+                    "action": "run", "tool": "CopyFeatures_management",
+                    "args": [in_shp.to_str().unwrap(), a]
+                } }
+            })
+        })
+        .collect();
+    let writer = std::thread::spawn(move || {
+        for r in reqs {
+            writeln!(stdin, "{r}").unwrap();
+        }
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(out.status.success());
+
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), bypass_args.len());
+    for (resp, arg) in lines.iter().zip(bypass_args.iter()) {
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            resp["result"]["isError"] == true && text.contains("GEOKIT_WORKSPACE_ROOT"),
+            "M1: gp run arg {arg:?} MUST be blocked by workspace confinement: {resp}"
+        );
+    }
+}
+
+#[test]
+fn test_workspace_root_enforced_in_gdal_engine_payload_and_fetch_m3() {
+    let doc = geokit_bin().args(["doctor", "--json"]).output().unwrap();
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    let has_gdal = !doc_json["gdal"]["ogr2ogr"].is_null();
+    let has_pro = !doc_json["arcgis"]["arcgis_pro_propy"].is_null();
+
+    let ws_parent = tempdir().unwrap();
+    let ws = ws_parent.path().join("workspace");
+    let outside = ws_parent.path().join("outside");
+    fs::create_dir_all(&ws).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let in_gj = ws.join("in.geojson");
+    fs::write(
+        &in_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"ID":1},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#,
+    )
+    .unwrap();
+
+    let run = |args: &[&str]| {
+        geokit_bin()
+            .args(args)
+            .current_dir(ws_parent.path())
+            .env("GEOKIT_WORKSPACE_ROOT", &ws)
+            .output()
+            .unwrap()
+    };
+    let assert_blocked = |label: &str, out: &std::process::Output| {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !out.status.success() && text.contains("GEOKIT_WORKSPACE_ROOT"),
+            "M3 {label}: write outside GEOKIT_WORKSPACE_ROOT must be refused: {text}"
+        );
+    };
+
+    // 1. GDAL engine output (no MCP layer involved)
+    if has_gdal {
+        let out_shp = outside.join("escaped.shp");
+        let o = run(&[
+            "gp",
+            "convert",
+            in_gj.to_str().unwrap(),
+            "--to",
+            "shp",
+            "--out",
+            out_shp.to_str().unwrap(),
+            "--engine",
+            "gdal",
+        ]);
+        assert_blocked("gdal convert", &o);
+        assert!(!out_shp.exists(), "M3: GDAL wrote outside the workspace");
+    }
+
+    // 2. ArcGIS payload key not covered before (`reference`)
+    if has_pro {
+        let in_tif = ws.join("a.tif");
+        fs::write(&in_tif, b"tif").unwrap();
+        let o = run(&[
+            "raster",
+            "align",
+            in_tif.to_str().unwrap(),
+            "--ref",
+            outside.join("ref.tif").to_str().unwrap(),
+            "--out",
+            ws.join("aligned.tif").to_str().unwrap(),
+            "--engine",
+            "arcgis",
+        ]);
+        assert_blocked("arcgis payload reference", &o);
+    }
+
+    // 3. fetch output directory — must be refused before any network access
+    let fetch_out = outside.join("dem");
+    let o = run(&[
+        "fetch",
+        "dem",
+        "--bbox",
+        "110.30,-7.25,110.31,-7.24",
+        "--out",
+        fetch_out.to_str().unwrap(),
+    ]);
+    assert_blocked("fetch dem", &o);
+    assert!(
+        !fetch_out.exists(),
+        "M3: fetch created a directory outside the workspace"
+    );
+}
+
+#[test]
+fn test_mcp_readonly_blocks_fake_dry_run_on_mutating_tools_s4() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let in_gj = root.join("in.geojson");
+    fs::write(
+        &in_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"ID":1},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#,
+    )
+    .unwrap();
+    let rep_out = root.join("sneaky_report.md");
+
+    let mut child = geokit_bin()
+        .args(["mcp"])
+        .env("GEOKIT_MCP_READONLY", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // 1. geokit_gp clip with dry_run:true MUST be blocked in read-only mode
+    let r1 = serde_json::json!({
+        "jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"geokit_gp","arguments":{"action":"clip","input":in_gj.to_str().unwrap(),"aoi":in_gj.to_str().unwrap(),"out":root.join("out.shp").to_str().unwrap(),"dry_run":true}}
+    });
+    // 2. geokit_report with dry_run:true MUST be blocked and NOT write file
+    let r2 = serde_json::json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"geokit_report","arguments":{"path":root.to_str().unwrap(),"out":rep_out.to_str().unwrap(),"dry_run":true}}
+    });
+    // 3. geokit_clean with dry_run:true genuinely supports --dry-run -> ALLOWED
+    let r3 = serde_json::json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"geokit_clean","arguments":{"path":root.to_str().unwrap(),"dry_run":true}}
+    });
+    let writer = std::thread::spawn(move || {
+        writeln!(stdin, "{r1}").unwrap();
+        writeln!(stdin, "{r2}").unwrap();
+        writeln!(stdin, "{r3}").unwrap();
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(out.status.success());
+
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["result"]["isError"], true);
+    assert!(lines[0]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("GEOKIT_MCP_READONLY"));
+    assert_eq!(lines[1]["result"]["isError"], true);
+    assert!(
+        !rep_out.exists(),
+        "geokit_report must not bypass read-only via dry_run:true"
+    );
+    assert_eq!(lines[2]["result"]["isError"], false);
+}
+
+#[test]
+fn test_native_writers_enforce_safe_mode_and_sidecars_p1_ds4() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    let poly_gj = root.join("aoi.geojson");
+    fs::write(
+        &poly_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"KELAS":"Hutan"},"geometry":{"type":"Polygon","coordinates":[[[110.0,-7.0],[110.02,-7.0],[110.02,-7.02],[110.0,-7.02],[110.0,-7.0]]]}}]}"#,
+    )
+    .unwrap();
+
+    // 1. webmap refuses to overwrite existing HTML without --overwrite
+    let html_out = root.join("map.html");
+    fs::write(&html_out, "precious existing html").unwrap();
+    let wm_blocked = geokit_bin()
+        .args([
+            "webmap",
+            poly_gj.to_str().unwrap(),
+            "--out",
+            html_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !wm_blocked.status.success(),
+        "webmap should refuse existing output in Safe Mode"
+    );
+    assert_eq!(
+        fs::read_to_string(&html_out).unwrap(),
+        "precious existing html"
+    );
+
+    // webmap succeeds with --overwrite
+    let wm_ok = geokit_bin()
+        .args([
+            "--overwrite",
+            "webmap",
+            poly_gj.to_str().unwrap(),
+            "--out",
+            html_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wm_ok.status.success(),
+        "webmap --overwrite failed: {}",
+        String::from_utf8_lossy(&wm_ok.stderr)
+    );
+
+    // webmap refuses out == input even with --overwrite
+    let wm_self = geokit_bin()
+        .args([
+            "--overwrite",
+            "webmap",
+            poly_gj.to_str().unwrap(),
+            "--out",
+            poly_gj.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !wm_self.status.success(),
+        "webmap must refuse overwriting its own input"
+    );
+
+    // 2. report refuses to overwrite existing report without --overwrite
+    let rep_out = root.join("inv.md");
+    fs::write(&rep_out, "existing inventory").unwrap();
+    let rep_blocked = geokit_bin()
+        .args([
+            "report",
+            root.to_str().unwrap(),
+            "--out",
+            rep_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !rep_blocked.status.success(),
+        "report should refuse existing output in Safe Mode"
+    );
+    assert_eq!(fs::read_to_string(&rep_out).unwrap(), "existing inventory");
+
+    let rep_ok = geokit_bin()
+        .args([
+            "--overwrite",
+            "report",
+            root.to_str().unwrap(),
+            "--out",
+            rep_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rep_ok.status.success(),
+        "report --overwrite failed: {}",
+        String::from_utf8_lossy(&rep_ok.stderr)
+    );
+
+    // 3. accuracy sample detects pre-existing .dbf sidecar even if .shp itself does not exist
+    let orphan_dbf = root.join("pts.dbf");
+    fs::write(&orphan_dbf, b"existing_dbf_sidecar").unwrap();
+    let acc_blocked = geokit_bin()
+        .args([
+            "accuracy",
+            "sample",
+            poly_gj.to_str().unwrap(),
+            "--field",
+            "KELAS",
+            "--total",
+            "5",
+            "--out",
+            root.join("pts.shp").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !acc_blocked.status.success(),
+        "accuracy sample must refuse when .dbf sidecar already exists in Safe Mode"
+    );
+    assert!(
+        String::from_utf8_lossy(&acc_blocked.stderr)
+            .to_ascii_lowercase()
+            .contains("sidecar"),
+        "stderr should mention sidecar: {}",
+        String::from_utf8_lossy(&acc_blocked.stderr)
+    );
+    assert_eq!(fs::read(&orphan_dbf).unwrap(), b"existing_dbf_sidecar");
+}
+
+#[test]
+fn test_clean_exits_nonzero_when_deletion_fails_p1_ds7() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let locked_tmp = root.join("locked.tmp");
+    fs::write(&locked_tmp, b"temp").unwrap();
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hold exclusive handle (share_mode = 0) so fs::remove_file fails with sharing violation
+        let _guard = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&locked_tmp)
+            .unwrap();
+
+        let out = geokit_bin()
+            .args(["clean", root.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "geokit clean must exit non-zero when a clutter file fails to delete"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("Failed to remove 1 clutter file"),
+            "unexpected clean stderr: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn test_organize_blocks_traversal_in_project_geokit_toml_folders_l6() {
+    // Both separators must be refused on every OS.
+    for target in ["..\\\\escaped_out", "../escaped_out"] {
+        assert_organize_refuses_folder_target(target);
+    }
+}
+
+fn assert_organize_refuses_folder_target(target: &str) {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let proj = root.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    let shp = proj.join("batas.shp");
+    fs::write(&shp, b"shp").unwrap();
+    fs::write(proj.join("batas.shx"), b"shx").unwrap();
+    fs::write(proj.join("batas.dbf"), b"dbf").unwrap();
+    fs::write(
+        proj.join("geokit.toml"),
+        format!("[folders]\nvector = \"{target}\"\n"),
+    )
+    .unwrap();
+
+    let out = geokit_bin()
+        .args(["organize", proj.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "L6: organize must refuse path traversal in [folders] of geokit.toml ({target})"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.to_ascii_lowercase().contains("traversal"),
+        "unexpected organize stderr: {stderr}"
+    );
+    assert!(shp.is_file(), "source file must remain untouched");
+    assert!(
+        !root.join("escaped_out").exists(),
+        "escape folder must not be created"
+    );
 }

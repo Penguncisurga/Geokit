@@ -4,29 +4,94 @@ pub mod scanner;
 pub mod sensors;
 pub mod shp;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-fn clean_norm_path(p: &Path) -> PathBuf {
-    let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| {
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map(|c| c.join(p))
-                .unwrap_or_else(|_| p.to_path_buf())
-        }
-    });
-    let s = resolved.to_string_lossy();
+/// Reads a UTF-8 text file and strips any leading UTF-8 BOM (`\u{FEFF}`) commonly written by
+/// Windows Notepad, PowerShell 5.1 `Set-Content -Encoding UTF8`, or Excel UTF-8 CSV exports.
+pub fn read_text_no_bom(path: &Path) -> Result<String> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    if let Some(stripped) = raw.strip_prefix('\u{feff}') {
+        Ok(stripped.to_string())
+    } else {
+        Ok(raw)
+    }
+}
+
+fn strip_win_verbatim_prefix(p: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
-        PathBuf::from(s.trim_start_matches(r"\\?\"))
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
     }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from(s.as_ref())
+    p
+}
+
+/// Lexically normalizes a path by resolving `.` and `..` components without touching the disk.
+fn lexical_normalize(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|c| c.join(p))
+            .unwrap_or_else(|_| p.to_path_buf())
+    };
+    let mut out = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(pref) => out.push(pref.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Only pop a Normal component so we never pop past RootDir/Prefix
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
     }
+    out
+}
+
+fn clean_norm_path(p: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(p) {
+        return strip_win_verbatim_prefix(canon);
+    }
+    // For not-yet-existing outputs (or paths containing `..`), lexically normalize first,
+    // then canonicalize the deepest existing ancestor and re-append the non-existent tail.
+    let lex = lexical_normalize(p);
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur: &Path = &lex;
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent;
+    }
+    let mut base = if cur.exists() {
+        std::fs::canonicalize(cur)
+            .map(strip_win_verbatim_prefix)
+            .unwrap_or_else(|_| cur.to_path_buf())
+    } else {
+        cur.to_path_buf()
+    };
+    for seg in tail.into_iter().rev() {
+        base.push(seg);
+    }
+    strip_win_verbatim_prefix(base)
 }
 
 /// Guardrail preventing destructive filesystem commands (`clean`, `organize`, `sanitize`)
@@ -122,11 +187,15 @@ pub fn validate_within_workspace_root(path: &Path) -> Result<()> {
 
     #[cfg(windows)]
     let ok = {
-        let a = allowed_root.to_string_lossy().to_ascii_lowercase();
-        let a = a.trim_end_matches(['\\', '/']);
-        let t = target.to_string_lossy().to_ascii_lowercase();
-        let t = t.trim_end_matches(['\\', '/']);
-        t == a || t.starts_with(&format!("{a}\\"))
+        let root_comps: Vec<String> = allowed_root
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect();
+        let target_comps: Vec<String> = target
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect();
+        target_comps.len() >= root_comps.len() && target_comps[..root_comps.len()] == root_comps[..]
     };
     #[cfg(not(windows))]
     let ok = target.starts_with(&allowed_root);
@@ -137,6 +206,149 @@ pub fn validate_within_workspace_root(path: &Path) -> Result<()> {
             target.display(),
             allowed_root.display()
         );
+    }
+    Ok(())
+}
+
+/// File extensions (and container suffixes) that mark a free-form argument as a dataset path.
+const PATH_LIKE_EXTENSIONS: &[&str] = &[
+    "shp", "shx", "dbf", "prj", "gdb", "gpkg", "geojson", "json", "kml", "kmz", "gpx", "fgb",
+    "csv", "txt", "xls", "xlsx", "tif", "tiff", "img", "jp2", "png", "jpg", "jpeg", "asc", "dem",
+    "nc", "las", "laz", "lyr", "lyrx", "mxd", "aprx", "pyt", "tbx", "atbx", "sde", "dwg", "dxf",
+    "pdf",
+];
+
+/// Decide whether a free-form argument (e.g. a `gp run` / `live run-gp` positional arg) is a
+/// filesystem path that must be confined to `GEOKIT_WORKSPACE_ROOT`. Expressions
+/// (`!POP! / !AREA!`), SQL (`NAME = 'A/B'`), dates (`1/1/2020`) and linear units are not paths;
+/// absolute paths, `..` segments, known GIS file extensions and existing files are — regardless
+/// of `=` or an `in_memory` prefix.
+pub fn is_path_like_arg(arg: &str) -> bool {
+    let s = arg.trim();
+    if s.is_empty() || s.starts_with("http://") || s.starts_with("https://") {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    let segments: Vec<&str> = lower.split(['\\', '/']).collect();
+    let has_parent_segment = segments.contains(&"..");
+    // In-memory workspaces are only exempt in their exact form, never with traversal.
+    let in_memory = ["in_memory\\", "in_memory/", "memory\\", "memory/"]
+        .iter()
+        .any(|p| lower.starts_with(p));
+    if in_memory && !has_parent_segment {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let is_absolute = s.starts_with("\\\\")
+        || s.starts_with('/')
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/'));
+    let has_gis_extension = segments.iter().any(|seg| {
+        seg.rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && PATH_LIKE_EXTENSIONS.contains(&ext))
+    });
+    is_absolute
+        || has_parent_segment
+        || has_gis_extension
+        || runner_treats_as_relative_path(s)
+        || Path::new(s).exists()
+}
+
+/// Mirror of the Python runners' `_maybe_absolutize_gp_arg` separator rule (audit N3): an arg with
+/// `\` or `/` and none of the expression characters, that is not a digit-only date (`1/1/2020`)
+/// and does not start with `-`, is resolved by the runner as a path relative to the caller cwd —
+/// so it must be confined too. Keep in sync with `scripts/arcpy_runner.py` / `arcmap_runner.py`.
+fn runner_treats_as_relative_path(s: &str) -> bool {
+    const EXPRESSION_CHARS: &[char] = &['!', '=', '\'', '"', ';', '(', ')', '<', '>', '+', '*'];
+    let has_sep = s.contains('\\') || s.contains('/');
+    if !has_sep || s.starts_with('-') || s.contains(EXPRESSION_CHARS) {
+        return false;
+    }
+    let digit_date = !s.contains('\\')
+        && s.split('/').count() >= 2
+        && s.split('/')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    !digit_date
+}
+
+/// Split a comma-separated path list (e.g. `rasters`, or weighted-sum `a.tif:0.5,b.tif:0.5`)
+/// into path tokens, stripping a trailing `:weight` without cutting a Windows drive (`C:\...`).
+pub fn csv_path_tokens(csv: &str) -> Vec<&str> {
+    csv.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| match t.rfind(':') {
+            Some(idx) if idx > 1 && t[idx + 1..].trim().parse::<f64>().is_ok() => t[..idx].trim(),
+            _ => t,
+        })
+        .collect()
+}
+
+/// Safe Mode guard for native Rust output writers (P1-DS4):
+/// 1. Enforces optional `GEOKIT_WORKSPACE_ROOT`.
+/// 2. Always refuses to overwrite any input file (even when `overwrite == true`),
+///    including shapefile companion sidecars (`.shx`, `.dbf`, `.prj`).
+/// 3. When `overwrite == false`, refuses if `out` (or any `.shp` sidecar) already exists.
+pub fn check_safe_output_path(out: &Path, inputs: &[&Path], overwrite: bool) -> Result<()> {
+    let out_norm = clean_norm_path(out);
+    validate_within_workspace_root(&out_norm)?;
+
+    let is_shp = out
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("shp"))
+        .unwrap_or(false);
+
+    let mut candidate_paths = vec![out.to_path_buf()];
+    if is_shp {
+        for ext in ["shx", "dbf", "prj"] {
+            candidate_paths.push(out.with_extension(ext));
+        }
+    }
+
+    let norm_key = |p: &Path| -> String {
+        let s = clean_norm_path(p).to_string_lossy().to_string();
+        #[cfg(windows)]
+        {
+            s.to_ascii_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            s
+        }
+    };
+
+    let input_keys: Vec<String> = inputs.iter().map(|p| norm_key(p)).collect();
+    for cand in &candidate_paths {
+        let ckey = norm_key(cand);
+        if input_keys.iter().any(|ik| ik == &ckey) {
+            bail!(
+                "Refusing to overwrite input file '{}' (output path equals input).",
+                cand.display()
+            );
+        }
+    }
+
+    if !overwrite {
+        if out.exists() {
+            bail!(
+                "Output already exists: '{}'. Pass --overwrite to replace it.",
+                out.display()
+            );
+        }
+        if is_shp {
+            for ext in ["shx", "dbf", "prj"] {
+                let sidecar = out.with_extension(ext);
+                if sidecar.exists() {
+                    bail!(
+                        "Output shapefile sidecar already exists: '{}'. Pass --overwrite to replace it.",
+                        sidecar.display()
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -436,6 +648,53 @@ pub fn preprocess_dms_csv(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_like_args_are_detected() {
+        for s in [
+            r"D:\outside\out=1.shp",
+            "C:/data/dem.tif",
+            r"\\server\share\roads.shp",
+            r"..\escaped.shp",
+            r"sub\..\..\x.shp",
+            r"in_memoryX\..\..\x.shp",
+            r"in_memory\..\..\x.shp",
+            "evil.shp",
+            r"proyek.gdb\batas_desa",
+            "hasil.GPKG",
+            // N3: extension-less relative paths that the runners absolutize against the caller cwd
+            r"outputs\roads_buf",
+            "hasil/klip_desa",
+        ] {
+            assert!(is_path_like_arg(s), "expected path-like: {s}");
+        }
+    }
+
+    #[test]
+    fn expression_args_are_not_paths() {
+        for s in [
+            "!POP! / !AREA!",
+            "NAME = 'A/B'",
+            "1/1/2020",
+            "Shape_Area > 5",
+            "10 Meters",
+            r"in_memory\tmp_buf",
+            "memory/tmp_buf",
+            "https://example.com/a.shp",
+            "PYTHON3",
+            "#",
+        ] {
+            assert!(!is_path_like_arg(s), "expected NOT path-like: {s}");
+        }
+    }
+
+    #[test]
+    fn csv_path_tokens_strip_weights_but_keep_drives() {
+        assert_eq!(
+            csv_path_tokens(r"C:\a.tif:0.4, D:\b.tif:0.6 ,, c.tif"),
+            vec![r"C:\a.tif", r"D:\b.tif", "c.tif"]
+        );
+    }
 
     #[test]
     fn test_parse_dms_or_decimal() {
