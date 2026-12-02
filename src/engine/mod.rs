@@ -56,6 +56,47 @@ fn enrich_payload<T: Serialize>(payload: &T) -> Result<Value> {
     if let Some(obj) = val.as_object_mut() {
         obj.entry("overwrite")
             .or_insert_with(|| Value::Bool(overwrite_enabled()));
+        // Enforce GEOKIT_WORKSPACE_ROOT confinement at the engine layer too (audit S2)
+        if env::var("GEOKIT_WORKSPACE_ROOT")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            const PAYLOAD_PATH_KEYS: &[&str] = &[
+                "input",
+                "out",
+                "out_dir",
+                "aoi",
+                "overlay",
+                "mask",
+                "dem",
+                "zones",
+                "table",
+                "extent",
+                "near_layer",
+                "points",
+                "raster",
+                "gcp",
+                "multiband",
+                "polygon_out",
+                "pour_point",
+                "lyrx",
+                "lyr_file",
+            ];
+            for k in PAYLOAD_PATH_KEYS {
+                if let Some(p) = obj.get(*k).and_then(|v| v.as_str()) {
+                    if !p.trim().is_empty() {
+                        crate::gis::validate_within_workspace_root(Path::new(p))?;
+                    }
+                }
+            }
+            if let Some(arr) = obj.get("inputs").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(p) = item.as_str() {
+                        crate::gis::validate_within_workspace_root(Path::new(p))?;
+                    }
+                }
+            }
+        }
     }
     Ok(val)
 }

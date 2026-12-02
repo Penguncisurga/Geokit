@@ -934,6 +934,7 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "multiband",
         "matrix",
         "assets",
+        "pour_point",
     ];
     for k in path_keys {
         // In geokit_db, `table` is a PostgreSQL SQL table name rather than a filesystem path.
@@ -946,12 +947,65 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
             }
         }
     }
+    // Validate `layer` when it looks like a filesystem path (e.g. map add-layer or live add)
+    if let Some(lyr) = str_arg(args, "layer") {
+        if lyr.contains('\\') || lyr.contains('/') || lyr.contains("..") {
+            if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(lyr)) {
+                return Err(e.to_string());
+            }
+        }
+    }
+    // Validate comma-separated path strings (e.g. `rasters`, or `inputs` in weighted-sum "a.tif:0.5,b.tif:0.5")
+    for csv_key in ["rasters", "inputs"] {
+        if let Some(csv) = str_arg(args, csv_key) {
+            for token in csv.split(',') {
+                let t = token.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                // Strip trailing `:weight` without cutting Windows drive `C:\...`
+                let path_part = match t.rfind(':') {
+                    Some(idx) if idx > 1 && t[idx + 1..].trim().parse::<f64>().is_ok() => &t[..idx],
+                    _ => t,
+                };
+                if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(
+                    path_part.trim(),
+                )) {
+                    return Err(e.to_string());
+                }
+            }
+        }
+    }
     for arr_key in ["inputs", "exclude"] {
         if let Some(arr) = args.get(arr_key).and_then(|v| v.as_array()) {
             for item in arr {
                 if let Some(p) = item.as_str() {
                     if let Err(e) =
                         crate::gis::validate_within_workspace_root(std::path::Path::new(p))
+                    {
+                        return Err(e.to_string());
+                    }
+                }
+            }
+        }
+    }
+    // Validate path-like positional args passed to `gp run` / `live run-gp`
+    if let Some(arr) = args.get("args").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let st = s.trim();
+                let looks_path = st.contains('\\')
+                    || st.contains('/')
+                    || st.contains("..")
+                    || std::path::Path::new(st).exists();
+                if looks_path
+                    && !st.starts_with("http://")
+                    && !st.starts_with("https://")
+                    && !st.starts_with("in_memory")
+                    && !st.contains('=')
+                {
+                    if let Err(e) =
+                        crate::gis::validate_within_workspace_root(std::path::Path::new(st))
                     {
                         return Err(e.to_string());
                     }

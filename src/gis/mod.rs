@@ -20,25 +20,78 @@ pub fn read_text_no_bom(path: &Path) -> Result<String> {
     }
 }
 
-fn clean_norm_path(p: &Path) -> PathBuf {
-    let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| {
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map(|c| c.join(p))
-                .unwrap_or_else(|_| p.to_path_buf())
-        }
-    });
-    let s = resolved.to_string_lossy();
+fn strip_win_verbatim_prefix(p: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
-        PathBuf::from(s.trim_start_matches(r"\\?\"))
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
     }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from(s.as_ref())
+    p
+}
+
+/// Lexically normalizes a path by resolving `.` and `..` components without touching the disk.
+fn lexical_normalize(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|c| c.join(p))
+            .unwrap_or_else(|_| p.to_path_buf())
+    };
+    let mut out = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(pref) => out.push(pref.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Only pop a Normal component so we never pop past RootDir/Prefix
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
     }
+    out
+}
+
+fn clean_norm_path(p: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(p) {
+        return strip_win_verbatim_prefix(canon);
+    }
+    // For not-yet-existing outputs (or paths containing `..`), lexically normalize first,
+    // then canonicalize the deepest existing ancestor and re-append the non-existent tail.
+    let lex = lexical_normalize(p);
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur: &Path = &lex;
+    while !cur.exists() {
+        let Some(name) = cur.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        cur = parent;
+    }
+    let mut base = if cur.exists() {
+        std::fs::canonicalize(cur)
+            .map(strip_win_verbatim_prefix)
+            .unwrap_or_else(|_| cur.to_path_buf())
+    } else {
+        cur.to_path_buf()
+    };
+    for seg in tail.into_iter().rev() {
+        base.push(seg);
+    }
+    strip_win_verbatim_prefix(base)
 }
 
 /// Guardrail preventing destructive filesystem commands (`clean`, `organize`, `sanitize`)
@@ -134,11 +187,15 @@ pub fn validate_within_workspace_root(path: &Path) -> Result<()> {
 
     #[cfg(windows)]
     let ok = {
-        let a = allowed_root.to_string_lossy().to_ascii_lowercase();
-        let a = a.trim_end_matches(['\\', '/']);
-        let t = target.to_string_lossy().to_ascii_lowercase();
-        let t = t.trim_end_matches(['\\', '/']);
-        t == a || t.starts_with(&format!("{a}\\"))
+        let root_comps: Vec<String> = allowed_root
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect();
+        let target_comps: Vec<String> = target
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect();
+        target_comps.len() >= root_comps.len() && target_comps[..root_comps.len()] == root_comps[..]
     };
     #[cfg(not(windows))]
     let ok = target.starts_with(&allowed_root);

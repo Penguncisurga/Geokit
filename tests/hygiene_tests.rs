@@ -3163,3 +3163,99 @@ fn test_gp_geojson_auto_engine_routes_cleanly_p04() {
     );
     assert!(out_shp.is_file());
 }
+
+#[test]
+fn test_workspace_root_blocks_dotdot_traversal_and_mcp_bypass_s2() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let ws_parent = tempdir().unwrap();
+    let ws = ws_parent.path().join("workspace");
+    let sibling = ws_parent.path().join("workspace_evil");
+    fs::create_dir_all(&ws).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+
+    let in_gj = ws.join("in.geojson");
+    fs::write(
+        &in_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"ID":1},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#,
+    )
+    .unwrap();
+
+    // Traversal targeting a not-yet-existing output via `..` (previously bypassed canonicalize!)
+    let escaped_dotdot = ws.join("sub").join("..").join("..").join("escaped_out.md");
+    let escaped_sibling = sibling.join("spoofed.md");
+    let escaped_arg = ws.join("..").join("outside.shp");
+
+    let mut child = geokit_bin()
+        .args(["mcp"])
+        .env("GEOKIT_WORKSPACE_ROOT", &ws)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let req1 = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {
+            "name": "geokit_report",
+            "arguments": { "path": ws.to_str().unwrap(), "out": escaped_dotdot.to_str().unwrap() }
+        }
+    });
+    let req2 = serde_json::json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {
+            "name": "geokit_report",
+            "arguments": { "path": ws.to_str().unwrap(), "out": escaped_sibling.to_str().unwrap() }
+        }
+    });
+    let req3 = serde_json::json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {
+            "name": "geokit_gp",
+            "arguments": { "action": "run", "tool": "CopyFeatures_management", "args": [in_gj.to_str().unwrap(), escaped_arg.to_str().unwrap()] }
+        }
+    });
+    let req4 = serde_json::json!({
+        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {
+            "name": "geokit_model",
+            "arguments": { "action": "ahp", "criteria": "A,B", "pairs": "A:B=2", "rasters": format!("{},{}", in_gj.display(), escaped_arg.display()) }
+        }
+    });
+    let writer = std::thread::spawn(move || {
+        writeln!(stdin, "{req1}").unwrap();
+        writeln!(stdin, "{req2}").unwrap();
+        writeln!(stdin, "{req3}").unwrap();
+        writeln!(stdin, "{req4}").unwrap();
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(out.status.success());
+
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 4);
+    for (idx, resp) in lines.iter().enumerate() {
+        assert_eq!(
+            resp["result"]["isError"],
+            true,
+            "S2 escape case #{} MUST be blocked: {}",
+            idx + 1,
+            resp
+        );
+        assert!(
+            resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("GEOKIT_WORKSPACE_ROOT"),
+            "Expected GEOKIT_WORKSPACE_ROOT error on case #{}: {}",
+            idx + 1,
+            resp
+        );
+    }
+}
