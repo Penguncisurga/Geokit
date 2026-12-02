@@ -31,6 +31,21 @@ except Exception as _exc:
     _ao = None
     _AO_ERR = str(_exc)
 
+
+def _safe_release(*ptrs):
+    """Safely release COM pointers in finally/cleanup blocks without ever raising."""
+    if _ao is None:
+        return
+    rel = getattr(_ao, "_release", None) or getattr(_ao, "release", None)
+    if rel is None:
+        return
+    for p in ptrs:
+        if p:
+            try:
+                rel(p)
+            except Exception:
+                pass
+
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("GEOKIT_LIVE_PORT", "9877"))
 LOG_PATH = os.path.join(tempfile.gettempdir(), "geokit_arcmap_bridge.log")
@@ -276,7 +291,7 @@ def _handle_command_on_ui_thread(req):
         mxdoc = _ao.get_current_mxdoc()
         com_lyr, com_name = _ao.find_com_layer(mxdoc, lyr.name)
         if not com_lyr:
-            _ao._release(mxdoc)
+            _safe_release(mxdoc)
             return {"ok": False, "error": "COM layer not found in FocusMap: %s" % lyr.name}
 
         try:
@@ -448,8 +463,7 @@ def _handle_command_on_ui_thread(req):
                 "transparency": transparency,
             }
         finally:
-            _ao._release(com_lyr)
-            _ao._release(mxdoc)
+            _safe_release(com_lyr, mxdoc)
 
     if action == "order_layer":
         name = req.get("layer", "")
@@ -555,7 +569,7 @@ def _handle_command_on_ui_thread(req):
                     north_style=north_style,
                 )
             finally:
-                _ao._release(mxdoc)
+                _safe_release(mxdoc)
 
             # Re-center extent cleanly inside resized MapFrame and sync numeric scale text
             if zoom_layer:
@@ -598,7 +612,7 @@ def _handle_command_on_ui_thread(req):
                                 try:
                                     _ao.style_inset_layers(mx_in, target_df_name)
                                 finally:
-                                    _ao._release(mx_in)
+                                    _safe_release(mx_in)
                             except Exception:
                                 pass
                             return True
@@ -667,7 +681,7 @@ def _handle_command_on_ui_thread(req):
                     names = [n.strip() for n in hide_legend_raw.split(",") if n.strip()]
                     hidden_legend = _ao.hide_legend_layers(mxdoc, names)
                 finally:
-                    _ao._release(mxdoc)
+                    _safe_release(mxdoc)
             except Exception:
                 pass
 
@@ -715,8 +729,8 @@ def _handle_command_on_ui_thread(req):
                 com_lyr, _ = _ao.find_com_layer(mxdoc, lyr.name)
                 if com_lyr:
                     halo_applied = _ao.set_label_halo(mxdoc, com_lyr, font_size=font_size)
-                    _ao._release(com_lyr)
-                _ao._release(mxdoc)
+                    _safe_release(com_lyr)
+                _safe_release(mxdoc)
             except Exception:
                 pass
         _force_refresh()

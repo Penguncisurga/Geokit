@@ -236,6 +236,56 @@ def check_live_atlas_helpers():
     print("[OK] Live Atlas + Flood Inundation/Exposure helpers parity passed")
 
 
+def check_arcobjects_facade_exports():
+    """Regression test for P0-1: every `_ao.<name>` used in geokit_addin.py must be exported by arcobjects.py."""
+    import ctypes
+    import types
+
+    install_dir = os.path.join(ROOT, "addin", "arcmap", "Install")
+    addin_src = open(os.path.join(install_dir, "geokit_addin.py"), "r", encoding="utf-8").read()
+    used_attrs = set(re.findall(r"\b_ao\.([A-Za-z_][A-Za-z0-9_]*)", addin_src))
+
+    # Stub ctypes.windll on Linux/macOS CI so arcobjects/com_core can be imported cleanly
+    added_windll = False
+    if not hasattr(ctypes, "windll"):
+        class _DummyFn:
+            argtypes = []
+            restype = None
+            def __call__(self, *a, **kw):
+                return 0
+        class _DummyLib:
+            def __getattr__(self, _name):
+                return _DummyFn()
+        ctypes.windll = types.SimpleNamespace(ole32=_DummyLib(), oleaut32=_DummyLib())
+        added_windll = True
+
+    sys.path.insert(0, install_dir)
+    try:
+        import importlib
+        import arcobjects as ao_mod
+        importlib.reload(ao_mod)
+        missing = sorted(a for a in used_attrs if not hasattr(ao_mod, a))
+        assert not missing, f"arcobjects.py facade missing attributes used by geokit_addin.py: {missing}"
+        assert hasattr(ao_mod, "_release") and callable(ao_mod._release), "arcobjects.py must export _release"
+        assert hasattr(ao_mod, "release") and callable(ao_mod.release), "arcobjects.py must export release alias"
+    finally:
+        if install_dir in sys.path:
+            sys.path.remove(install_dir)
+        if added_windll:
+            delattr(ctypes, "windll")
+
+    # Verify _safe_release never raises even when _ao._release throws
+    s_sr = addin_src.index("def _safe_release(")
+    e_sr = addin_src.index("HOST =", s_sr)
+    class _BrokenAo:
+        def _release(self, _p):
+            raise RuntimeError("boom")
+    ns = {"_ao": _BrokenAo()}
+    exec(addin_src[s_sr:e_sr], ns)
+    ns["_safe_release"](object(), None, object())  # must not raise
+    print(f"[OK] ArcObjects facade exports & non-raising _safe_release verified ({len(used_attrs)} symbols)")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -243,4 +293,5 @@ if __name__ == "__main__":
     check_addin_zip()
     check_jenks_klhk_and_perkabig_papers()
     check_live_atlas_helpers()
+    check_arcobjects_facade_exports()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

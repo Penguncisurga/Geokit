@@ -8,5 +8,8 @@ The engine is cleanly modularized into:
 """
 
 from com_core import *  # noqa: F401,F403
+from com_core import _release  # explicit re-export (star-import skips underscore names)
 from symbology import *  # noqa: F401,F403
 from layout_perkabig import *  # noqa: F401,F403
+
+release = _release
