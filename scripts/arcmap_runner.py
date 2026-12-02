@@ -923,14 +923,23 @@ def _maybe_absolutize_gp_arg(arg, base_cwd=None):
     s = arg.strip()
     if not s or os.path.isabs(s) or s.startswith(("http://", "https://", "in_memory\\", "in_memory/", "memory\\", "memory/")):
         return arg
-    root = base_cwd or os.getcwd()
-    cand = os.path.normpath(os.path.join(root, s))
-    if os.path.exists(cand):
-        return cand
     if any(ch in s for ch in ("!", "=", "'", '"', ";", "(", ")", "<", ">", "+", "*")):
         return arg
+    if "/" in s and "\\" not in s:
+        parts = s.split("/")
+        if len(parts) >= 2 and all(p.isdigit() for p in parts):
+            return arg
+    root = base_cwd or os.getcwd()
+    cand = os.path.normpath(os.path.join(root, s))
     ext = os.path.splitext(s)[1].lower()
-    if s.startswith(("./", ".\\", "../", "..\\")) or ext in _GP_PATH_EXTS or ".gdb\\" in s.lower() or ".gdb/" in s.lower():
+    has_sep = ("\\" in s) or ("/" in s)
+    if (
+        s.startswith(("./", ".\\", "../", "..\\"))
+        or ext in _GP_PATH_EXTS
+        or ".gdb\\" in s.lower()
+        or ".gdb/" in s.lower()
+        or (has_sep and not s.startswith("-"))
+    ):
         return cand
     return arg
 

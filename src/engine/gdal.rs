@@ -65,22 +65,29 @@ pub fn derive_data_dirs_for_bin(bin_path: &Path) -> (Option<PathBuf>, Option<Pat
     gdal_candidates.push(bin_dir.join("gdal-data"));
 
     let proj_data = proj_candidates
-        .iter()
-        .find(|p| p.join("proj.db").is_file())
-        .or_else(|| proj_candidates.iter().find(|p| p.is_dir()))
-        .cloned();
+        .into_iter()
+        .find(|p| p.join("proj.db").is_file());
     let gdal_data = gdal_candidates.into_iter().find(|p| p.is_dir());
     (proj_data, gdal_data)
 }
 
 /// Applies isolated PROJ/GDAL environment variables to a child GDAL process.
-/// Removes any inherited foreign `PROJ_LIB` / `PROJ_DATA` (e.g. PostGIS proj.db) when none is
-/// derived, preventing `DATABASE.LAYOUT.VERSION` mismatches.
+/// When a matching `proj_data` dir is derived for the resolved GDAL binary, it always
+/// overrides any inherited foreign `PROJ_LIB` / `PROJ_DATA` (e.g. PostGIS proj.db).
+/// When no `proj_data` dir is derived (e.g. Nix/vcpkg/custom bundles), an inherited
+/// `PROJ_DATA`/`PROJ_LIB` is preserved only if it points to a directory with `proj.db`;
+/// otherwise it is cleared so GDAL falls back to its compiled-in search path.
 pub fn apply_gdal_env(cmd: &mut Command, gdal: &GdalEnvironment) {
     if let Some(proj) = &gdal.proj_data {
         cmd.env("PROJ_DATA", proj).env("PROJ_LIB", proj);
     } else {
-        cmd.env_remove("PROJ_DATA").env_remove("PROJ_LIB");
+        let valid_inherited = std::env::var_os("PROJ_DATA")
+            .or_else(|| std::env::var_os("PROJ_LIB"))
+            .map(PathBuf::from)
+            .filter(|p| p.join("proj.db").is_file());
+        if valid_inherited.is_none() {
+            cmd.env_remove("PROJ_DATA").env_remove("PROJ_LIB");
+        }
     }
     if let Some(gd) = &gdal.gdal_data {
         cmd.env("GDAL_DATA", gd);
@@ -1510,5 +1517,10 @@ mod tests {
         let (proj, gdal) = derive_data_dirs_for_bin(&ogr);
         assert_eq!(proj.as_deref(), Some(lib_proj.as_path()));
         assert_eq!(gdal.as_deref(), Some(lib_gdal.as_path()));
+
+        // L1: an empty share/proj dir WITHOUT proj.db must NOT be picked
+        fs::remove_file(lib_proj.join("proj.db")).unwrap();
+        let (proj_empty, _) = derive_data_dirs_for_bin(&ogr);
+        assert_eq!(proj_empty, None);
     }
 }

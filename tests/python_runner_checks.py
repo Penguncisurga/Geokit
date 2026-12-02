@@ -550,6 +550,15 @@ def check_pyflakes_and_runner_stubs():
             assert os.path.normcase(captured_args[3]) == os.path.normcase(os.path.join(tmp, "out_rel.shp")), (
                 f"{rel} did not resolve relative path against cwd: {captured_args[3]}"
             )
+            # L2: bare field/keyword matching a file in cwd must NOT be absolutized;
+            # relative path with separator and no extension MUST resolve against base_cwd
+            open(os.path.join(tmp, "data"), "w", encoding="utf-8").write("x")
+            assert mod._maybe_absolutize_gp_arg("data", tmp) == "data", f"{rel} L2 absolutized bare 'data'"
+            assert mod._maybe_absolutize_gp_arg(".", tmp) == ".", f"{rel} L2 absolutized bare '.'"
+            rel_noext = mod._maybe_absolutize_gp_arg(os.path.join("outputs", "roads_buf"), tmp)
+            assert os.path.normcase(rel_noext) == os.path.normcase(os.path.join(tmp, "outputs", "roads_buf")), (
+                f"{rel} L2 did not resolve relative no-ext path against cwd: {rel_noext}"
+            )
     print("[OK] Stubbed arcpy execution passed for flatten-2d, flood-inundation, exposure, GeoJSON staging, and gp run args (Pro + ArcMap)")
 
 
