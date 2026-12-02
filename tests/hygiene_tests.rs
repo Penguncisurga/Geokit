@@ -3369,8 +3369,15 @@ fn test_workspace_root_enforced_in_gdal_engine_payload_and_fetch_m3() {
     if has_gdal {
         let out_shp = outside.join("escaped.shp");
         let o = run(&[
-            "gp", "convert", in_gj.to_str().unwrap(), "--to", "shp",
-            "--out", out_shp.to_str().unwrap(), "--engine", "gdal",
+            "gp",
+            "convert",
+            in_gj.to_str().unwrap(),
+            "--to",
+            "shp",
+            "--out",
+            out_shp.to_str().unwrap(),
+            "--engine",
+            "gdal",
         ]);
         assert_blocked("gdal convert", &o);
         assert!(!out_shp.exists(), "M3: GDAL wrote outside the workspace");
@@ -3381,9 +3388,15 @@ fn test_workspace_root_enforced_in_gdal_engine_payload_and_fetch_m3() {
         let in_tif = ws.join("a.tif");
         fs::write(&in_tif, b"tif").unwrap();
         let o = run(&[
-            "raster", "align", in_tif.to_str().unwrap(),
-            "--ref", outside.join("ref.tif").to_str().unwrap(),
-            "--out", ws.join("aligned.tif").to_str().unwrap(), "--engine", "arcgis",
+            "raster",
+            "align",
+            in_tif.to_str().unwrap(),
+            "--ref",
+            outside.join("ref.tif").to_str().unwrap(),
+            "--out",
+            ws.join("aligned.tif").to_str().unwrap(),
+            "--engine",
+            "arcgis",
         ]);
         assert_blocked("arcgis payload reference", &o);
     }
@@ -3391,11 +3404,18 @@ fn test_workspace_root_enforced_in_gdal_engine_payload_and_fetch_m3() {
     // 3. fetch output directory — must be refused before any network access
     let fetch_out = outside.join("dem");
     let o = run(&[
-        "fetch", "dem", "--bbox", "110.30,-7.25,110.31,-7.24",
-        "--out", fetch_out.to_str().unwrap(),
+        "fetch",
+        "dem",
+        "--bbox",
+        "110.30,-7.25,110.31,-7.24",
+        "--out",
+        fetch_out.to_str().unwrap(),
     ]);
     assert_blocked("fetch dem", &o);
-    assert!(!fetch_out.exists(), "M3: fetch created a directory outside the workspace");
+    assert!(
+        !fetch_out.exists(),
+        "M3: fetch created a directory outside the workspace"
+    );
 }
 
 #[test]
@@ -3661,5 +3681,8 @@ fn test_organize_blocks_traversal_in_project_geokit_toml_folders_l6() {
         "unexpected organize stderr: {stderr}"
     );
     assert!(shp.is_file(), "source file must remain untouched");
-    assert!(!root.join("escaped_out").exists(), "escape folder must not be created");
+    assert!(
+        !root.join("escaped_out").exists(),
+        "escape folder must not be created"
+    );
 }

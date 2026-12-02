@@ -4,6 +4,25 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.18.1] - 2026-12-02
+
+### Security (Verification Follow-up M1, M3, L6)
+- **`gp run` / `live run-gp` Workspace Confinement Bypass Closed (M1)**: Replaced loose `=` / `in_memory` skips with `gis::is_path_like_arg()` so paths containing `=`, spoofed `in_memoryX\..\..`, and bare relative dataset names (`evil.shp`) are strictly confined under `GEOKIT_WORKSPACE_ROOT` while preserving expressions (`!POP! / !AREA!`), SQL (`NAME = 'A/B'`), and dates (`1/1/2020`).
+- **Engine-Wide `GEOKIT_WORKSPACE_ROOT` Enforcement (M3)**: Enforced `GEOKIT_WORKSPACE_ROOT` directly across all 17 GDAL engine entry points (`engine/gdal.rs`), `fetch` / `fetch_stac` (before directory creation or network requests), `raster align` / `extract-points` (before file existence checks), `pipeline` entry points, and expanded ArcGIS/ArcMap `enrich_payload` keys (`reference`, `band_a`, `band_b`, `layer`, `args`, `weighted_inputs`, CSV `inputs`/`rasters`).
+- **`geokit organize` `[folders]` Path Traversal Blocked (L6)**: Validated all `[folders]` targets from `geokit.toml` to reject absolute paths or `..` traversal outside the target directory.
+
+### Fixed (Verification Follow-up M2, L1, L2, L4, L5)
+- **Batch Safe Mode Per-Item Resilience (M2)**: Moved `resolve_out_target` inside per-item `try` blocks across 16 batch loops in `arcpy_runner.py` and `arcmap_runner.py` so a single Safe Mode conflict records a per-item failure and continues processing remaining items instead of aborting the whole batch.
+- **GDAL `PROJ_LIB` Fallback Accuracy (L1)**: `derive_data_dirs_for_bin()` now requires `proj.db` inside candidate `proj` dirs, and `apply_gdal_env()` preserves an inherited `PROJ_LIB`/`PROJ_DATA` containing `proj.db` when no binary-adjacent `proj` dir can be derived (e.g. Nix/vcpkg/custom bundles).
+- **`gp run` Relative Path Heuristic (L2)**: `_maybe_absolutize_gp_arg()` no longer absolutizes bare field names/keywords (like `data`, `.`) that happen to match a file in `cwd`, while resolving relative extensionless paths with separators (e.g. `outputs\roads_buf`) against caller `cwd`.
+- **ArcMap Python 2.7 Unicode Path Normalization (L4)**: `_norm_path()` in `arcmap_runner.py` now handles `unicode` paths safely without `UnicodeEncodeError`.
+- **ArcMap `AddInFoldersList.xml` Case-Insensitive Dedup (L5)**: `install-addin` deduplicates folder paths case-insensitively on Windows so mixed/upper-case duplicates are never added.
+
+### Changed / Behaviour Notes (L3 — v2.18.0 & v2.18.1)
+- `geokit webmap` and `geokit report` now follow Safe Mode by default and refuse to overwrite an existing output file unless `--overwrite` is passed.
+- `geokit gp convert <in> --to geojson` with `--engine auto` now routes to GDAL automatically when GDAL is available.
+- Batch geoprocessing (`project`, `clip`, `buffer`, `dissolve`, `intersect`, `erase`, `spatial-join`, `flatten-2d`) now enforces Safe Mode per item in output directories (refusing existing targets without `--overwrite`, counting them as item failures, and continuing the rest of the batch).
+
 ## [2.18.0] - 2026-12-02
 
 ### Fixed (Audit P0 Functional Bugs)

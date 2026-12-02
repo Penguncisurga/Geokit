@@ -2360,4 +2360,3 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
         Err(e) => (format!("Failed to run geokit: {e}"), true),
     }
 }
-

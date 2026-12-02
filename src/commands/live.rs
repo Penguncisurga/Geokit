@@ -472,9 +472,7 @@ fn detect_arcmap_versions() -> Vec<String> {
 
 fn upsert_addin_folder_xml(existing: Option<&str>, dir_str: &str) -> String {
     let entry = format!(r#"<AddinFolder Path="{dir_str}"/>"#);
-    let needle = dir_str
-        .trim_end_matches(['\\', '/'])
-        .to_ascii_lowercase();
+    let needle = dir_str.trim_end_matches(['\\', '/']).to_ascii_lowercase();
     if let Some(existing) = existing {
         // Case-insensitive deduplication so Windows mixed/upper-case paths are never registered twice (audit L5)
         let lower = existing.to_ascii_lowercase();
