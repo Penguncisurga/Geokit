@@ -285,14 +285,20 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["info", "values", "classify", "calc-field", "union", "change", "select", "export-table", "flatten-2d", "define-crs", "split", "clean-fields", "explode", "centroid", "join", "multi-buffer", "thiessen", "near", "eliminate", "delete-duplicates", "project", "clip", "merge", "pack", "unpack", "repair", "buffer", "dissolve", "calc-geom", "intersect", "erase", "spatial-join", "xy2shp", "convert", "tools", "tool-usage", "run"]
+                        "enum": ["info", "values", "classify", "calc-field", "union", "change", "exposure", "select", "export-table", "flatten-2d", "define-crs", "split", "clean-fields", "explode", "centroid", "join", "multi-buffer", "thiessen", "near", "eliminate", "delete-duplicates", "project", "clip", "merge", "pack", "unpack", "repair", "buffer", "dissolve", "calc-geom", "intersect", "erase", "spatial-join", "xy2shp", "convert", "tools", "tool-usage", "run"]
                     },
-                    "input": { "type": "string", "description": "Input file, folder, .gdb, or keyword pattern (for tools)" },
+                    "input": { "type": "string", "description": "Input file, folder, .gdb, hazard polygon (for exposure), or keyword pattern (for tools)" },
                     "inputs": { "type": "array", "items": { "type": "string" }, "description": "List of input polygon paths (for union)" },
                     "t1": { "type": "string", "description": "Earlier period (T1) vector layer path (for change)" },
                     "t2": { "type": "string", "description": "Later period (T2) vector layer path (for change)" },
                     "field_t1": { "type": "string", "description": "Class field name in T1 layer (for change)" },
                     "field_t2": { "type": "string", "description": "Optional class field name in T2 layer (for change; defaults to field_t1)" },
+                    "assets": { "type": "string", "description": "Exposed assets layer path e.g. buildings/cropland/roads (for exposure)" },
+                    "hazard_field": { "type": "string", "description": "Hazard class field name in hazard layer (for exposure)" },
+                    "asset_field": { "type": "string", "description": "Optional asset category field name in assets layer (for exposure)" },
+                    "value_field": { "type": "string", "description": "Optional numeric economic value field on assets layer (for exposure)" },
+                    "unit_value": { "type": "number", "description": "Optional flat economic value per unit (feature/km/ha, for exposure)" },
+                    "damage_ratios": { "type": "string", "description": "Optional damage ratio per hazard class e.g. 'Rendah=0.1,Sedang=0.4,Tinggi=0.8' (for exposure)" },
                     "out": { "type": "string", "description": "Output file, folder, or .gdb (when required)" },
                     "engine": { "type": "string", "enum": ["auto", "arcgis", "arcmap", "gdal"], "description": "Backend engine" },
                     "epsg": { "type": "integer", "description": "Target EPSG code (for project or xy2shp)" },
@@ -426,16 +432,21 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation or basin extraction via ArcGIS Pro or ArcMap 10.x Spatial Analyst.",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin"] },
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation"] },
                     "dem": { "type": "string", "description": "Input DEM raster path" },
                     "out": { "type": "string", "description": "Output directory" },
                     "engine": { "type": "string", "enum": ["auto", "arcgis", "arcmap"] },
                     "threshold": { "type": "integer", "description": "Stream accumulation threshold (for delineate)" },
-                    "pour_point": { "type": "string", "description": "Optional outlet point shapefile (for delineate)" }
+                    "pour_point": { "type": "string", "description": "Optional outlet point shapefile (for delineate)" },
+                    "levels": { "type": "string", "description": "Comma-separated water-level scenarios in meters e.g. '0.5,1.0,1.5' (for flood-inundation)" },
+                    "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation)" },
+                    "polygons": { "type": "boolean", "description": "Export dissolved flood polygons with AREA_HA (default: true, for flood-inundation)" },
+                    "table": { "type": "string", "description": "Optional summary report path (.md/.csv/.json, for flood-inundation)" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
                 },
                 "required": ["action", "dem", "out"]
             }
@@ -878,6 +889,7 @@ fn validate_mcp_workspace_paths(args: &Value) -> Result<(), String> {
         "report",
         "multiband",
         "matrix",
+        "assets",
     ];
     for k in path_keys {
         if let Some(p) = str_arg(args, k) {
@@ -1141,6 +1153,24 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             if let Some(ft2) = str_arg(args, "field_t2") {
                 cli_args.extend(["--field-t2".into(), ft2.into()]);
             }
+            if let Some(ass) = str_arg(args, "assets") {
+                cli_args.extend(["--assets".into(), ass.into()]);
+            }
+            if let Some(hf) = str_arg(args, "hazard_field") {
+                cli_args.extend(["--hazard-field".into(), hf.into()]);
+            }
+            if let Some(af) = str_arg(args, "asset_field") {
+                cli_args.extend(["--asset-field".into(), af.into()]);
+            }
+            if let Some(vf) = str_arg(args, "value_field") {
+                cli_args.extend(["--value-field".into(), vf.into()]);
+            }
+            if let Some(uv) = args.get("unit_value").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--unit-value".into(), uv.to_string()]);
+            }
+            if let Some(dr) = str_arg(args, "damage_ratios") {
+                cli_args.extend(["--damage-ratios".into(), dr.into()]);
+            }
             if let Some(lim) = args.get("limit").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--limit".into(), lim.to_string()]);
             }
@@ -1333,6 +1363,9 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             ) else {
                 return ("Missing required arguments: action, dem, out".into(), true);
             };
+            if bool_arg(args, "overwrite") {
+                cli_args.push("--overwrite".into());
+            }
             cli_args.extend([
                 "hydro".into(),
                 action.into(),
@@ -1345,6 +1378,21 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(pp) = str_arg(args, "pour_point") {
                 cli_args.extend(["--pour-point".into(), pp.into()]);
+            }
+            if let Some(lv) = str_arg(args, "levels") {
+                cli_args.extend(["--levels".into(), lv.into()]);
+            }
+            if let Some(aoi) = str_arg(args, "aoi") {
+                cli_args.extend(["--aoi".into(), aoi.into()]);
+            }
+            if let Some(p) = args.get("polygons").and_then(|v| v.as_bool()) {
+                cli_args.extend(["--polygons".into(), p.to_string()]);
+            }
+            if let Some(tbl) = str_arg(args, "table") {
+                cli_args.extend(["--table".into(), tbl.into()]);
+            }
+            if action == "flood-inundation" {
+                cli_args.push("--json".into());
             }
         }
         "geokit_live" => {

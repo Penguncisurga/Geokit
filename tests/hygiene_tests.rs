@@ -2531,3 +2531,88 @@ fn test_db_push_and_pull_dry_run_redacts_password_and_validates_identifiers() {
         .unwrap();
     assert!(!pull_safe_fail.status.success());
 }
+
+#[test]
+fn test_hydro_flood_inundation_and_gp_exposure_preflight() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. flood-inundation rejects bad --levels cleanly before spawning Python
+    let fake_dem = root.join("dem.tif");
+    fs::write(&fake_dem, b"II*\0dummy").unwrap();
+    let bad_lv = geokit_bin()
+        .args([
+            "hydro",
+            "flood-inundation",
+            fake_dem.to_str().unwrap(),
+            "--levels",
+            "0.5,not_a_number",
+            "--out",
+            root.join("flood_out").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_lv.status.success());
+    assert!(String::from_utf8_lossy(&bad_lv.stderr).contains("Invalid water level"));
+
+    // 2. gp exposure preflight rejects missing hazard field & out-of-range damage ratios
+    let aoi = root.join("aoi.geojson");
+    fs::write(
+        &aoi,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"KELAS":"Tinggi"},"geometry":{"type":"Polygon","coordinates":[[[110.0,-7.0],[110.01,-7.0],[110.01,-6.99],[110.0,-6.99],[110.0,-7.0]]]}}]}"#,
+    )
+    .unwrap();
+    let sample_dir = root.join("pts");
+    let gen = geokit_bin()
+        .args([
+            "survey",
+            "blocks",
+            aoi.to_str().unwrap(),
+            "--cols",
+            "1",
+            "--rows",
+            "1",
+            "--out",
+            sample_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(gen.status.success());
+    let shp = sample_dir.join("flight_blocks.shp");
+
+    let bad_field = geokit_bin()
+        .args([
+            "gp",
+            "exposure",
+            shp.to_str().unwrap(),
+            "--assets",
+            shp.to_str().unwrap(),
+            "--hazard-field",
+            "NO_SUCH_FIELD",
+            "--out",
+            root.join("exp_out.shp").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_field.status.success());
+    assert!(String::from_utf8_lossy(&bad_field.stderr).contains("NO_SUCH_FIELD"));
+
+    let bad_ratio = geokit_bin()
+        .args([
+            "gp",
+            "exposure",
+            shp.to_str().unwrap(),
+            "--assets",
+            shp.to_str().unwrap(),
+            "--hazard-field",
+            "BLOK_ID",
+            "--damage-ratios",
+            "BLOK_01=1.5",
+            "--out",
+            root.join("exp_out2.shp").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_ratio.status.success());
+    assert!(String::from_utf8_lossy(&bad_ratio.stderr).contains("between 0.0 and 1.0"));
+}

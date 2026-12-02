@@ -3294,6 +3294,359 @@ def cmd_change(payload):
     return 0
 
 
+def _parse_damage_ratios(raw):
+    ratios = {}
+    if not raw:
+        return ratios
+    for tok in str(raw).split(","):
+        tok = tok.strip()
+        if not tok or "=" not in tok:
+            continue
+        k, v = tok.split("=", 1)
+        try:
+            ratios[k.strip().lower()] = max(0.0, min(1.0, float(v.strip())))
+        except Exception:
+            pass
+    return ratios
+
+
+def _format_level_tag(level_m):
+    s = ("%.3f" % float(level_m)).rstrip("0").rstrip(".")
+    return s.replace("-", "neg").replace(".", "_") + "m"
+
+
+def cmd_hydro_flood_inundation(payload):
+    """Coastal/rob flood inundation simulation (Bathtub Model) from DEM across water-level scenarios."""
+    dem_path = payload["dem"]
+    out_dir = payload["out"]
+    levels = payload.get("levels") or [0.5, 1.0, 1.5]
+    aoi = payload.get("aoi")
+    make_polys = bool(payload.get("polygons", True))
+    table_out = payload.get("table")
+    as_json = bool(payload.get("json"))
+
+    if not os.path.exists(out_dir):
+        os.makedirs(out_dir)
+
+    ensure_spatial_analyst()
+    from arcpy.sa import Con, ExtractByMask, Float, Int, Raster
+
+    dem_r = Raster(dem_path)
+    if aoi:
+        dem_r = ExtractByMask(dem_r, aoi)
+
+    desc = arcpy.Describe(dem_path)
+    sr = getattr(desc, "spatialReference", None)
+    is_projected = bool(sr and getattr(sr, "type", "") == "Projected")
+    cell_x = float(arcpy.GetRasterProperties_management(dem_path, "CELLSIZEX").getOutput(0))
+    cell_y = float(arcpy.GetRasterProperties_management(dem_path, "CELLSIZEY").getOutput(0))
+    cell_ha = (cell_x * cell_y) / 10000.0 if is_projected else None
+
+    scenarios = []
+    for lv in levels:
+        lv_f = float(lv)
+        tag = _format_level_tag(lv_f)
+        depth_tif = os.path.join(out_dir, f"depth_{tag}.tif")
+        poly_shp = os.path.join(out_dir, f"flood_{tag}.shp")
+        check_safe_output(depth_tif, [dem_path, aoi])
+        if make_polys:
+            check_safe_output(poly_shp, [dem_path, aoi])
+
+        depth_r = Con(dem_r <= lv_f, Float(lv_f) - dem_r)
+        depth_r.save(depth_tif)
+
+        mean_d = 0.0
+        max_d = 0.0
+        try:
+            mean_d = float(arcpy.GetRasterProperties_management(depth_tif, "MEAN").getOutput(0))
+            max_d = float(arcpy.GetRasterProperties_management(depth_tif, "MAXIMUM").getOutput(0))
+        except Exception:
+            pass
+
+        area_ha = 0.0
+        poly_written = None
+        if make_polys:
+            raw_poly = os.path.join("in_memory", f"gk_flood_{tag}")
+            try:
+                mask_r = Int(Con(dem_r <= lv_f, 1))
+                arcpy.RasterToPolygon_conversion(mask_r, raw_poly, "SIMPLIFY", "VALUE")
+                cnt = int(arcpy.GetCount_management(raw_poly).getOutput(0))
+                if cnt > 0:
+                    arcpy.Dissolve_management(raw_poly, poly_shp)
+                    arcpy.AddField_management(poly_shp, "LEVEL_M", "DOUBLE")
+                    arcpy.AddField_management(poly_shp, "AREA_HA", "DOUBLE")
+                    with arcpy.da.UpdateCursor(poly_shp, ["SHAPE@", "LEVEL_M", "AREA_HA"]) as cur:
+                        for row in cur:
+                            ha = _safe_geodesic_ha(row[0])
+                            area_ha += ha
+                            row[1] = lv_f
+                            row[2] = round(ha, 4)
+                            cur.updateRow(row)
+                    poly_written = poly_shp
+            except Exception:
+                pass
+            finally:
+                if arcpy.Exists(raw_poly):
+                    arcpy.Delete_management(raw_poly)
+
+        if area_ha == 0.0 and cell_ha:
+            try:
+                arr = arcpy.RasterToNumPyArray(depth_tif, nodata_to_value=-9999.0)
+                flooded_cells = int((arr > -9998.0).sum())
+                area_ha = flooded_cells * cell_ha
+            except Exception:
+                pass
+
+        scenarios.append({
+            "level_m": lv_f,
+            "depth_raster": depth_tif,
+            "polygon": poly_written,
+            "area_ha": round(area_ha, 4),
+            "mean_depth_m": round(mean_d, 3),
+            "max_depth_m": round(max_d, 3),
+        })
+
+    summary_path = table_out or os.path.join(out_dir, "inundation_summary.md")
+    check_safe_output(summary_path, [dem_path, aoi])
+    ext = os.path.splitext(summary_path)[1].lower()
+    if ext == ".json":
+        with open(summary_path, "w", encoding="utf-8") as fh:
+            json.dump({"dem": dem_path, "scenarios": scenarios}, fh, indent=2)
+    elif ext == ".csv":
+        lines = ["level_m,area_ha,mean_depth_m,max_depth_m,depth_raster,polygon"]
+        for s in scenarios:
+            lines.append(f"{s['level_m']},{s['area_ha']},{s['mean_depth_m']},{s['max_depth_m']},{s['depth_raster']},{s['polygon'] or ''}")
+        with open(summary_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    else:
+        lines = [
+            "# Coastal / Rob Flood Inundation Summary (Bathtub Model)",
+            "",
+            "| Water Level (m) | Inundated Area (ha) | Mean Depth (m) | Max Depth (m) |",
+            "| ---: | ---: | ---: | ---: |",
+        ]
+        for s in scenarios:
+            lines.append(f"| {s['level_m']:.2f} | {s['area_ha']:.2f} | {s['mean_depth_m']:.2f} | {s['max_depth_m']:.2f} |")
+        with open(summary_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    report = {
+        "ok": True,
+        "action": "hydro_flood_inundation",
+        "dem": dem_path,
+        "out_dir": out_dir,
+        "summary": summary_path,
+        "scenarios": scenarios,
+    }
+    if as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"OK Flood inundation ({len(scenarios)} scenario(s)) -> {out_dir}")
+        for s in scenarios:
+            print(f"   - +{s['level_m']:.2f} m: {s['area_ha']:.2f} ha (mean {s['mean_depth_m']:.2f} m, max {s['max_depth_m']:.2f} m)")
+        print(f"   Summary -> {summary_path}")
+    return 0
+
+
+def cmd_exposure(payload):
+    """Overlay hazard zones with assets (polygons/polylines/points) to quantify exposure & economic loss."""
+    hazard = payload["input"]
+    assets = payload["overlay"]
+    haz_field_req = payload["in_field"]
+    asset_field_req = payload.get("join_field")
+    val_field_req = payload.get("field")
+    unit_val = payload.get("unit_value")
+    ratios = _parse_damage_ratios(payload.get("damage_ratios"))
+    out_path = payload["out"]
+    table_out = payload.get("table")
+    as_json = bool(payload.get("json"))
+
+    check_safe_output(out_path, [hazard, assets])
+    if table_out:
+        check_safe_output(table_out, [hazard, assets])
+    parent = os.path.dirname(out_path)
+    if parent and not os.path.exists(parent):
+        os.makedirs(parent)
+
+    haz_field = _find_field_ci(hazard, haz_field_req)
+    if not haz_field:
+        raise RuntimeError(f"Field '{haz_field_req}' not found in hazard layer '{hazard}'")
+    asset_field = _find_field_ci(assets, asset_field_req) if asset_field_req else None
+    if asset_field_req and not asset_field:
+        raise RuntimeError(f"Field '{asset_field_req}' not found in assets layer '{assets}'")
+    val_field = _find_field_ci(assets, val_field_req) if val_field_req else None
+    if val_field_req and not val_field:
+        raise RuntimeError(f"Field '{val_field_req}' not found in assets layer '{assets}'")
+
+    shape_type = (getattr(arcpy.Describe(assets), "shapeType", "Polygon") or "Polygon").lower()
+    qty_unit = "ha" if "poly" in shape_type and "line" not in shape_type else ("km" if "line" in shape_type else "count")
+
+    arcpy.Intersect_analysis([assets, hazard], out_path, "ALL")
+    out_fields = {f.name.lower(): f.name for f in arcpy.ListFields(out_path)}
+
+    # Resolve intersected field names (ArcPy appends _1 when hazard & assets share a field name)
+    actual_haz = out_fields.get(haz_field.lower())
+    if asset_field and haz_field.lower() == asset_field.lower():
+        actual_haz = out_fields.get((haz_field + "_1").lower(), actual_haz)
+    actual_asset = out_fields.get(asset_field.lower()) if asset_field else None
+    actual_val = out_fields.get(val_field.lower()) if val_field else None
+
+    for fname, ftype, flen in [
+        ("HAZ_CLASS", "TEXT", 64),
+        ("ASSET_CAT", "TEXT", 64),
+        ("EXP_QTY", "DOUBLE", None),
+        ("DMG_RATIO", "DOUBLE", None),
+        ("EST_LOSS", "DOUBLE", None),
+    ]:
+        if fname.lower() not in out_fields:
+            if flen:
+                arcpy.AddField_management(out_path, fname, ftype, field_length=flen)
+            else:
+                arcpy.AddField_management(out_path, fname, ftype)
+
+    read_cols = ["SHAPE@", "HAZ_CLASS", "ASSET_CAT", "EXP_QTY", "DMG_RATIO", "EST_LOSS", actual_haz]
+    if actual_asset:
+        read_cols.append(actual_asset)
+    if actual_val:
+        read_cols.append(actual_val)
+
+    by_hazard = {}
+    by_pair = {}
+    total_count = 0
+    total_qty = 0.0
+    total_loss = 0.0
+
+    with arcpy.da.UpdateCursor(out_path, read_cols) as cur:
+        for row in cur:
+            geom = row[0]
+            h_val = str(row[6]).strip() if row[6] is not None else "Unknown"
+            idx_cur = 7
+            a_val = "All Assets"
+            if actual_asset:
+                a_val = str(row[idx_cur]).strip() if row[idx_cur] is not None else "Other"
+                idx_cur += 1
+            v_num = None
+            if actual_val:
+                try:
+                    v_num = float(row[idx_cur]) if row[idx_cur] is not None else 0.0
+                except Exception:
+                    v_num = 0.0
+
+            if qty_unit == "ha":
+                qty = _safe_geodesic_ha(geom)
+            elif qty_unit == "km":
+                try:
+                    qty = float(geom.getLength("GEODESIC", "KILOMETERS")) if geom else 0.0
+                except Exception:
+                    qty = (float(geom.length) / 1000.0) if geom else 0.0
+            else:
+                qty = 1.0
+
+            dmg = ratios.get(h_val.lower(), 1.0)
+            if v_num is not None:
+                loss = v_num * dmg
+            elif unit_val is not None:
+                loss = qty * float(unit_val) * dmg
+            else:
+                loss = 0.0
+
+            row[1] = h_val[:64]
+            row[2] = a_val[:64]
+            row[3] = round(qty, 4)
+            row[4] = round(dmg, 4)
+            row[5] = round(loss, 2)
+            cur.updateRow(row)
+
+            total_count += 1
+            total_qty += qty
+            total_loss += loss
+            bh = by_hazard.setdefault(h_val, {"hazard": h_val, "features": 0, "qty": 0.0, "est_loss": 0.0})
+            bh["features"] += 1
+            bh["qty"] += qty
+            bh["est_loss"] += loss
+            bp = by_pair.setdefault((h_val, a_val), {"hazard": h_val, "asset": a_val, "features": 0, "qty": 0.0, "est_loss": 0.0})
+            bp["features"] += 1
+            bp["qty"] += qty
+            bp["est_loss"] += loss
+
+    haz_rows = sorted(by_hazard.values(), key=lambda r: (-r["est_loss"], -r["qty"], r["hazard"]))
+    pair_rows = sorted(by_pair.values(), key=lambda r: (-r["est_loss"], -r["qty"], r["hazard"], r["asset"]))
+    for r in haz_rows + pair_rows:
+        r["qty"] = round(r["qty"], 4)
+        r["est_loss"] = round(r["est_loss"], 2)
+
+    report = {
+        "ok": True,
+        "action": "exposure",
+        "hazard": hazard,
+        "assets": assets,
+        "out": out_path,
+        "qty_unit": qty_unit,
+        "total_features": total_count,
+        "total_qty": round(total_qty, 4),
+        "total_est_loss": round(total_loss, 2),
+        "by_hazard": haz_rows,
+        "breakdown": pair_rows,
+    }
+
+    if table_out:
+        t_parent = os.path.dirname(table_out)
+        if t_parent and not os.path.exists(t_parent):
+            os.makedirs(t_parent)
+        ext = os.path.splitext(table_out)[1].lower()
+        if ext == ".json":
+            with open(table_out, "w", encoding="utf-8") as fh:
+                json.dump(report, fh, indent=2)
+        elif ext == ".csv":
+            lines = [f"hazard,asset,features,qty_{qty_unit},est_loss"]
+            for r in pair_rows:
+                lines.append(f"\"{r['hazard'].replace(chr(34), chr(34)*2)}\",\"{r['asset'].replace(chr(34), chr(34)*2)}\",{r['features']},{r['qty']},{r['est_loss']}")
+            with open(table_out, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+        elif ext == ".html":
+            rows_html = "".join(
+                f"<tr><td>{_esc_html(r['hazard'])}</td><td>{_esc_html(r['asset'])}</td><td>{r['features']}</td><td>{r['qty']:.2f}</td><td>{r['est_loss']:,.2f}</td></tr>"
+                for r in pair_rows
+            )
+            html = (
+                "<!doctype html><html><head><meta charset='utf-8'><title>Hazard Exposure Report</title>"
+                "<style>body{font-family:Segoe UI,sans-serif;margin:24px}table{border-collapse:collapse;width:100%}"
+                "th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:right}th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th{background:#f1f5f9}</style>"
+                f"</head><body><h2>Hazard Exposure & Economic Loss Report</h2>"
+                f"<p>Total exposed features: <b>{total_count}</b> | Total ({qty_unit}): <b>{total_qty:,.2f}</b> | Estimated loss: <b>{total_loss:,.2f}</b></p>"
+                f"<table><thead><tr><th>Hazard Class</th><th>Asset Category</th><th>Features</th><th>Exposed ({qty_unit})</th><th>Est. Loss</th></tr></thead>"
+                f"<tbody>{rows_html}</tbody></table></body></html>"
+            )
+            with open(table_out, "w", encoding="utf-8") as fh:
+                fh.write(html)
+        else:
+            lines = [
+                "# Hazard Exposure & Economic Loss Summary",
+                "",
+                f"- **Total Exposed Features**: {total_count}",
+                f"- **Total Exposed ({qty_unit})**: {total_qty:,.2f}",
+                f"- **Total Estimated Loss**: {total_loss:,.2f}",
+                "",
+                f"| Hazard Class | Asset Category | Features | Exposed ({qty_unit}) | Est. Loss |",
+                "| :--- | :--- | ---: | ---: | ---: |",
+            ]
+            for r in pair_rows:
+                lines.append(f"| {r['hazard']} | {r['asset']} | {r['features']} | {r['qty']:.2f} | {r['est_loss']:,.2f} |")
+            with open(table_out, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+
+    if as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"OK Hazard exposure -> {out_path}")
+        print(f"   Exposed features: {total_count} | Total ({qty_unit}): {total_qty:.2f} | Est. loss: {total_loss:,.2f}")
+        for r in haz_rows[:12]:
+            print(f"   - {r['hazard']}: {r['features']} features, {r['qty']:.2f} {qty_unit}, loss {r['est_loss']:,.2f}")
+        if table_out:
+            print(f"   Report -> {table_out}")
+    return 0
+
+
 HANDLERS = {
     "info": cmd_info,
     "project": cmd_project,
@@ -3332,6 +3685,7 @@ HANDLERS = {
     "eliminate": cmd_eliminate,
     "delete_duplicates": cmd_delete_duplicates,
     "change": cmd_change,
+    "exposure": cmd_exposure,
     "topo_check": cmd_topo_check,
     "topo_fix": cmd_topo_fix,
     "qa_check": cmd_qa_check,
@@ -3358,6 +3712,7 @@ HANDLERS = {
     "raster_georef": cmd_raster_georef,
     "hydro_delineate": cmd_hydro_delineate,
     "hydro_basin": cmd_hydro_basin,
+    "hydro_flood_inundation": cmd_hydro_flood_inundation,
 }
 
 
@@ -3366,6 +3721,8 @@ PROVENANCE_ACTIONS = {
     "calc_field",
     "union",
     "change",
+    "exposure",
+    "hydro_flood_inundation",
     "topo_fix",
     "raster_reclass",
     "raster_weighted_sum",

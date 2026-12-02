@@ -35,6 +35,29 @@ pub enum HydroCommand {
         #[arg(short, long)]
         out: PathBuf,
     },
+    /// Coastal / rob flood inundation simulation (Bathtub Model) from DEM across water-level scenarios
+    FloodInundation {
+        /// Input DEM raster (elevation in meters; projected CRS recommended)
+        dem: PathBuf,
+        /// Comma-separated water-level scenarios in meters (e.g. "0.5,1.0,1.5,2.0")
+        #[arg(long, default_value = "0.5,1.0,1.5")]
+        levels: String,
+        /// Output directory for depth rasters (depth_<L>m.tif), polygons (flood_<L>m.shp), & summary table
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Optional AOI polygon to clip/mask inundation extent
+        #[arg(long)]
+        aoi: Option<PathBuf>,
+        /// Also export dissolved flood polygon shapefiles with AREA_HA (default: true)
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        polygons: bool,
+        /// Optional summary report output (.md, .csv, or .json; defaults to <out>/inundation_summary.md)
+        #[arg(long)]
+        table: Option<PathBuf>,
+        /// Print machine-readable JSON summary to stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -45,6 +68,41 @@ struct HydroPayload {
     threshold: Option<u64>,
     pour_point: Option<String>,
     snap_dist: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    levels: Option<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aoi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    polygons: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    table: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    json: Option<bool>,
+}
+
+pub fn parse_flood_levels(raw: &str) -> Result<Vec<f64>> {
+    let mut out = Vec::new();
+    for tok in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let v = tok.parse::<f64>().map_err(|_| {
+            anyhow::anyhow!(
+                "Invalid water level '{tok}' in --levels (expected meters, e.g. 0.5,1.0,1.5)."
+            )
+        })?;
+        if !v.is_finite() {
+            bail!("Non-finite water level '{tok}' in --levels.");
+        }
+        out.push(v);
+    }
+    if out.is_empty() {
+        bail!("--levels must contain at least one numeric water level (e.g. '0.5,1.0,1.5').");
+    }
+    if out.len() > 50 {
+        bail!(
+            "--levels cannot exceed 50 scenarios in a single run (received {}).",
+            out.len()
+        );
+    }
+    Ok(out)
 }
 
 pub fn run(
@@ -78,6 +136,11 @@ pub fn run(
                 threshold: Some(threshold),
                 pour_point: pour_point.as_deref().map(abs_string),
                 snap_dist: Some(snap_dist),
+                levels: None,
+                aoi: None,
+                polygons: None,
+                table: None,
+                json: None,
             }
         }
         HydroCommand::Basin { dem, out } => {
@@ -91,6 +154,43 @@ pub fn run(
                 threshold: None,
                 pour_point: None,
                 snap_dist: None,
+                levels: None,
+                aoi: None,
+                polygons: None,
+                table: None,
+                json: None,
+            }
+        }
+        HydroCommand::FloodInundation {
+            dem,
+            levels,
+            out,
+            aoi,
+            polygons,
+            table,
+            json,
+        } => {
+            if !dem.is_file() {
+                bail!("Input DEM file does not exist: {}", dem.display());
+            }
+            if let Some(ref a) = aoi {
+                if !a.exists() {
+                    bail!("AOI file does not exist: {}", a.display());
+                }
+            }
+            let parsed_levels = parse_flood_levels(&levels)?;
+            HydroPayload {
+                action: "hydro_flood_inundation".into(),
+                dem: abs_string(&dem),
+                out: abs_string(&out),
+                threshold: None,
+                pour_point: None,
+                snap_dist: None,
+                levels: Some(parsed_levels),
+                aoi: aoi.as_deref().map(abs_string),
+                polygons: Some(polygons),
+                table: table.as_deref().map(abs_string),
+                json: Some(json),
             }
         }
     };
@@ -99,5 +199,20 @@ pub fn run(
         run_arcmap_job(cfg.arcgis.arcmap_python.as_deref(), &payload)
     } else {
         run_arcpy_job(override_propy, &payload)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_flood_levels_validation() {
+        assert_eq!(
+            parse_flood_levels("0.5, 1.0, 1.5").unwrap(),
+            vec![0.5, 1.0, 1.5]
+        );
+        assert!(parse_flood_levels("").is_err());
+        assert!(parse_flood_levels("0.5,abc").is_err());
     }
 }

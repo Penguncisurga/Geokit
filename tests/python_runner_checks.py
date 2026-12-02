@@ -52,13 +52,13 @@ def check_handlers_parity():
         "values", "classify", "calc_field", "union", "qa_check",
         "select", "export_table", "flatten_2d", "define_crs", "split",
         "clean_fields", "explode", "centroid",
-        "join", "multi_buffer", "thiessen", "near", "eliminate", "delete_duplicates", "change",
+        "join", "multi_buffer", "thiessen", "near", "eliminate", "delete_duplicates", "change", "exposure",
         "topo_check", "topo_fix",
         "raster_mosaic", "raster_terrain", "raster_zonal_stats", "raster_reclass",
         "raster_weighted_sum", "raster_interpolate", "raster_index", "raster_contour",
         "raster_align", "raster_extract_points", "raster_morphometry", "raster_georef",
         "raster_composite",
-        "hydro_delineate", "hydro_basin",
+        "hydro_delineate", "hydro_basin", "hydro_flood_inundation",
     }
     assert core_required.issubset(pro_h), f"Missing core handlers in Pro: {core_required - pro_h}"
     assert core_required.issubset(am_h), f"Missing core handlers in ArcMap: {core_required - am_h}"
@@ -220,7 +220,20 @@ def check_live_atlas_helpers():
     nsp = {"re": re}
     exec(pro_src[s_p:e_p], nsp)
     assert nsp["_pro_atlas_sanitize_filename"]("Desa A/B", "atlas_") == "atlas_Desa_A_B"
-    print("[OK] Live Atlas helpers & ArcMap/Pro atlas_export parity passed")
+
+    # Golden checks for flood_inundation & exposure helpers in arcpy_runner.py
+    pro_r = open(os.path.join(ROOT, "scripts/arcpy_runner.py"), "r", encoding="utf-8").read()
+    s_d = pro_r.index("def _parse_damage_ratios(")
+    e_d = pro_r.index("def cmd_hydro_flood_inundation(")
+    nsd = {}
+    exec(pro_r[s_d:e_d], nsd)
+    ratios = nsd["_parse_damage_ratios"]("Rendah=0.1, Sedang=0.45, Tinggi=1.5")
+    assert abs(ratios["rendah"] - 0.1) < 1e-9
+    assert abs(ratios["sedang"] - 0.45) < 1e-9
+    assert abs(ratios["tinggi"] - 1.0) < 1e-9  # clamped to 1.0
+    assert nsd["_format_level_tag"](0.5) == "0_5m"
+    assert nsd["_format_level_tag"](2.0) == "2m"
+    print("[OK] Live Atlas + Flood Inundation/Exposure helpers parity passed")
 
 
 if __name__ == "__main__":

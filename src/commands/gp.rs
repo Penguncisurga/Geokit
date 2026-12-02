@@ -453,6 +453,38 @@ pub enum GpCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Hazard exposure & economic loss estimation: overlay hazard zones against assets (buildings, cropland, roads)
+    Exposure {
+        /// Hazard polygon layer (.shp or .gdb feature class)
+        hazard: PathBuf,
+        /// Exposed assets layer (polygons, polylines, or points — e.g. buildings, cropland, roads)
+        #[arg(long)]
+        assets: PathBuf,
+        /// Hazard class attribute field in the hazard layer (e.g. KELAS_RWN, LEVEL_M)
+        #[arg(long)]
+        hazard_field: String,
+        /// Optional asset category field in the assets layer for cross-tabulation (e.g. JENIS, TIPE_BGN)
+        #[arg(long)]
+        asset_field: Option<String>,
+        /// Optional numeric economic value field on the assets layer (e.g. NILAI_RP)
+        #[arg(long)]
+        value_field: Option<String>,
+        /// Optional flat economic value per unit (per feature for points, per km for lines, per ha for polygons)
+        #[arg(long)]
+        unit_value: Option<f64>,
+        /// Optional damage ratio per hazard class e.g. "Rendah=0.1,Sedang=0.4,Tinggi=0.8" (values 0..1; default 1.0)
+        #[arg(long)]
+        damage_ratios: Option<String>,
+        /// Output intersected exposed-assets layer (.shp or .gdb) with HAZ_CLASS, ASSET_CAT, EXP_QTY, DMG_RATIO, EST_LOSS
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Optional summary report output (.md, .csv, .html, or .json)
+        #[arg(long)]
+        table: Option<PathBuf>,
+        /// Print JSON exposure & loss summary to stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -496,6 +528,8 @@ struct GpPayload {
     search_radius: Option<String>,
     min_area: Option<f64>,
     tolerance: Option<String>,
+    unit_value: Option<f64>,
+    damage_ratios: Option<String>,
 }
 
 pub fn run(
@@ -556,6 +590,48 @@ pub fn run(
             check_fields_exist_native(t1, field_t1)?;
             let f2 = field_t2.as_deref().unwrap_or(field_t1.as_str());
             check_fields_exist_native(t2, f2)?;
+            check_output_not_locked(out)?;
+        }
+        GpCommand::Exposure {
+            hazard,
+            assets,
+            hazard_field,
+            asset_field,
+            value_field,
+            unit_value,
+            damage_ratios,
+            out,
+            ..
+        } => {
+            check_shapefile_bundle(hazard)?;
+            check_shapefile_bundle(assets)?;
+            check_fields_exist_native(hazard, hazard_field)?;
+            if let Some(af) = asset_field.as_deref() {
+                check_fields_exist_native(assets, af)?;
+            }
+            if let Some(vf) = value_field.as_deref() {
+                check_fields_exist_native(assets, vf)?;
+            }
+            if let Some(uv) = unit_value {
+                if !uv.is_finite() || *uv < 0.0 {
+                    bail!("--unit-value must be finite and >= 0.");
+                }
+            }
+            if let Some(dr) = damage_ratios.as_deref() {
+                for tok in dr.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let Some((_, rhs)) = tok.split_once('=') else {
+                        bail!("Invalid --damage-ratios entry '{tok}'. Expected 'Class=0.5'.");
+                    };
+                    let r: f64 = rhs.trim().parse().map_err(|_| {
+                        anyhow::anyhow!(
+                            "Invalid numeric damage ratio in '{tok}' (expected 0.0..=1.0)."
+                        )
+                    })?;
+                    if !r.is_finite() || !(0.0..=1.0).contains(&r) {
+                        bail!("Damage ratio in '{tok}' must be between 0.0 and 1.0.");
+                    }
+                }
+            }
             check_output_not_locked(out)?;
         }
         GpCommand::Info { input, .. }
@@ -1304,6 +1380,39 @@ pub fn run(
                 overlay: Some(abs_string(&t2)),
                 in_field: Some(field_t1),
                 join_field: Some(f2),
+                out: Some(abs_string(&out)),
+                table: table.map(|p| abs_string(&p)),
+                json: Some(json),
+                ..Default::default()
+            }
+        }
+        GpCommand::Exposure {
+            hazard,
+            assets,
+            hazard_field,
+            asset_field,
+            value_field,
+            unit_value,
+            damage_ratios,
+            out,
+            table,
+            json,
+        } => {
+            if !hazard.exists() && !is_gdb_member(&hazard) {
+                bail!("Hazard layer does not exist: {}", hazard.display());
+            }
+            if !assets.exists() && !is_gdb_member(&assets) {
+                bail!("Assets layer does not exist: {}", assets.display());
+            }
+            GpPayload {
+                action: "exposure".into(),
+                input: abs_string(&hazard),
+                overlay: Some(abs_string(&assets)),
+                in_field: Some(hazard_field),
+                join_field: asset_field,
+                field: value_field,
+                unit_value,
+                damage_ratios,
                 out: Some(abs_string(&out)),
                 table: table.map(|p| abs_string(&p)),
                 json: Some(json),

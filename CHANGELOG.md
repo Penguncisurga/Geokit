@@ -4,6 +4,13 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.16.0] - 2026-12-02
+
+### Added
+- **Coastal / Rob Flood Inundation (`geokit hydro flood-inundation`)**: Multi-scenario Bathtub Model (`--levels 0.5,1.0,1.5`, optional `--aoi`) generating lossless LZW depth GeoTIFFs (`depth_<L>m.tif`), dissolved flood polygons with `LEVEL_M` & geodesic `AREA_HA`, and Markdown/CSV/JSON summary tables on both ArcGIS Pro and ArcMap 10.x.
+- **Hazard Exposure & Economic Loss Estimation (`geokit gp exposure`)**: Intersects hazard zones with polygon, polyline, or point assets (buildings, cropland, roads) with native preflight validation, geodesic exposure quantities (`ha`/`km`/`count`), configurable `--damage-ratios`, `--value-field` / `--unit-value` economic loss calculation, and Markdown/CSV/HTML/JSON reports.
+- **MCP Integration**: Added `flood-inundation` to `geokit_hydro` and `exposure` to `geokit_gp` (including workspace path enforcement on `assets`).
+
 ## [2.15.0] - 2026-12-02
 
 ### Added
