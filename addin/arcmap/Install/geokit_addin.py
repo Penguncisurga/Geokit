@@ -1322,7 +1322,6 @@ def _serve_client(conn):
 
 
 def _accept_loop():
-    global _RUNNING
     while _RUNNING and _SERVER_SOCKET is not None:
         try:
             conn, _ = _SERVER_SOCKET.accept()
