@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run Python runner, pyflakes & Golden checks
         run: |
-          python -m pip install --quiet pyflakes
+          python -m pip install --quiet pyflakes==4.1.0
           python tests/python_runner_checks.py
 
   build:
