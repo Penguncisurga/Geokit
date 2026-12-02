@@ -399,6 +399,41 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
 
 ---
 
+### 9. Topology, PostGIS & Warm ArcPy Daemon
+
+| Command | Description |
+| :--- | :--- |
+| `geokit topo check <layer> [--out-dir <dir>] [--min-sliver 100] [--strict] [--json]` | BIG topology checks: overlaps, interior gaps, slivers (m²), dangles, duplicates, invalid geometry. `--out-dir` exports error layers; `--strict` exits non-zero on any error. *(ArcGIS Pro or ArcMap 10.x)* |
+| `geokit topo fix <layer> --out <clean> [--min-sliver 100]` | Clean common topology errors (`RepairGeometry` + remove duplicates + eliminate slivers) into a new dataset. *(ArcGIS Pro or ArcMap 10.x)* |
+| `geokit db tables --dsn <dsn> [--schema public] [--json]` | List spatial tables in a PostgreSQL/PostGIS database (read-only). *(GDAL)* |
+| `geokit db push <file\|folder> --dsn <dsn> [--schema public] [--table <name>] [--srid <epsg>] [--mode fail\|append\|overwrite] [--dry-run]` | Batch-upload `.shp`/`.gpkg`/`.geojson`/`.kml`/`.gpx` layers into PostGIS via `ogr2ogr` (GIST index, UTF-8). Default `--mode fail` refuses to touch an existing table. *(GDAL)* |
+| `geokit db pull --dsn <dsn> (--tables a,b \| --all) --out <dir\|file> [--to gpkg\|shp\|geojson] [--srid <epsg>] [--where "<sql>"] [--dry-run]` | Batch-download PostGIS tables into GeoPackage (default), Shapefile, or GeoJSON. *(GDAL)* |
+| `geokit daemon start [--idle-minutes 30]` | Start a warm ArcPy worker that imports `arcpy` once, so later `gp`/`raster`/`hydro`/`qa` commands skip the ~8 s startup (5×–15× faster). `0` = stay running until stopped. |
+| `geokit daemon status` / `geokit daemon stop [--target all\|arcmap\|arcgis]` | Check or stop the ArcMap / ArcGIS Pro warm worker(s). |
+
+> **PostGIS credentials:** prefer setting `GEOKIT_PG_DSN` in your environment over typing `--dsn` with a password, so it stays out of shell history. `--dry-run` previews planned uploads/exports without connecting and redacts credentials.
+
+**Examples:**
+
+```bash
+# Check topology before cartography; export error layers for review
+geokit topo check ./output/kerawanan.shp --out-dir ./output/topo_errors --strict
+geokit topo fix ./output/kerawanan.shp --min-sliver 100 --out ./output/kerawanan_clean.shp
+
+# PostGIS round-trip (DSN read from GEOKIT_PG_DSN)
+geokit db tables
+geokit db push ./01_Vector --schema studi --srid 32749 --dry-run
+geokit db push ./01_Vector --schema studi --srid 32749
+geokit db pull --schema studi --all --out ./from_postgis --to gpkg
+
+# Warm worker for a long ArcPy session
+geokit daemon start --idle-minutes 60
+geokit daemon status
+geokit daemon stop
+```
+
+---
+
 ## Roadmap
 
 - [x] `geokit layout list` & `geokit layout export` — Batch export `.aprx` & `.mxd` layouts to PDF/PNG/JPG

@@ -36,10 +36,25 @@ TMP_SUMS="$INSTALL_DIR/SHA256SUMS.txt"
 echo "Downloading $URL ..."
 curl -fsSL "$URL" -o "$TMP_BIN"
 
+# Verify SHA256 checksum against published SHA256SUMS.txt (fail closed).
+# If verification is impossible, override with: curl -fsSL .../install.sh | GEOKIT_SKIP_VERIFY=1 sh
+# A checksum MISMATCH always aborts, even with GEOKIT_SKIP_VERIFY=1.
+fail_verify() {
+  if [ "${GEOKIT_SKIP_VERIFY:-}" = "1" ]; then
+    echo "WARNING: $1 - installing UNVERIFIED binary because GEOKIT_SKIP_VERIFY=1" >&2
+    return 0
+  fi
+  rm -f "$TMP_BIN"
+  echo "ERROR: $1. Refusing to install an unverified binary. Set GEOKIT_SKIP_VERIFY=1 to override (not recommended)." >&2
+  exit 1
+}
+
 if curl -fsSL "$SUMS_URL" -o "$TMP_SUMS" 2>/dev/null; then
   EXPECTED="$(grep " $ASSET\$" "$TMP_SUMS" | awk '{print $1}' | head -n 1)"
   rm -f "$TMP_SUMS"
-  if [ -n "$EXPECTED" ]; then
+  if [ -z "$EXPECTED" ]; then
+    fail_verify "$ASSET is not listed in SHA256SUMS.txt"
+  else
     if command -v sha256sum >/dev/null 2>&1; then
       ACTUAL="$(sha256sum "$TMP_BIN" | awk '{print $1}')"
     elif command -v shasum >/dev/null 2>&1; then
@@ -47,15 +62,19 @@ if curl -fsSL "$SUMS_URL" -o "$TMP_SUMS" 2>/dev/null; then
     else
       ACTUAL=""
     fi
-    if [ -n "$ACTUAL" ]; then
-      if [ "$ACTUAL" != "$EXPECTED" ]; then
-        rm -f "$TMP_BIN"
-        echo "ERROR: SHA256 mismatch for $ASSET (expected $EXPECTED, got $ACTUAL)" >&2
-        exit 1
-      fi
+    if [ -z "$ACTUAL" ]; then
+      fail_verify "No sha256sum or shasum available to verify the download"
+    elif [ "$ACTUAL" != "$EXPECTED" ]; then
+      rm -f "$TMP_BIN"
+      echo "ERROR: SHA256 mismatch for $ASSET (expected $EXPECTED, got $ACTUAL)" >&2
+      exit 1
+    else
       echo "[OK] SHA256 checksum verified ($ACTUAL)"
     fi
   fi
+else
+  rm -f "$TMP_SUMS"
+  fail_verify "Could not download SHA256SUMS.txt"
 fi
 
 chmod +x "$TMP_BIN"

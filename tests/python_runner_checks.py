@@ -350,7 +350,8 @@ def check_pyflakes_and_runner_stubs():
             }
             assert "math" in top_imports, f"{rel} missing top-level `import math`"
             for forbidden in ("build_output_path", "ensure_spatial_analyst", "check_safe_output"):
-                assert f"{forbidden}(" not in src, f"{rel} calls undefined helper {forbidden}()"
+                # Whole-name match: `_check_safe_output(` is the real helper and must not trip this.
+                assert not re.search(rf"(?<![\w.]){forbidden}\(", src), f"{rel} calls undefined helper {forbidden}()"
         print("[OK] AST runner static checks passed (pyflakes not installed)")
 
     # Execute cmd_flatten_2d, cmd_hydro_flood_inundation, and cmd_exposure with a stubbed arcpy

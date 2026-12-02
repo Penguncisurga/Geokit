@@ -1,4 +1,4 @@
-# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.17.0`)
+# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.18.1`)
 
 > Standard Operating Procedures (SOP) for AI assistants (Claude, Antigravity, Cursor, Codex, Gemini) controlling ArcGIS Pro, ArcMap 10.x, and GDAL via **`geokit`** CLI or **`geokit mcp`** (**25 MCP tools** + 3 built-in SOP prompts).
 
@@ -125,6 +125,24 @@ geokit live export --out ./output/peta_cetak_300dpi.png --dpi 300
 # Batch Atlas / Map Series (auto-zoom, auto-update region & scale per Kecamatan/Desa, 300 DPI):
 geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./output/atlas_kecamatan \
   --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN" --file-prefix "peta_longsor_"
+```
+
+---
+
+## SOP 5: PostGIS Exchange (`geokit db`, GDAL)
+
+```bash
+# Credentials: read from GEOKIT_PG_DSN; never echo a DSN containing a password back to the user.
+# 1. Inspect what is already in the database (read-only)
+geokit db tables --schema studi --json
+
+# 2. Always preview first, then upload. Default --mode fail refuses existing tables;
+#    use --mode append/overwrite only when the user explicitly asks.
+geokit db push ./output --schema studi --srid 32749 --dry-run
+geokit db push ./output --schema studi --srid 32749
+
+# 3. Pull tables back for delivery (GeoPackage by default)
+geokit db pull --schema studi --tables kerawanan_clean,batas_desa --out ./delivery --to gpkg
 ```
 
 > **Reproducibility & ModelBuilder+:** Analytical commands automatically emit `<out>.geokit.json` provenance sidecars, GeoTIFFs use lossless **LZW** compression by default, multi-step `pipeline.toml` runs verify step hashes on `--resume`, and `geokit pipeline to-pyt` / `geokit pipeline graph` export any workflow directly to an ArcGIS ModelBuilder `.pyt` toolbox or Mermaid/SVG/HTML methodology flowchart.
