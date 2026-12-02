@@ -103,6 +103,9 @@ def _eval_safe_math_node(node, env, funcs):
     if isinstance(node, ast.BinOp):
         l = _eval_safe_math_node(node.left, env, funcs)
         r = _eval_safe_math_node(node.right, env, funcs)
+        if isinstance(node.op, ast.Pow):
+            if abs(float(r)) > 1000.0 or (abs(float(l)) > 1e9 and float(r) > 4.0):
+                raise ValueError("Exponent too large in safe math expression.")
         ops = {
             ast.Add: operator.add, ast.Sub: operator.sub,
             ast.Mult: operator.mul, ast.Div: operator.truediv,
@@ -220,22 +223,80 @@ def ensure_output_container(out_path: str, is_batch: bool):
     return "file"
 
 
+_BATCH_USED_TARGETS = set()
+
+
+def _unique_output_path(dst: str, used_targets: set, is_gdb: bool = False) -> str:
+    key = _norm_path(dst)
+    if key not in used_targets:
+        used_targets.add(key)
+        return dst
+    parent = os.path.dirname(dst)
+    base = os.path.basename(dst)
+    stem, ext = (base, "") if is_gdb else os.path.splitext(base)
+    n = 2
+    while True:
+        cand_name = f"{stem}_{n}{ext}"
+        cand = os.path.join(parent, cand_name) if parent else cand_name
+        ckey = _norm_path(cand)
+        if ckey not in used_targets:
+            used_targets.add(ckey)
+            return cand
+        n += 1
+
+
+def _collect_payload_inputs(payload):
+    action = payload.get("action")
+    in_list = [
+        payload.get("input"),
+        payload.get("aoi"),
+        payload.get("overlay"),
+        payload.get("mask"),
+        payload.get("dem"),
+        payload.get("zones"),
+        payload.get("extent"),
+        payload.get("near_layer"),
+        payload.get("points"),
+        payload.get("raster"),
+        payload.get("band_a"),
+        payload.get("band_b"),
+        payload.get("multiband"),
+        payload.get("pour_point"),
+    ]
+    if action not in ("change", "exposure"):
+        in_list.append(payload.get("table"))
+    if isinstance(payload.get("inputs"), list):
+        in_list.extend(payload.get("inputs"))
+    return in_list
+
+
 def resolve_out_target(src_path: str, kind: str, out_path: str, container_type: str, suffix: str = "") -> str:
     if container_type == "file":
-        return out_path
-    if container_type == "gdb":
+        dst = out_path
+    elif container_type == "gdb":
         name = sanitize_gdb_name(src_path)
         if suffix:
             name = f"{name}_{suffix}"
-        return os.path.join(out_path, name)
-    # dir
-    stem = os.path.splitext(os.path.basename(src_path))[0]
-    ext = os.path.splitext(src_path)[1]
-    if not ext:
-        ext = ".tif" if kind == "raster" else ".shp"
-    if suffix:
-        stem = f"{stem}_{suffix}"
-    return os.path.join(out_path, f"{stem}{ext}")
+        dst = os.path.join(out_path, name)
+        dst = _unique_output_path(dst, _BATCH_USED_TARGETS, is_gdb=True)
+    else:
+        stem = os.path.splitext(os.path.basename(src_path))[0]
+        ext = os.path.splitext(src_path)[1]
+        if not ext:
+            ext = ".tif" if kind == "raster" else ".shp"
+        if suffix:
+            stem = f"{stem}_{suffix}"
+        dst = os.path.join(out_path, f"{stem}{ext}")
+        dst = _unique_output_path(dst, _BATCH_USED_TARGETS, is_gdb=False)
+    if src_path and _norm_path(dst) == _norm_path(src_path):
+        raise RuntimeError(
+            f"Refusing to overwrite input dataset '{src_path}' (output target equals input; choose a different output directory or file)."
+        )
+    if container_type != "file":
+        err = _check_safe_output(dst, [src_path], bool(getattr(arcpy.env, "overwriteOutput", False)))
+        if err:
+            raise RuntimeError(err)
+    return dst
 
 
 def cmd_info(payload):
@@ -556,6 +617,8 @@ def cmd_layout_export(payload):
     exported = 0
     failures = 0
     multi_project = len(aprx_files) > 1
+    overwrite = _is_overwrite(payload)
+    used_files = set()
 
     for aprx_path in aprx_files:
         proj_stem = sanitize_gdb_name(aprx_path)
@@ -566,7 +629,12 @@ def cmd_layout_export(payload):
             lyt_stem = sanitize_gdb_name(lyt.name)
             base_name = f"{proj_stem}__{lyt_stem}" if multi_project else lyt_stem
             ext = "jpg" if fmt == "jpeg" else fmt
-            out_file = os.path.join(out_dir, f"{base_name}.{ext}")
+            out_file = _unique_output_path(os.path.join(out_dir, f"{base_name}.{ext}"), used_files)
+            err = _check_safe_output(out_file, [aprx_path], overwrite)
+            if err:
+                failures += 1
+                print(f"[ERR] {os.path.basename(aprx_path)} :: {lyt.name}: {err}", file=sys.stderr)
+                continue
             try:
                 if ext == "pdf":
                     lyt.exportToPDF(out_file, resolution=dpi)
@@ -1210,9 +1278,16 @@ def cmd_convert(payload):
             os.makedirs(parent, exist_ok=True)
 
     failures = 0
+    overwrite = _is_overwrite(payload)
+    used_dsts = set()
     for idx, src in enumerate(items, 1):
         stem = sanitize_gdb_name(src)
-        dst = os.path.join(out_path, f"{stem}.{fmt}") if is_batch else out_path
+        dst = _unique_output_path(os.path.join(out_path, f"{stem}.{fmt}"), used_dsts) if is_batch else out_path
+        err = _check_safe_output(dst, [src], overwrite)
+        if err:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {err}", file=sys.stderr)
+            continue
         try:
             if fmt == "geojson":
                 arcpy.conversion.FeaturesToJSON(src, dst, geoJSON="GEOJSON")
@@ -1599,29 +1674,24 @@ def cmd_classify(payload):
     return 0
 
 
-def cmd_calc_field(payload):
-    import math
+def _safe_pow(base, exp):
+    bf = float(base)
+    ef = float(exp)
+    if abs(ef) > 1000.0 or (abs(bf) > 1e9 and ef > 4.0):
+        raise ValueError(f"Exponent too large in safe math expression: {base} ** {exp}")
+    return math.pow(bf, ef)
 
+
+def cmd_calc_field(payload):
     ds_path = payload["input"]
     out_field = payload["field"]
     expr = payload["expr"]
     field_type = (payload.get("field_type") or "DOUBLE").upper()
 
-    existing = {f.name.lower(): f.name for f in arcpy.ListFields(ds_path)}
-    actual_out = existing.get(out_field.lower())
-    if not actual_out:
-        if field_type == "TEXT":
-            arcpy.management.AddField(ds_path, out_field, "TEXT", field_length=128)
-        else:
-            arcpy.management.AddField(ds_path, out_field, field_type)
-        actual_out = out_field
-
-    all_fields = [f.name for f in arcpy.ListFields(ds_path) if f.type not in ("Geometry", "Blob", "Raster")]
-    out_idx = all_fields.index(actual_out)
     safe_funcs = {
         "abs": abs, "min": min, "max": max, "round": round,
         "int": int, "float": float, "str": str, "len": len,
-        "sqrt": math.sqrt, "log": math.log, "pow": math.pow,
+        "sqrt": math.sqrt, "log": math.log, "pow": _safe_pow,
     }
     try:
         expr_tree = _compile_safe_math(expr)
@@ -1629,17 +1699,43 @@ def cmd_calc_field(payload):
         print(f"Invalid/unsafe calc-field expression '{expr}': {exc}", file=sys.stderr)
         return 1
 
-    updated = 0
-    with arcpy.da.UpdateCursor(ds_path, all_fields) as cur:
-        for row in cur:
+    existing = {f.name.lower(): f.name for f in arcpy.ListFields(ds_path)}
+    actual_out = existing.get(out_field.lower())
+    read_fields = [f.name for f in arcpy.ListFields(ds_path) if f.type not in ("Geometry", "Blob", "Raster")]
+
+    # Pass 1: evaluate all rows read-only so any NULL / division-by-zero / type error
+    # aborts cleanly BEFORE mutating schema or rows (no half-updated dataset).
+    computed = []
+    with arcpy.da.SearchCursor(ds_path, read_fields) as cur:
+        for row_idx, row in enumerate(cur, 1):
             env = {}
-            for idx, fname in enumerate(all_fields):
+            for idx, fname in enumerate(read_fields):
                 v = row[idx]
                 env[fname] = v
                 env.setdefault(fname.upper(), v)
                 env.setdefault(fname.lower(), v)
-            val = _eval_safe_math_node(expr_tree, env, safe_funcs)
-            row[out_idx] = _cast_value(val, field_type) if val is not None else None
+            try:
+                val = _eval_safe_math_node(expr_tree, env, safe_funcs)
+                casted = _cast_value(val, field_type) if val is not None else None
+            except Exception as exc:
+                print(
+                    f"calc-field aborted at feature #{row_idx} (dataset left unmodified): {exc}",
+                    file=sys.stderr,
+                )
+                return 1
+            computed.append(casted)
+
+    if not actual_out:
+        if field_type == "TEXT":
+            arcpy.management.AddField(ds_path, out_field, "TEXT", field_length=128)
+        else:
+            arcpy.management.AddField(ds_path, out_field, field_type)
+        actual_out = out_field
+
+    updated = 0
+    with arcpy.da.UpdateCursor(ds_path, [actual_out]) as cur:
+        for row, new_val in zip(cur, computed):
+            row[0] = new_val
             cur.updateRow(row)
             updated += 1
 
@@ -1730,20 +1826,30 @@ def cmd_raster_reclass(payload):
     parent = os.path.dirname(out_r)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    if overwrite and arcpy.Exists(out_r):
-        arcpy.management.Delete(out_r)
     if ranges:
         rc = Reclassify(in_r, "Value", RemapRange(ranges), "NODATA")
-        if smooth:
-            MajorityFilter(rc, "EIGHT", "MAJORITY").save(out_r)
-        else:
-            rc.save(out_r)
+        final_r = MajorityFilter(rc, "EIGHT", "MAJORITY") if smooth else rc
+        if overwrite and arcpy.Exists(out_r):
+            arcpy.management.Delete(out_r)
+        final_r.save(out_r)
     elif smooth:
         tmp_r = os.path.join(arcpy.env.scratchFolder, "geokit_reclass_raw.tif")
         arcpy.gp.Reclassify_sa(in_r, "Value", rules, tmp_r, "NODATA")
+        if overwrite and arcpy.Exists(out_r):
+            arcpy.management.Delete(out_r)
         arcpy.gp.MajorityFilter_sa(tmp_r, out_r, "EIGHT", "MAJORITY")
     else:
-        arcpy.gp.Reclassify_sa(in_r, "Value", rules, out_r, "NODATA")
+        tmp_r = os.path.join(arcpy.env.scratchFolder, "geokit_reclass_stage.tif")
+        if arcpy.Exists(tmp_r):
+            arcpy.management.Delete(tmp_r)
+        arcpy.gp.Reclassify_sa(in_r, "Value", rules, tmp_r, "NODATA")
+        if overwrite and arcpy.Exists(out_r):
+            arcpy.management.Delete(out_r)
+        arcpy.management.CopyRaster(tmp_r, out_r)
+        try:
+            arcpy.management.Delete(tmp_r)
+        except Exception:
+            pass
     print(f"OK Reclassified raster -> {out_r}" + (" (smoothed)" if smooth else ""))
     return 0
 
@@ -1789,13 +1895,13 @@ def cmd_raster_weighted_sum(payload):
     parent = os.path.dirname(out_r)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    if overwrite and arcpy.Exists(out_r):
-        arcpy.management.Delete(out_r)
 
     total = None
     for r_path, weight in pairs:
         term = Raster(r_path) * float(weight)
         total = term if total is None else (total + term)
+    if overwrite and arcpy.Exists(out_r):
+        arcpy.management.Delete(out_r)
     total.save(out_r)
     print(f"OK Weighted sum ({len(pairs)} rasters) -> {out_r}")
 
@@ -1833,9 +1939,9 @@ def cmd_raster_weighted_sum(payload):
             raw_poly = os.path.join(arcpy.env.scratchGDB, "geokit_wsum_raw_poly")
             if arcpy.Exists(raw_poly):
                 arcpy.management.Delete(raw_poly)
+            arcpy.conversion.RasterToPolygon(cls_tif, raw_poly, "SIMPLIFY", "Value")
             if overwrite and arcpy.Exists(poly_out):
                 arcpy.management.Delete(poly_out)
-            arcpy.conversion.RasterToPolygon(cls_tif, raw_poly, "SIMPLIFY", "Value")
             arcpy.management.Dissolve(raw_poly, poly_out, ["gridcode"])
             if n_cls == 5:
                 lbls = {1: "Sangat Rendah", 2: "Rendah", 3: "Sedang", 4: "Tinggi", 5: "Sangat Tinggi"}
@@ -1880,8 +1986,6 @@ def cmd_raster_interpolate(payload):
     parent = os.path.dirname(out_r)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    if overwrite and arcpy.Exists(out_r):
-        arcpy.management.Delete(out_r)
 
     prev_mask = arcpy.env.mask
     prev_ext = arcpy.env.extent
@@ -1896,6 +2000,8 @@ def cmd_raster_interpolate(payload):
             surf = Idw(in_pts, field, cell_size) if cell_size else Idw(in_pts, field)
         if mask:
             surf = ExtractByMask(surf, mask)
+        if overwrite and arcpy.Exists(out_r):
+            arcpy.management.Delete(out_r)
         surf.save(out_r)
     finally:
         arcpy.env.mask = prev_mask
@@ -1967,8 +2073,6 @@ def cmd_raster_composite(payload):
     parent = os.path.dirname(out_r)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    if overwrite and arcpy.Exists(out_r):
-        arcpy.management.Delete(out_r)
 
     tag = "%d" % os.getpid()
     stage1 = os.path.join(arcpy.env.scratchFolder, "geokit_comp_%s.tif" % tag)
@@ -1980,6 +2084,8 @@ def cmd_raster_composite(payload):
         if epsg:
             arcpy.management.ProjectRaster(cur, stage2, arcpy.SpatialReference(int(epsg)), "BILINEAR")
             cur = stage2
+        if overwrite and arcpy.Exists(out_r):
+            arcpy.management.Delete(out_r)
         if aoi:
             arcpy.management.Clip(cur, "#", out_r, aoi, "0", "ClippingGeometry", "NO_MAINTAIN_EXTENT")
         else:
@@ -2021,10 +2127,10 @@ def cmd_raster_index(payload):
     parent = os.path.dirname(out_r)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    if overwrite and arcpy.Exists(out_r):
-        arcpy.management.Delete(out_r)
 
     res = _spectral_result(idx_type, payload)
+    if overwrite and arcpy.Exists(out_r):
+        arcpy.management.Delete(out_r)
     res.save(out_r)
     print(f"OK Spectral index ({idx_type.upper()}) -> {out_r}")
 
@@ -2061,9 +2167,9 @@ def cmd_raster_index(payload):
             raw_poly = os.path.join(arcpy.env.scratchGDB, "geokit_idx_raw_poly")
             if arcpy.Exists(raw_poly):
                 arcpy.management.Delete(raw_poly)
-            if arcpy.Exists(poly_out):
-                arcpy.management.Delete(poly_out)
             arcpy.conversion.RasterToPolygon(cls_tif, raw_poly, "SIMPLIFY", "Value")
+            if overwrite and arcpy.Exists(poly_out):
+                arcpy.management.Delete(poly_out)
             arcpy.management.Dissolve(raw_poly, poly_out, ["gridcode"])
             arcpy.management.AddField(poly_out, "KELAS", "TEXT", field_length=32)
             arcpy.management.AddField(poly_out, "AREA_HA", "DOUBLE")
@@ -2091,10 +2197,21 @@ def cmd_raster_contour(payload):
     parent = os.path.dirname(out_fc)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    if arcpy.Exists(out_fc):
-        arcpy.management.Delete(out_fc)
-
-    Contour(in_dem, out_fc, interval, base_c)
+    overwrite = _is_overwrite(payload)
+    tmp_fc = os.path.join(arcpy.env.scratchGDB, "geokit_contour_%d" % os.getpid())
+    if arcpy.Exists(tmp_fc):
+        arcpy.management.Delete(tmp_fc)
+    try:
+        Contour(in_dem, tmp_fc, interval, base_c)
+        if overwrite and arcpy.Exists(out_fc):
+            arcpy.management.Delete(out_fc)
+        arcpy.management.CopyFeatures(tmp_fc, out_fc)
+    finally:
+        try:
+            if arcpy.Exists(tmp_fc):
+                arcpy.management.Delete(tmp_fc)
+        except Exception:
+            pass
     arcpy.management.AddField(out_fc, "INDEX_KTR", "SHORT")
     idx_step = interval * float(idx_every)
     cnt = 0
@@ -2215,9 +2332,10 @@ def cmd_split(payload):
         print(f"No non-empty values found in field '{fname}'.", file=sys.stderr)
         return 1
     overwrite = _is_overwrite(payload)
+    used_dsts = set()
     for idx, v in enumerate(vals, 1):
         safe = sanitize_gdb_name(str(v))
-        dst = os.path.join(out_dir, f"{safe}.shp")
+        dst = _unique_output_path(os.path.join(out_dir, f"{safe}.shp"), used_dsts)
         err = _check_safe_output(dst, [src], overwrite)
         if err:
             print(err, file=sys.stderr)
@@ -3866,6 +3984,7 @@ def _run_payload_captured(payload):
     prev_comp = getattr(arcpy.env, "compression", None)
     cleanup_gj = lambda: None
     try:
+        _BATCH_USED_TARGETS.clear()
         arcpy.env.overwriteOutput = _is_overwrite(payload)
         try:
             arcpy.env.compression = "LZW"
@@ -3873,9 +3992,7 @@ def _run_payload_captured(payload):
             pass
         out_p = payload.get("out")
         if out_p and action not in ("layout_export", "raster_reclass", "raster_weighted_sum", "raster_interpolate", "raster_index"):
-            in_list = [payload.get("input"), payload.get("aoi"), payload.get("mask"), payload.get("dem"), payload.get("zones")]
-            if isinstance(payload.get("inputs"), list):
-                in_list.extend(payload.get("inputs"))
+            in_list = _collect_payload_inputs(payload)
             chk_err = _check_safe_output(out_p, in_list, arcpy.env.overwriteOutput)
             if chk_err and not os.path.isdir(out_p):
                 return 1, "", chk_err + "\n"
@@ -4061,6 +4178,7 @@ def main():
         sys.exit(2)
     import time
 
+    _BATCH_USED_TARGETS.clear()
     arcpy.env.overwriteOutput = _is_overwrite(payload)
     try:
         arcpy.env.compression = "LZW"
@@ -4068,9 +4186,7 @@ def main():
         pass
     out_p = payload.get("out")
     if out_p and action not in ("layout_export", "raster_reclass", "raster_weighted_sum", "raster_interpolate", "raster_index"):
-        in_list = [payload.get("input"), payload.get("aoi"), payload.get("mask"), payload.get("dem"), payload.get("zones")]
-        if isinstance(payload.get("inputs"), list):
-            in_list.extend(payload.get("inputs"))
+        in_list = _collect_payload_inputs(payload)
         chk_err = _check_safe_output(out_p, in_list, arcpy.env.overwriteOutput)
         if chk_err and not os.path.isdir(out_p):
             sys.stderr.write(chk_err + "\n")

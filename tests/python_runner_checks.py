@@ -679,6 +679,206 @@ def check_no_non_ascii_prints_and_piped_cp1252():
     print("[OK] Zero non-ASCII print() calls in Python runners/bridges (cp1252 pipe safe)")
 
 
+def check_p1_data_safety_runners():
+    """Regression tests for P1 Data Safety (DS-1, DS-2, DS-3, DS-5, DS-6) in both Python runners."""
+    import contextlib
+    import importlib.util
+    import tempfile
+    import types
+
+    @contextlib.contextmanager
+    def _stub_runner(rel_path, scratch_dir):
+        stub_sa = types.ModuleType("arcpy.sa")
+        stub_sa.Reclassify = lambda *a, **kw: types.SimpleNamespace(save=lambda _p: None)
+        stub_sa.RemapRange = lambda r: r
+        stub_da = types.ModuleType("arcpy.da")
+        stub_arcpy = types.ModuleType("arcpy")
+        stub_arcpy.sa = stub_sa
+        stub_arcpy.da = stub_da
+        stub_arcpy.env = types.SimpleNamespace(
+            overwriteOutput=False,
+            scratchFolder=scratch_dir,
+            scratchGDB=scratch_dir,
+            compression="LZW",
+        )
+        stub_arcpy.Exists = lambda p: os.path.exists(p)
+        stub_arcpy.CheckOutExtension = lambda _e: "CheckedOut"
+        stub_arcpy.management = types.SimpleNamespace(Delete=lambda _p: None, AddField=lambda *a, **kw: None)
+        stub_arcpy.Delete_management = lambda _p: None
+        stub_arcpy.AddField_management = lambda *a, **kw: None
+        stub_arcpy.ListFields = lambda _p: []
+
+        old_arcpy = sys.modules.get("arcpy")
+        old_sa = sys.modules.get("arcpy.sa")
+        old_da = sys.modules.get("arcpy.da")
+        sys.modules["arcpy"] = stub_arcpy
+        sys.modules["arcpy.sa"] = stub_sa
+        sys.modules["arcpy.da"] = stub_da
+        try:
+            spec = importlib.util.spec_from_file_location("gk_ds_runner", os.path.join(ROOT, rel_path))
+            mod = importlib.util.module_from_spec(spec)
+            if "arcmap" in rel_path:
+                mod.unicode = str
+                mod.basestring = str
+            spec.loader.exec_module(mod)
+            yield mod
+        finally:
+            for k, old in (("arcpy", old_arcpy), ("arcpy.sa", old_sa), ("arcpy.da", old_da)):
+                if old is not None:
+                    sys.modules[k] = old
+                else:
+                    sys.modules.pop(k, None)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        in_dir = os.path.join(tmp, "in_dir")
+        sub1 = os.path.join(in_dir, "sub1")
+        sub2 = os.path.join(in_dir, "sub2")
+        out_dir = os.path.join(tmp, "out_dir")
+        os.makedirs(sub1, exist_ok=True)
+        os.makedirs(sub2, exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)
+
+        src_a = os.path.join(in_dir, "roads.shp")
+        src_b = os.path.join(in_dir, "parcels.shp")
+        src_sub1 = os.path.join(sub1, "roads.shp")
+        src_sub2 = os.path.join(sub2, "roads.shp")
+        for p in (src_a, src_b, src_sub1, src_sub2):
+            open(p, "wb").write(b"shp")
+
+        for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py"):
+            with _stub_runner(rel, tmp) as mod:
+                # DS-1: resolve_out_target MUST refuse dst == src even with overwriteOutput = True
+                mod._BATCH_USED_TARGETS.clear()
+                mod.arcpy.env.overwriteOutput = True
+                try:
+                    mod.resolve_out_target(src_a, "vector", in_dir, "dir")
+                    raise AssertionError(f"{rel}: resolve_out_target allowed overwriting input dataset when out==input dir")
+                except RuntimeError as exc:
+                    assert "Refusing to overwrite input" in str(exc), f"{rel}: unexpected error: {exc}"
+
+                # DS-1b: resolve_out_target MUST refuse existing output in dir when overwriteOutput = False
+                existing_out = os.path.join(out_dir, "parcels.shp")
+                open(existing_out, "wb").write(b"old")
+                mod._BATCH_USED_TARGETS.clear()
+                mod.arcpy.env.overwriteOutput = False
+                try:
+                    mod.resolve_out_target(src_b, "vector", out_dir, "dir")
+                    raise AssertionError(f"{rel}: resolve_out_target allowed overwriting existing target in Safe Mode")
+                except RuntimeError as exc:
+                    assert "already exists" in str(exc).lower() or "overwrite" in str(exc).lower(), f"{rel}: {exc}"
+                os.remove(existing_out)
+
+                # DS-2: _collect_payload_inputs must include overlay/table/extent/near_layer and block out == overlay
+                in_list = mod._collect_payload_inputs({
+                    "action": "intersect",
+                    "input": src_a,
+                    "overlay": src_b,
+                    "table": os.path.join(tmp, "t.dbf"),
+                    "extent": os.path.join(tmp, "e.shp"),
+                    "near_layer": os.path.join(tmp, "n.shp"),
+                })
+                assert src_b in in_list, f"{rel}: overlay missing from _collect_payload_inputs"
+                assert os.path.join(tmp, "t.dbf") in in_list
+                assert os.path.join(tmp, "e.shp") in in_list
+                assert os.path.join(tmp, "n.shp") in in_list
+                err_ov = mod._check_safe_output(src_b, in_list, True)
+                assert err_ov is not None, f"{rel}: _check_safe_output failed to block out == overlay even with overwrite=True"
+                # change/exposure treat `table` as an output, not an input
+                assert os.path.join(tmp, "rep.csv") not in mod._collect_payload_inputs({
+                    "action": "change", "input": src_a, "overlay": src_b, "table": os.path.join(tmp, "rep.csv")
+                })
+
+                # DS-3: batch name collisions across subfolders must disambiguate instead of clobbering
+                mod._BATCH_USED_TARGETS.clear()
+                mod.arcpy.env.overwriteOutput = True
+                d1 = mod.resolve_out_target(src_sub1, "vector", out_dir, "dir")
+                d2 = mod.resolve_out_target(src_sub2, "vector", out_dir, "dir")
+                assert os.path.normcase(d1) != os.path.normcase(d2), f"{rel}: batch collision not disambiguated: {d1} == {d2}"
+                assert d2.endswith("roads_2.shp"), f"{rel}: unexpected disambiguated path: {d2}"
+
+                # DS-5: raster index failure must NOT delete pre-existing output before compute completes
+                prev_out = os.path.join(out_dir, "existing_ndvi.tif")
+                open(prev_out, "wb").write(b"precious_old_raster")
+                deleted_paths = []
+                def _rec_del(p):
+                    deleted_paths.append(p)
+                if hasattr(mod.arcpy, "management"):
+                    mod.arcpy.management.Delete = _rec_del
+                mod.arcpy.Delete_management = _rec_del
+                orig_spec = mod._spectral_result
+                def _boom(*_a, **_kw):
+                    raise RuntimeError("simulated raster compute failure")
+                mod._spectral_result = _boom
+                try:
+                    try:
+                        mod.cmd_raster_index({
+                            "index_type": "ndvi",
+                            "band_a": src_a,
+                            "band_b": src_b,
+                            "out": prev_out,
+                            "overwrite": True,
+                        })
+                    except RuntimeError:
+                        pass
+                finally:
+                    mod._spectral_result = orig_spec
+                assert prev_out not in deleted_paths and os.path.exists(prev_out), (
+                    f"{rel}: DS-5 violated — existing output deleted before compute succeeded!"
+                )
+
+                # DS-6a: unbounded ast.Pow and pow() must raise ValueError immediately (no DoS hang)
+                try:
+                    tree = mod._compile_safe_math("9 ** 9 ** 9 ** 9")
+                    mod._eval_safe_math_node(tree, {}, {"pow": mod._safe_pow})
+                    raise AssertionError(f"{rel}: 9**9**9**9 did not raise ValueError")
+                except ValueError:
+                    pass
+                try:
+                    mod._safe_pow(9, 99999)
+                    raise AssertionError(f"{rel}: _safe_pow(9, 99999) did not raise ValueError")
+                except ValueError:
+                    pass
+
+                # DS-6b: calc-field two-pass guard must leave dataset untouched on mid-cursor ZeroDivisionError
+                mutated = []
+                added_fields = []
+                rows_data = [[10.0, 2.0], [20.0, 0.0]]
+                class _FakeSC:
+                    def __init__(self, _ds, _flds):
+                        pass
+                    def __enter__(self):
+                        return iter(rows_data)
+                    def __exit__(self, *a):
+                        return False
+                class _FakeUC:
+                    def __init__(self, _ds, _flds):
+                        mutated.append("update_cursor_opened")
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *a):
+                        return False
+                mod.arcpy.ListFields = lambda _p: [
+                    types.SimpleNamespace(name="A", type="Double"),
+                    types.SimpleNamespace(name="B", type="Double"),
+                ]
+                mod.arcpy.da.SearchCursor = _FakeSC
+                mod.arcpy.da.UpdateCursor = _FakeUC
+                if hasattr(mod.arcpy, "management"):
+                    mod.arcpy.management.AddField = lambda *a, **kw: added_fields.append(a)
+                mod.arcpy.AddField_management = lambda *a, **kw: added_fields.append(a)
+                rc_cf = mod.cmd_calc_field({
+                    "input": src_a,
+                    "field": "RATIO",
+                    "expr": "A / B",
+                    "field_type": "DOUBLE",
+                })
+                assert rc_cf == 1, f"{rel}: calc-field should return 1 on ZeroDivisionError, got {rc_cf}"
+                assert not added_fields and not mutated, (
+                    f"{rel}: calc-field mutated dataset despite mid-cursor error: added={added_fields}, mutated={mutated}"
+                )
+    print("[OK] P1 Data Safety runner guards verified (DS-1, DS-2, DS-3, DS-5, DS-6 on Pro + ArcMap)")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -690,4 +890,5 @@ if __name__ == "__main__":
     check_pyflakes_and_runner_stubs()
     check_live_protocol_parity()
     check_no_non_ascii_prints_and_piped_cp1252()
+    check_p1_data_safety_runners()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")
