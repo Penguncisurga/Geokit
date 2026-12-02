@@ -746,7 +746,7 @@ pub fn run(cmd: ModelCommand) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&ahp_to_json(&res))?);
             } else {
                 let mut tbl = Table::new();
-                tbl.load_preset(UTF8_FULL)
+                tbl.load_style(UTF8_FULL)
                     .set_content_arrangement(ContentArrangement::Dynamic)
                     .set_header(vec!["Rank", "Criterion", "Weight", "Percent"]);
                 let mut idxs: Vec<usize> = (0..res.criteria.len()).collect();

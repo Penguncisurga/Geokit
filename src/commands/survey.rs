@@ -682,7 +682,7 @@ fn run_blocks(
             blok_ha
         );
         let mut tbl = Table::new();
-        tbl.load_preset(UTF8_FULL);
+        tbl.load_style(UTF8_FULL);
         tbl.set_header(vec!["BLOK_ID", "CENTER_LON", "CENTER_LAT", "HA", "AOI_%"]);
         for b in summaries.iter().take(12) {
             tbl.add_row(vec![

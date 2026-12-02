@@ -1781,7 +1781,7 @@ fn run_native_summary(
     }
 
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL);
+    table.load_style(UTF8_FULL);
     table.set_header(vec![grp_key.as_str(), "Fitur", area_col_name, "Persen (%)"]);
     for (k, (cnt, area)) in &groups {
         let pct = if has_area {

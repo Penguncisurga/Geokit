@@ -30,7 +30,7 @@ pub fn run(path: &Path, json_output: bool) -> Result<()> {
     }
 
     let mut table = Table::new();
-    table.load_preset(UTF8_FULL);
+    table.load_style(UTF8_FULL);
     table.set_header(vec!["Category", "Dataset", "Files", "Size", "Status"]);
 
     let mut issue_count = 0usize;
