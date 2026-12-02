@@ -468,6 +468,8 @@ fn curl_post_json(url: &str, body: &Value) -> Result<String> {
     let out = Command::new("curl")
         .args([
             "-fsSL",
+            "--noproxy",
+            "127.0.0.1,localhost",
             "-A",
             "geokit-gis-cli/2.12 (+https://github.com/Penguncisurga/Geokit)",
             "--connect-timeout",
@@ -498,6 +500,8 @@ fn curl_get_text(url: &str) -> Result<String> {
     let out = Command::new("curl")
         .args([
             "-fsSL",
+            "--noproxy",
+            "127.0.0.1,localhost",
             "-A",
             "geokit-gis-cli/2.12 (+https://github.com/Penguncisurga/Geokit)",
             "--connect-timeout",

@@ -4,6 +4,15 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.15.0] - 2026-12-02
+
+### Added
+- **Batch PostGIS Sync (`geokit db push|pull|tables`) + 24th MCP Tool (`geokit_db`)**:
+  - `geokit db push <file|folder> --dsn ... [--schema public] [--srid 32749] [--mode fail|append|overwrite]`: Batch-uploads `.shp`/`.gpkg`/`.geojson`/`.kml`/`.gpx` into PostgreSQL/PostGIS via GDAL `ogr2ogr` with `PG_USE_COPY`, `UTF-8`, automatic `GIST` spatial index, `PROMOTE_TO_MULTI`, SQL identifier validation, and Safe Mode default (`fail`).
+  - `geokit db pull --tables t1,t2|--all --out <dir|file.gpkg> [--to gpkg|shp|geojson] [--where ...]`: Exports PostGIS spatial tables to multi-layer GeoPackage, Shapefile, or GeoJSON.
+  - `geokit db tables`: Lists spatial tables in a schema (read-only).
+  - Supports `GEOKIT_PG_DSN` env var and **redacts passwords** across all stdout, stderr, `--dry-run`, and JSON reports.
+
 ## [2.14.1] - 2026-12-01
 
 ### Fixed

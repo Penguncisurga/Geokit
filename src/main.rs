@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use commands::accuracy::AccuracyCommand;
 use commands::daemon::DaemonCommand;
+use commands::db::DbCommand;
 use commands::fetch::FetchCommand;
 use commands::gp::GpCommand;
 use commands::hydro::HydroCommand;
@@ -216,6 +217,11 @@ enum Commands {
         #[command(subcommand)]
         command: FetchCommand,
     },
+    /// Batch push/pull vector layers between local GIS files (.shp/.gpkg/.geojson) and PostgreSQL/PostGIS via GDAL
+    Db {
+        #[command(subcommand)]
+        command: DbCommand,
+    },
     /// Export one or more .shp/.geojson layers into a single self-contained multi-layer interactive Leaflet HTML webmap (no ArcGIS needed)
     Webmap {
         /// One or more input shapefile (.shp) or GeoJSON (.geojson) layers
@@ -368,6 +374,7 @@ fn real_main() -> Result<()> {
         }
         Commands::Report { path, out } => commands::report::run(&path, &out),
         Commands::Fetch { command } => commands::fetch::run(command),
+        Commands::Db { command } => commands::db::run(command),
         Commands::Webmap {
             inputs,
             out,

@@ -192,7 +192,7 @@ fn test_mcp_server_stdio_handshake_and_tools() {
 
     let list_resp: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 24);
 
     let call_resp: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
     assert_eq!(call_resp["result"]["isError"], false);
@@ -758,7 +758,7 @@ fn test_mcp_tools_schema_contract_integrity() {
     let line = String::from_utf8_lossy(&output.stdout);
     let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 24);
 
     let mut seen_names = HashSet::new();
     for tool in tools {
@@ -2110,12 +2110,12 @@ fn test_model_ahp_cli_and_update_check_mock_http() {
         .args(["update", "--check", "--json"])
         .output()
         .unwrap();
-    srv.join().unwrap();
     assert!(
         upd.status.success(),
         "update --check failed: {}",
         String::from_utf8_lossy(&upd.stderr)
     );
+    srv.join().unwrap();
     let uj: serde_json::Value = serde_json::from_slice(&upd.stdout).unwrap();
     assert_eq!(uj["update_available"], true);
     assert_eq!(uj["latest_version"], "v9.9.9");
@@ -2421,4 +2421,113 @@ args = ["webmap", "./work/hazard.shp", "--out", "./out/map.html"]
     assert!(fs::read_to_string(&html_out)
         .unwrap()
         .contains("Download SVG"));
+}
+
+#[test]
+fn test_db_push_and_pull_dry_run_redacts_password_and_validates_identifiers() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let vec_dir = root.join("layers");
+    fs::create_dir_all(&vec_dir).unwrap();
+    let gj1 = vec_dir.join("Batas Desa (2024).geojson");
+    let gj2 = vec_dir.join("Jalan Utama.geojson");
+    let sample_gj = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"NAMA":"A"},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#;
+    fs::write(&gj1, sample_gj).unwrap();
+    fs::write(&gj2, sample_gj).unwrap();
+
+    let secret_dsn = "postgresql://gis_admin:TopSecretPass99@db.example.local:5432/geodb";
+
+    // 1. Batch folder push --dry-run --json MUST redact password and sanitize table names
+    let push_out = geokit_bin()
+        .args([
+            "db",
+            "push",
+            vec_dir.to_str().unwrap(),
+            "--dsn",
+            secret_dsn,
+            "--schema",
+            "spatial",
+            "--srid",
+            "32749",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        push_out.status.success(),
+        "db push dry-run failed: {}",
+        String::from_utf8_lossy(&push_out.stderr)
+    );
+    let stdout_str = String::from_utf8_lossy(&push_out.stdout);
+    let stderr_str = String::from_utf8_lossy(&push_out.stderr);
+    assert!(!stdout_str.contains("TopSecretPass99"));
+    assert!(!stderr_str.contains("TopSecretPass99"));
+    let pj: serde_json::Value = serde_json::from_str(&stdout_str).unwrap();
+    assert_eq!(pj["count"], 2);
+    assert_eq!(pj["layers"][0]["target"], "spatial.batas_desa_2024");
+    assert_eq!(pj["layers"][1]["target"], "spatial.jalan_utama");
+
+    // 2. Reject SQL-injection schema identifier
+    let bad_schema = geokit_bin()
+        .args([
+            "db",
+            "push",
+            gj1.to_str().unwrap(),
+            "--dsn",
+            secret_dsn,
+            "--schema",
+            "public; DROP TABLE users",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_schema.status.success());
+
+    // 3. Pull --dry-run --json into multi-layer .gpkg & Safe Mode blocks existing file
+    let gpkg_out = root.join("export.gpkg");
+    let pull_ok = geokit_bin()
+        .env("GEOKIT_PG_DSN", secret_dsn)
+        .args([
+            "db",
+            "pull",
+            "--tables",
+            "batas_desa,sungai",
+            "--out",
+            gpkg_out.to_str().unwrap(),
+            "--to",
+            "gpkg",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        pull_ok.status.success(),
+        "db pull dry-run failed: {}",
+        String::from_utf8_lossy(&pull_ok.stderr)
+    );
+    let pull_stdout = String::from_utf8_lossy(&pull_ok.stdout);
+    assert!(!pull_stdout.contains("TopSecretPass99"));
+    let plj: serde_json::Value = serde_json::from_str(&pull_stdout).unwrap();
+    assert_eq!(plj["count"], 2);
+
+    // Pre-create export.gpkg -> Safe Mode without --overwrite MUST fail
+    fs::write(&gpkg_out, b"existing").unwrap();
+    let pull_safe_fail = geokit_bin()
+        .env("GEOKIT_PG_DSN", secret_dsn)
+        .args([
+            "db",
+            "pull",
+            "--tables",
+            "batas_desa",
+            "--out",
+            gpkg_out.to_str().unwrap(),
+            "--to",
+            "gpkg",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(!pull_safe_fail.status.success());
 }

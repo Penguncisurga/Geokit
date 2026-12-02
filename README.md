@@ -254,7 +254,7 @@ tabular = "05_Tabular"
 
 ### 6. Built-in MCP Server (`geokit mcp`) & ArcMap 10.x Support
 
-`geokit` ships with a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdio` exposing **23 GIS tools** (including `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, and `geokit_model`) and **3 built-in GIS SOP Playbook Prompts** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — see [AGENT_GUIDE.md](AGENT_GUIDE.md)), allowing AI assistants (Antigravity, Claude Desktop, Cursor, VS Code) to run end-to-end GIS workflows natively. Supports read-only mode (`GEOKIT_MCP_READONLY=1`) and workspace confinement (`GEOKIT_WORKSPACE_ROOT`).
+`geokit` ships with a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdio` exposing **24 GIS tools** (including `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, `geokit_model`, and `geokit_db`) and **3 built-in GIS SOP Playbook Prompts** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — see [AGENT_GUIDE.md](AGENT_GUIDE.md)), allowing AI assistants (Antigravity, Claude Desktop, Cursor, VS Code) to run end-to-end GIS workflows natively. Supports read-only mode (`GEOKIT_MCP_READONLY=1`) and workspace confinement (`GEOKIT_WORKSPACE_ROOT`).
 
 Add to your MCP client configuration:
 

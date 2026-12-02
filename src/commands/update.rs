@@ -161,6 +161,8 @@ fn curl_get_github_json(url: &str) -> Result<Value> {
     let mut cmd = Command::new("curl");
     cmd.args([
         "-fsSL",
+        "--noproxy",
+        "127.0.0.1,localhost",
         "-A",
         &format!(
             "geokit-updater/{} (+https://github.com/Penguncisurga/Geokit)",

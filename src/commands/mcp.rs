@@ -762,6 +762,31 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["action"]
             }
+        },
+        {
+            "name": "geokit_db",
+            "description": "Batch push/pull vector layers (.shp, .gpkg, .geojson) to/from PostgreSQL/PostGIS via GDAL ogr2ogr, or list spatial tables (tables). Credentials are always redacted from outputs and can be supplied via GEOKIT_PG_DSN env var.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["push", "pull", "tables"] },
+                    "dsn": { "type": "string", "description": "Optional PostGIS DSN ('postgresql://...' or 'PG:...'); omit to use GEOKIT_PG_DSN env var" },
+                    "input": { "type": "string", "description": "Input vector file or folder to upload (for push)" },
+                    "schema": { "type": "string", "description": "PostgreSQL schema name (default: public)" },
+                    "table": { "type": "string", "description": "Explicit target table name (for single-file push)" },
+                    "tables": { "type": "string", "description": "Comma-separated PostGIS table names to export (for pull)" },
+                    "all": { "type": "boolean", "description": "Pull all spatial tables in schema (for pull)" },
+                    "out": { "type": "string", "description": "Output directory or file path (for pull)" },
+                    "to": { "type": "string", "enum": ["gpkg", "shp", "geojson"], "description": "Export format (default: gpkg, for pull)" },
+                    "srid": { "type": "integer", "description": "Optional target EPSG SRID (e.g. 4326 or 32749)" },
+                    "geom_col": { "type": "string", "description": "Geometry column name in PostGIS (default: geom, for push)" },
+                    "mode": { "type": "string", "enum": ["fail", "append", "overwrite"], "description": "Table collision mode (default: fail Safe Mode, for push)" },
+                    "where": { "type": "string", "description": "Optional SQL WHERE filter (for pull)" },
+                    "dry_run": { "type": "boolean", "description": "Preview planned PostGIS operations without connecting" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files/tables" }
+                },
+                "required": ["action"]
+            }
         }
     ]"#,
     )
@@ -811,6 +836,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_pipeline" => {
             matches!(str_arg(args, "action"), Some("graph")) && str_arg(args, "out").is_none()
         }
+        "geokit_db" => matches!(str_arg(args, "action"), Some("tables")),
         _ => false,
     }
 }
@@ -1964,6 +1990,86 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     }
                 }
                 _ => return (format!("Unknown model action: {action}"), true),
+            }
+        }
+        "geokit_db" => {
+            let Some(action) = str_arg(args, "action") else {
+                return ("Missing required argument: action".into(), true);
+            };
+            if bool_arg(args, "overwrite") {
+                cli_args.push("--overwrite".into());
+            }
+            cli_args.extend(["db".into(), action.into()]);
+            match action {
+                "push" => {
+                    let Some(input) = str_arg(args, "input") else {
+                        return ("Missing required argument for db push: input".into(), true);
+                    };
+                    cli_args.push(input.into());
+                    if let Some(d) = str_arg(args, "dsn") {
+                        cli_args.extend(["--dsn".into(), d.into()]);
+                    }
+                    if let Some(sc) = str_arg(args, "schema") {
+                        cli_args.extend(["--schema".into(), sc.into()]);
+                    }
+                    if let Some(t) = str_arg(args, "table") {
+                        cli_args.extend(["--table".into(), t.into()]);
+                    }
+                    if let Some(srid) = args.get("srid").and_then(|v| v.as_u64()) {
+                        cli_args.extend(["--srid".into(), srid.to_string()]);
+                    }
+                    if let Some(gc) = str_arg(args, "geom_col") {
+                        cli_args.extend(["--geom-col".into(), gc.into()]);
+                    }
+                    if let Some(m) = str_arg(args, "mode") {
+                        cli_args.extend(["--mode".into(), m.into()]);
+                    }
+                    if bool_arg(args, "dry_run") {
+                        cli_args.push("--dry-run".into());
+                    }
+                    cli_args.push("--json".into());
+                }
+                "pull" => {
+                    let Some(out) = str_arg(args, "out") else {
+                        return ("Missing required argument for db pull: out".into(), true);
+                    };
+                    cli_args.extend(["--out".into(), out.into()]);
+                    if let Some(d) = str_arg(args, "dsn") {
+                        cli_args.extend(["--dsn".into(), d.into()]);
+                    }
+                    if let Some(t) = str_arg(args, "tables") {
+                        cli_args.extend(["--tables".into(), t.into()]);
+                    }
+                    if bool_arg(args, "all") {
+                        cli_args.push("--all".into());
+                    }
+                    if let Some(sc) = str_arg(args, "schema") {
+                        cli_args.extend(["--schema".into(), sc.into()]);
+                    }
+                    if let Some(to) = str_arg(args, "to") {
+                        cli_args.extend(["--to".into(), to.into()]);
+                    }
+                    if let Some(srid) = args.get("srid").and_then(|v| v.as_u64()) {
+                        cli_args.extend(["--srid".into(), srid.to_string()]);
+                    }
+                    if let Some(w) = str_arg(args, "where") {
+                        cli_args.extend(["--where".into(), w.into()]);
+                    }
+                    if bool_arg(args, "dry_run") {
+                        cli_args.push("--dry-run".into());
+                    }
+                    cli_args.push("--json".into());
+                }
+                "tables" => {
+                    if let Some(d) = str_arg(args, "dsn") {
+                        cli_args.extend(["--dsn".into(), d.into()]);
+                    }
+                    if let Some(sc) = str_arg(args, "schema") {
+                        cli_args.extend(["--schema".into(), sc.into()]);
+                    }
+                    cli_args.push("--json".into());
+                }
+                _ => return (format!("Unknown db action: {action}"), true),
             }
         }
         _ => return (format!("Unknown tool: {name}"), true),

@@ -245,6 +245,8 @@ pub(crate) fn curl_download(url: &str, dst: &Path) -> Result<()> {
     let out = Command::new("curl")
         .args([
             "-fsSL",
+            "--noproxy",
+            "127.0.0.1,localhost",
             "--retry",
             "2",
             "--retry-delay",
