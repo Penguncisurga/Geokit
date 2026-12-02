@@ -845,7 +845,7 @@ def start_bridge(port=PORT):
     _SERVER = srv
     _SERVER_THREAD = threading.Thread(target=_serve_loop, args=(srv,), daemon=True)
     _SERVER_THREAD.start()
-    print(f"[GeoKit Pro Bridge] Listening on {HOST}:{port} — ready for `geokit live` & MCP!")
+    print(f"[GeoKit Pro Bridge] Listening on {HOST}:{port} - ready for `geokit live` & MCP!")
 
 
 def stop_bridge():

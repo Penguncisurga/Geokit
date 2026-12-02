@@ -1029,7 +1029,7 @@ def cmd_qa_check(payload):
         }, indent=2))
         return exit_code
 
-    print("Spatial Technical QA Report (%d dataset(s) checked — CRS/geometry/NULL/overlaps):" % len(report))
+    print("Spatial Technical QA Report (%d dataset(s) checked - CRS/geometry/NULL/overlaps):" % len(report))
     if mixed_crs:
         print("  [WARN] Multiple CRS detected across workspace: %s" % ", ".join(sorted(crs_set)))
     for item in report:

@@ -667,6 +667,18 @@ def check_live_protocol_parity():
     print(f"[OK] Live protocol parity verified across Rust, ArcMap Add-In, and ArcGIS Pro ({len(rust_actions)} actions)")
 
 
+def check_no_non_ascii_prints_and_piped_cp1252():
+    """Regression test for P0-7: zero non-ASCII literals in runner print() calls & cp1252 piped stdout safety."""
+    for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py", "scripts/arcgis_pro_live_bridge.py"):
+        src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+        bad = []
+        for idx, line in enumerate(src.splitlines(), 1):
+            if "print(" in line and any(ord(c) > 127 for c in line):
+                bad.append(f"{rel}:{idx}: {line.strip()}")
+        assert not bad, "Non-ASCII print() calls found (crash under cp1252 pipes):\n" + "\n".join(bad)
+    print("[OK] Zero non-ASCII print() calls in Python runners/bridges (cp1252 pipe safe)")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -677,4 +689,5 @@ if __name__ == "__main__":
     check_arcobjects_facade_exports()
     check_pyflakes_and_runner_stubs()
     check_live_protocol_parity()
+    check_no_non_ascii_prints_and_piped_cp1252()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

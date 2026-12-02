@@ -657,10 +657,11 @@ def cmd_intersect(payload):
         dst = resolve_out_target(src, "vector", payload["out"], ctype)
         try:
             arcpy.analysis.Intersect([src, overlay], dst)
-            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} ∩ {os.path.basename(overlay)} -> {dst}")
         except Exception as exc:
             failures += 1
             print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+        else:
+            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} x {os.path.basename(overlay)} -> {dst}")
     print(f"Summary: {len(items) - failures} intersected, {failures} failed.")
     return 1 if failures else 0
 
@@ -1336,7 +1337,7 @@ def cmd_qa_check(payload):
         }, indent=2))
         return exit_code
 
-    print(f"Spatial Technical QA Report ({len(report)} dataset(s) checked — CRS/geometry/NULL/overlaps):")
+    print(f"Spatial Technical QA Report ({len(report)} dataset(s) checked - CRS/geometry/NULL/overlaps):")
     if mixed_crs:
         print(f"  [WARN] Multiple CRS detected across workspace: {', '.join(sorted(crs_set))}")
     for item in report:

@@ -388,7 +388,8 @@ pub fn start_daemon(
                 bail!("ArcMap 10.x Python (python.exe) was not found.");
             };
             let mut c = Command::new(python_exe);
-            c.arg(&script_path)
+            c.env("PYTHONIOENCODING", "utf-8")
+                .arg(&script_path)
                 .arg("--serve")
                 .arg(port.to_string())
                 .arg("--idle-minutes")
@@ -402,7 +403,9 @@ pub fn start_daemon(
             };
             if let Some(py_exe) = resolve_pro_python_exe(&propy) {
                 let mut c = Command::new(py_exe);
-                c.arg(&script_path)
+                c.env("PYTHONIOENCODING", "utf-8")
+                    .env("PYTHONUTF8", "1")
+                    .arg(&script_path)
                     .arg("--serve")
                     .arg(port.to_string())
                     .arg("--idle-minutes")
@@ -410,7 +413,9 @@ pub fn start_daemon(
                 c
             } else {
                 let mut c = Command::new("cmd");
-                c.arg("/C")
+                c.env("PYTHONIOENCODING", "utf-8")
+                    .env("PYTHONUTF8", "1")
+                    .arg("/C")
                     .arg(&propy)
                     .arg(&script_path)
                     .arg("--serve")
@@ -680,6 +685,8 @@ pub fn run_arcpy_job<T: Serialize>(override_propy: Option<&Path>, payload: &T) -
             .unwrap_or(false)
     {
         Command::new("cmd")
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1")
             .arg("/C")
             .arg(&propy)
             .arg(script_file.path())
@@ -691,6 +698,8 @@ pub fn run_arcpy_job<T: Serialize>(override_propy: Option<&Path>, payload: &T) -
             .with_context(|| format!("Failed to invoke {}", propy.display()))?
     } else {
         Command::new(&propy)
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1")
             .arg(script_file.path())
             .arg(payload_file.path())
             .stdin(Stdio::null())
@@ -767,6 +776,7 @@ pub fn run_arcmap_job<T: Serialize>(
         .context("Failed to write temporary payload file")?;
 
     let status = Command::new(&python_exe)
+        .env("PYTHONIOENCODING", "utf-8")
         .arg(script_file.path())
         .arg(payload_file.path())
         .stdin(Stdio::null())
