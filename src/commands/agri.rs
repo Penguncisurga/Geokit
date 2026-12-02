@@ -2799,21 +2799,15 @@ fn load_slope_samples(
         }
         "tif" | "tiff" => {
             let gdal = detect_gdal();
-            let Some(gt) = gdal.gdal_translate else {
+            let Some(ref gt) = gdal.gdal_translate else {
                 bail!(
                     "Reading GeoTIFF slope rasters requires GDAL (`gdal_translate`). Convert to .asc or pass a vector/CSV with --slope-field."
                 );
             };
             let tmp = tempfile::tempdir()?;
             let asc_path = tmp.path().join("slope.asc");
-            let mut cmd = std::process::Command::new(&gt);
-            if let Some(pd) = &gdal.proj_data {
-                cmd.env("PROJ_DATA", pd);
-                cmd.env("PROJ_LIB", pd);
-            }
-            if let Some(gd) = &gdal.gdal_data {
-                cmd.env("GDAL_DATA", gd);
-            }
+            let mut cmd = std::process::Command::new(gt);
+            crate::engine::gdal::apply_gdal_env(&mut cmd, &gdal);
             let output = cmd
                 .args(["-of", "AAIGrid"])
                 .arg(input)

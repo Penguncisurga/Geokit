@@ -537,13 +537,15 @@ fn fetch_planetary_computer_sas(sas_url: &str) -> Result<String> {
 /// Returns `Ok(true)` if downloaded & clipped cleanly, `Ok(false)` if GDAL is unavailable or `/vsicurl/` failed
 /// (caller then falls back to full `curl_download` + local clip).
 fn try_gdal_vsicurl_clip(url: &str, aoi_path: &Path, target_epsg: Option<u32>, dst: &Path) -> bool {
-    let Some(gdalwarp) = detect_gdal().gdalwarp else {
+    let gdal = detect_gdal();
+    let Some(ref gdalwarp) = gdal.gdalwarp else {
         return false;
     };
     let part = dst.with_extension("tif.part");
     let _ = fs::remove_file(&part);
     let vsi_src = format!("/vsicurl/{url}");
     let mut cmd = Command::new(gdalwarp);
+    crate::engine::gdal::apply_gdal_env(&mut cmd, &gdal);
     cmd.env("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
         .env("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif,.TIF,.tiff")
         .args([

@@ -142,6 +142,10 @@ pub fn run(
                 p.display(),
                 gdal.source.as_deref().unwrap_or("detected")
             );
+            match &gdal.proj_data {
+                Some(pd) => println!("      PROJ data: {}", pd.display()),
+                None => println!("      PROJ data: isolated (system PROJ_LIB/PROJ_DATA cleared)"),
+            }
         }
         None => {
             println!(

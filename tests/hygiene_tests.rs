@@ -3075,3 +3075,52 @@ fn test_v2171_hardening_mcp_overwrite_bom_confinement_and_eudr_precision() {
         .unwrap_or("")
         .contains("GEOKIT_WORKSPACE_ROOT"));
 }
+
+#[test]
+fn test_gdal_isolates_foreign_proj_lib_env_on_path_gdal() {
+    let doc = geokit_bin().args(["doctor", "--json"]).output().unwrap();
+    assert!(doc.status.success());
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    let Some(ogr_str) = doc_json["gdal"]["ogr2ogr"].as_str() else {
+        return;
+    };
+    let ogr_dir = std::path::Path::new(ogr_str).parent().unwrap();
+    let cur_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![ogr_dir.to_path_buf()];
+    paths.extend(std::env::split_paths(&cur_path));
+    let new_path = std::env::join_paths(paths).unwrap();
+
+    let dir = tempdir().unwrap();
+    let src_gj = dir.path().join("p03_src.geojson");
+    fs::write(
+        &src_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"ID":1},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#,
+    )
+    .unwrap();
+    let out_shp = dir.path().join("p03_utm49s.shp");
+
+    // Poison PROJ_LIB and PROJ_DATA with a bogus foreign directory while ogr2ogr is on PATH
+    let res = geokit_bin()
+        .env("PATH", &new_path)
+        .env("PROJ_LIB", dir.path().join("foreign_postgis_proj"))
+        .env("PROJ_DATA", dir.path().join("foreign_postgis_proj"))
+        .args([
+            "--engine",
+            "gdal",
+            "gp",
+            "project",
+            src_gj.to_str().unwrap(),
+            "--epsg",
+            "32749",
+            "--out",
+            out_shp.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "GDAL project must ignore foreign PROJ_LIB/PROJ_DATA (P0-3): {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert!(out_shp.is_file());
+}

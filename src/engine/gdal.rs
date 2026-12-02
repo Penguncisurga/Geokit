@@ -27,19 +27,83 @@ impl GdalEnvironment {
     }
 }
 
+fn find_sibling_or_path(bin_dir: &Path, name: &str) -> Option<PathBuf> {
+    let exe_name = if cfg!(target_os = "windows") {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    let sibling = bin_dir.join(&exe_name);
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    find_on_path(name)
+}
+
+/// Derives matching `proj_data` and `gdal_data` directories relative to a GDAL binary path
+/// (handles conda `Library/bin` -> `Library/share/proj`, QGIS/OSGeo4W `bin` -> `share/proj`,
+/// and Unix `/usr/bin` or `/opt/homebrew/bin` -> `../share/proj`).
+pub fn derive_data_dirs_for_bin(bin_path: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let Some(bin_dir) = bin_path.parent() else {
+        return (None, None);
+    };
+    let prefix = bin_dir.parent();
+
+    let mut proj_candidates: Vec<PathBuf> = Vec::new();
+    let mut gdal_candidates: Vec<PathBuf> = Vec::new();
+    if let Some(pref) = prefix {
+        proj_candidates.push(pref.join("share").join("proj"));
+        proj_candidates.push(pref.join("Library").join("share").join("proj"));
+        proj_candidates.push(pref.join("proj"));
+
+        gdal_candidates.push(pref.join("share").join("gdal"));
+        gdal_candidates.push(pref.join("apps").join("gdal").join("share").join("gdal"));
+        gdal_candidates.push(pref.join("Library").join("share").join("gdal"));
+        gdal_candidates.push(pref.join("gdal"));
+    }
+    proj_candidates.push(bin_dir.join("proj"));
+    gdal_candidates.push(bin_dir.join("gdal-data"));
+
+    let proj_data = proj_candidates
+        .iter()
+        .find(|p| p.join("proj.db").is_file())
+        .or_else(|| proj_candidates.iter().find(|p| p.is_dir()))
+        .cloned();
+    let gdal_data = gdal_candidates.into_iter().find(|p| p.is_dir());
+    (proj_data, gdal_data)
+}
+
+/// Applies isolated PROJ/GDAL environment variables to a child GDAL process.
+/// Removes any inherited foreign `PROJ_LIB` / `PROJ_DATA` (e.g. PostGIS proj.db) when none is
+/// derived, preventing `DATABASE.LAYOUT.VERSION` mismatches.
+pub fn apply_gdal_env(cmd: &mut Command, gdal: &GdalEnvironment) {
+    if let Some(proj) = &gdal.proj_data {
+        cmd.env("PROJ_DATA", proj).env("PROJ_LIB", proj);
+    } else {
+        cmd.env_remove("PROJ_DATA").env_remove("PROJ_LIB");
+    }
+    if let Some(gd) = &gdal.gdal_data {
+        cmd.env("GDAL_DATA", gd);
+    } else {
+        cmd.env_remove("GDAL_DATA");
+    }
+}
+
 /// Auto-detects GDAL/OGR binaries from PATH or standard QGIS installations on Windows.
 pub fn detect_gdal() -> GdalEnvironment {
     if let Some(ogr2ogr) = find_on_path("ogr2ogr") {
+        let bin_dir = ogr2ogr.parent().unwrap_or_else(|| Path::new("."));
+        let (proj_data, gdal_data) = derive_data_dirs_for_bin(&ogr2ogr);
         return GdalEnvironment {
+            ogrinfo: find_sibling_or_path(bin_dir, "ogrinfo"),
+            gdalinfo: find_sibling_or_path(bin_dir, "gdalinfo"),
+            gdal_translate: find_sibling_or_path(bin_dir, "gdal_translate"),
+            gdalwarp: find_sibling_or_path(bin_dir, "gdalwarp"),
+            gdaldem: find_sibling_or_path(bin_dir, "gdaldem"),
+            proj_data,
+            gdal_data,
+            source: Some(format!("System PATH ({})", bin_dir.display())),
             ogr2ogr: Some(ogr2ogr),
-            ogrinfo: find_on_path("ogrinfo"),
-            gdalinfo: find_on_path("gdalinfo"),
-            gdal_translate: find_on_path("gdal_translate"),
-            gdalwarp: find_on_path("gdalwarp"),
-            gdaldem: find_on_path("gdaldem"),
-            proj_data: None,
-            gdal_data: None,
-            source: Some("System PATH".to_string()),
         };
     }
 
@@ -254,12 +318,7 @@ fn collect_inputs(input: &Path, include_rasters: bool) -> Vec<(PathBuf, bool)> {
 
 fn run_cmd(gdal: &GdalEnvironment, bin: &Path, args: &[String]) -> Result<()> {
     let mut cmd = Command::new(bin);
-    if let Some(proj) = &gdal.proj_data {
-        cmd.env("PROJ_DATA", proj).env("PROJ_LIB", proj);
-    }
-    if let Some(gd) = &gdal.gdal_data {
-        cmd.env("GDAL_DATA", gd);
-    }
+    apply_gdal_env(&mut cmd, gdal);
     let status = cmd
         .args(args)
         .stdin(Stdio::null())
@@ -1094,12 +1153,7 @@ pub fn gdal_split(gdal: &GdalEnvironment, input: &Path, field: &str, out_dir: &P
 
 fn run_cmd_capture(gdal: &GdalEnvironment, bin: &Path, args: &[String]) -> Result<String> {
     let mut cmd = Command::new(bin);
-    if let Some(proj) = &gdal.proj_data {
-        cmd.env("PROJ_DATA", proj).env("PROJ_LIB", proj);
-    }
-    if let Some(gd) = &gdal.gdal_data {
-        cmd.env("GDAL_DATA", gd);
-    }
+    apply_gdal_env(&mut cmd, gdal);
     let output = cmd
         .args(args)
         .stdin(Stdio::null())
@@ -1397,4 +1451,28 @@ pub fn gdal_raster_georef(
         out.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_derive_data_dirs_for_conda_and_qgis_layouts() {
+        let dir = tempdir().unwrap();
+        let lib_bin = dir.path().join("Library").join("bin");
+        let lib_proj = dir.path().join("Library").join("share").join("proj");
+        let lib_gdal = dir.path().join("Library").join("share").join("gdal");
+        fs::create_dir_all(&lib_bin).unwrap();
+        fs::create_dir_all(&lib_proj).unwrap();
+        fs::create_dir_all(&lib_gdal).unwrap();
+        let ogr = lib_bin.join("ogr2ogr.exe");
+        fs::write(&ogr, b"").unwrap();
+        fs::write(lib_proj.join("proj.db"), b"dummy").unwrap();
+
+        let (proj, gdal) = derive_data_dirs_for_bin(&ogr);
+        assert_eq!(proj.as_deref(), Some(lib_proj.as_path()));
+        assert_eq!(gdal.as_deref(), Some(lib_gdal.as_path()));
+    }
 }

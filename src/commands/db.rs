@@ -276,12 +276,7 @@ pub fn redact_dsn(dsn: &str) -> String {
 }
 
 fn configure_gdal_cmd(cmd: &mut Command, gdal: &GdalEnvironment) {
-    if let Some(ref pd) = gdal.proj_data {
-        cmd.env("PROJ_LIB", pd).env("PROJ_DATA", pd);
-    }
-    if let Some(ref gd) = gdal.gdal_data {
-        cmd.env("GDAL_DATA", gd);
-    }
+    crate::engine::gdal::apply_gdal_env(cmd, gdal);
 }
 
 fn collect_push_inputs(input: &Path) -> Result<Vec<PathBuf>> {
