@@ -573,9 +573,26 @@ def check_live_protocol_parity():
 
     rust_actions = set(re.findall(r'"action"\s*:\s*"([a-z0-9_]+)"', live_rs))
     assert len(rust_actions) >= 15, f"Expected >=15 live actions in live.rs, found {rust_actions}"
+
+    def _extract_dispatched_actions(src_text):
+        tree = ast.parse(src_text)
+        found = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "action":
+                for op, comp in zip(node.ops, node.comparators):
+                    if isinstance(op, ast.Eq) and isinstance(comp, ast.Constant) and isinstance(comp.value, str):
+                        found.add(comp.value)
+                    elif isinstance(op, ast.In) and isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
+                        for el in comp.elts:
+                            if isinstance(el, ast.Constant) and isinstance(el.value, str):
+                                found.add(el.value)
+        return found
+
+    addin_actions = _extract_dispatched_actions(addin_src)
+    pro_actions = _extract_dispatched_actions(pro_src)
     for act in sorted(rust_actions):
-        assert f'"{act}"' in addin_src, f"ArcMap add-in missing handler for Rust action '{act}'"
-        assert f'"{act}"' in pro_src, f"ArcGIS Pro bridge missing handler for Rust action '{act}'"
+        assert act in addin_actions, f"ArcMap add-in missing AST dispatch handler for Rust action '{act}'"
+        assert act in pro_actions, f"ArcGIS Pro bridge missing AST dispatch handler for Rust action '{act}'"
 
     # Behavioral check on arcgis_pro_live_bridge.py with stubbed arcpy
     class _FakeExtent:
@@ -678,7 +695,10 @@ def check_live_protocol_parity():
 
 
 def check_no_non_ascii_prints_and_piped_cp1252():
-    """Regression test for P0-7: zero non-ASCII literals in runner print() calls & cp1252 piped stdout safety."""
+    """Regression test for P0-7: zero non-ASCII literals in runner print() calls & real cp1252 piped stdout run."""
+    import subprocess
+    import tempfile
+
     for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py", "scripts/arcgis_pro_live_bridge.py"):
         src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
         bad = []
@@ -686,7 +706,47 @@ def check_no_non_ascii_prints_and_piped_cp1252():
             if "print(" in line and any(ord(c) > 127 for c in line):
                 bad.append(f"{rel}:{idx}: {line.strip()}")
         assert not bad, "Non-ASCII print() calls found (crash under cp1252 pipes):\n" + "\n".join(bad)
-    print("[OK] Zero non-ASCII print() calls in Python runners/bridges (cp1252 pipe safe)")
+
+    # Actually spawn a child Python process with PYTHONIOENCODING=cp1252 and piped stdout
+    # running cmd_intersect (which previously crashed with UnicodeEncodeError on '∩')
+    with tempfile.TemporaryDirectory() as tmp:
+        a_shp = os.path.join(tmp, "a.shp")
+        b_shp = os.path.join(tmp, "b.shp")
+        out_shp = os.path.join(tmp, "out.shp")
+        open(a_shp, "wb").write(b"shp")
+        open(b_shp, "wb").write(b"shp")
+        probe = (
+            "import importlib.util, os, sys, types; "
+            "stub = types.ModuleType('arcpy'); "
+            "stub.env = types.SimpleNamespace(overwriteOutput=False, scratchFolder=sys.argv[2], scratchGDB=sys.argv[2], compression='LZW'); "
+            "stub.Exists = os.path.exists; "
+            "stub.analysis = types.SimpleNamespace(Intersect=lambda ins, dst: open(dst, 'wb').write(b'ok')); "
+            "stub.Intersect_analysis = lambda ins, dst: open(dst, 'wb').write(b'ok'); "
+            "sys.modules['arcpy'] = stub; "
+            "spec = importlib.util.spec_from_file_location('r', sys.argv[1]); "
+            "mod = importlib.util.module_from_spec(spec); "
+            "mod.unicode = str; mod.basestring = str; "
+            "spec.loader.exec_module(mod); "
+            "rc = mod.cmd_intersect({'input': sys.argv[3], 'overlay': sys.argv[4], 'out': sys.argv[5]}); "
+            "sys.exit(rc)"
+        )
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "cp1252"
+        env.pop("PYTHONUTF8", None)
+        for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py"):
+            if os.path.exists(out_shp):
+                os.remove(out_shp)
+            res = subprocess.run(
+                [sys.executable, "-c", probe, os.path.join(ROOT, rel), tmp, a_shp, b_shp, out_shp],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+            )
+            assert res.returncode == 0, (
+                f"{rel} failed under piped cp1252 stdout: rc={res.returncode}, "
+                f"stderr={res.stderr.decode('cp1252', 'replace')}"
+            )
+    print("[OK] Zero non-ASCII print() calls & real piped cp1252 execution passed (Pro + ArcMap)")
 
 
 @contextlib.contextmanager
