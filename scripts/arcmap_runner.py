@@ -38,11 +38,20 @@ UNBOUNDED_INDEX_TYPES = set(["evi", "vari", "exg", "lst"])
 
 def _norm_path(p):
     if not p:
-        return ""
+        return u""
+    if isinstance(p, unicode):
+        up = p
+    elif isinstance(p, bytes):
+        try:
+            up = p.decode("utf-8")
+        except Exception:
+            up = p.decode("latin-1", "replace")
+    else:
+        up = unicode(p)
     try:
-        return os.path.normcase(os.path.abspath(str(p)))
+        return os.path.normcase(os.path.abspath(up))
     except Exception:
-        return str(p).lower()
+        return up.lower()
 
 
 def _is_overwrite(payload):

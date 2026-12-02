@@ -1,6 +1,6 @@
 use anyhow::{bail, Result};
 use colored::Colorize;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use crate::config::FolderConfig;
 use crate::gis::bundle::{
@@ -8,6 +8,33 @@ use crate::gis::bundle::{
 };
 use crate::gis::scanner::{is_gdb_dir, scan_directory};
 use crate::gis::{validate_safe_workspace_dir, GisCategory};
+
+fn validate_relative_folder_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        bail!("Invalid [folders] target in geokit.toml: folder name cannot be empty.");
+    }
+    let p = Path::new(trimmed);
+    if p.is_absolute() {
+        bail!(
+            "Invalid [folders] target '{}' in geokit.toml: absolute paths are not allowed.",
+            name
+        );
+    }
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) => {}
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                bail!(
+                    "Invalid [folders] target '{}' in geokit.toml: path traversal outside target folder is not allowed.",
+                    name
+                );
+            }
+        }
+    }
+    Ok(())
+}
 
 pub fn run(
     path: &Path,
@@ -21,6 +48,15 @@ pub fn run(
     validate_safe_workspace_dir(path)?;
     if let Some(out) = output {
         validate_safe_workspace_dir(out)?;
+    }
+    for cat in [
+        GisCategory::Vector,
+        GisCategory::Raster,
+        GisCategory::Geodatabase,
+        GisCategory::Project,
+        GisCategory::Tabular,
+    ] {
+        validate_relative_folder_name(folders.name_for(cat))?;
     }
 
     let target_root = output.unwrap_or(path);

@@ -3629,3 +3629,37 @@ fn test_clean_exits_nonzero_when_deletion_fails_p1_ds7() {
         );
     }
 }
+
+#[test]
+fn test_organize_blocks_traversal_in_project_geokit_toml_folders_l6() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let proj = root.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    let shp = proj.join("batas.shp");
+    fs::write(&shp, b"shp").unwrap();
+    fs::write(proj.join("batas.shx"), b"shx").unwrap();
+    fs::write(proj.join("batas.dbf"), b"dbf").unwrap();
+    fs::write(
+        proj.join("geokit.toml"),
+        "[folders]\nvector = \"..\\\\escaped_out\"\n",
+    )
+    .unwrap();
+
+    let out = geokit_bin()
+        .args(["organize", proj.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "L6: organize must refuse path traversal in [folders] of geokit.toml"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.to_ascii_lowercase().contains("traversal"),
+        "unexpected organize stderr: {stderr}"
+    );
+    assert!(shp.is_file(), "source file must remain untouched");
+    assert!(!root.join("escaped_out").exists(), "escape folder must not be created");
+}
