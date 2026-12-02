@@ -924,9 +924,36 @@ def cmd_gp_tool_usage(payload):
     return 0
 
 
+_GP_PATH_EXTS = {
+    ".shp", ".gdb", ".tif", ".tiff", ".img", ".gpkg", ".geojson", ".json",
+    ".csv", ".dbf", ".kml", ".kmz", ".gpx", ".lyr", ".lyrx", ".mxd", ".aprx",
+    ".pdf", ".png", ".jpg", ".jpeg", ".asc", ".txt", ".fgb",
+}
+
+
+def _maybe_absolutize_gp_arg(arg, base_cwd=None):
+    if not isinstance(arg, str):
+        return arg
+    s = arg.strip()
+    if not s or os.path.isabs(s) or s.startswith(("http://", "https://", "in_memory\\", "in_memory/", "memory\\", "memory/")):
+        return arg
+    root = base_cwd or os.getcwd()
+    cand = os.path.normpath(os.path.join(root, s))
+    if os.path.exists(cand):
+        return cand
+    # Do not corrupt expressions, SQL clauses, or dates like "!POP! / !AREA!", "NAME = 'A/B'", "1/1/2020"
+    if any(ch in s for ch in ("!", "=", "'", '"', ";", "(", ")", "<", ">", "+", "*")):
+        return arg
+    ext = os.path.splitext(s)[1].lower()
+    if s.startswith(("./", ".\\", "../", "..\\")) or ext in _GP_PATH_EXTS or ".gdb\\" in s.lower() or ".gdb/" in s.lower():
+        return cand
+    return arg
+
+
 def cmd_gp_run(payload):
     tool = (payload.get("tool") or "").strip()
     args = payload.get("args") or []
+    base_cwd = payload.get("cwd") or None
     if not tool or tool.startswith("_") or not tool[0].isalpha() or not all(c.isalnum() or c == "_" for c in tool):
         print(f"Invalid ArcPy tool name '{tool}'.", file=sys.stderr)
         return 1
@@ -937,13 +964,7 @@ def cmd_gp_run(payload):
     if fn is None or not callable(fn) or isinstance(fn, type):
         print(f"Unknown ArcPy tool '{tool}'. Run `geokit gp tools <keyword>` to search.", file=sys.stderr)
         return 1
-    norm_args = []
-    for a in args:
-        s = str(a)
-        if ("\\" in s or "/" in s) and not os.path.isabs(s) and not s.startswith(("http://", "https://")):
-            norm_args.append(os.path.abspath(s))
-        else:
-            norm_args.append(a)
+    norm_args = [_maybe_absolutize_gp_arg(a, base_cwd) for a in args]
     res = fn(*norm_args)
     out_val = res.getOutput(0) if res else ""
     print(f"OK {tool} completed" + (f" -> {out_val}" if out_val else ""))

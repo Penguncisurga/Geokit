@@ -530,7 +530,26 @@ def check_pyflakes_and_runner_stubs():
             assert staged["aoi"].endswith(".shp") and os.path.exists(staged["aoi"])
             cleanup()
             assert not os.path.exists(staged["input"]), f"{rel} failed to clean up staged GeoJSON temp dir"
-    print("[OK] Stubbed arcpy execution passed for flatten-2d, flood-inundation, exposure, and GeoJSON staging (Pro + ArcMap)")
+
+            # 5. cmd_gp_run (P0-6) must NOT corrupt expressions/SQL/dates containing '/' while still resolving real relative paths
+            captured_args = []
+            def _fake_tool(*a):
+                captured_args.extend(a)
+                return types.SimpleNamespace(getOutput=lambda _i=0: "done")
+            mod.arcpy.FakeTool_analysis = _fake_tool
+            rc_gp = mod.cmd_gp_run({
+                "tool": "FakeTool_analysis",
+                "cwd": tmp,
+                "args": ["!POP! / !AREA!", "NAME = 'A/B'", "1/1/2020", "./out_rel.shp"],
+            })
+            assert rc_gp == 0
+            assert captured_args[0] == "!POP! / !AREA!", f"{rel} corrupted expression arg: {captured_args[0]}"
+            assert captured_args[1] == "NAME = 'A/B'", f"{rel} corrupted SQL arg: {captured_args[1]}"
+            assert captured_args[2] == "1/1/2020", f"{rel} corrupted date arg: {captured_args[2]}"
+            assert os.path.normcase(captured_args[3]) == os.path.normcase(os.path.join(tmp, "out_rel.shp")), (
+                f"{rel} did not resolve relative path against cwd: {captured_args[3]}"
+            )
+    print("[OK] Stubbed arcpy execution passed for flatten-2d, flood-inundation, exposure, GeoJSON staging, and gp run args (Pro + ArcMap)")
 
 
 def check_live_protocol_parity():

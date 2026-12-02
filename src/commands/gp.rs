@@ -530,6 +530,7 @@ struct GpPayload {
     tolerance: Option<String>,
     unit_value: Option<f64>,
     damage_ratios: Option<String>,
+    cwd: Option<String>,
 }
 
 fn is_geojson_path(p: &Path) -> bool {
@@ -1032,6 +1033,7 @@ pub fn run(
             action: "gp_run".into(),
             tool: Some(tool),
             args: Some(args),
+            cwd: std::env::current_dir().ok().map(|p| abs_string(&p)),
             ..Default::default()
         },
         GpCommand::Xy2shp {
