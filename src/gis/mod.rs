@@ -249,7 +249,28 @@ pub fn is_path_like_arg(arg: &str) -> bool {
         seg.rsplit_once('.')
             .is_some_and(|(stem, ext)| !stem.is_empty() && PATH_LIKE_EXTENSIONS.contains(&ext))
     });
-    is_absolute || has_parent_segment || has_gis_extension || Path::new(s).exists()
+    is_absolute
+        || has_parent_segment
+        || has_gis_extension
+        || runner_treats_as_relative_path(s)
+        || Path::new(s).exists()
+}
+
+/// Mirror of the Python runners' `_maybe_absolutize_gp_arg` separator rule (audit N3): an arg with
+/// `\` or `/` and none of the expression characters, that is not a digit-only date (`1/1/2020`)
+/// and does not start with `-`, is resolved by the runner as a path relative to the caller cwd —
+/// so it must be confined too. Keep in sync with `scripts/arcpy_runner.py` / `arcmap_runner.py`.
+fn runner_treats_as_relative_path(s: &str) -> bool {
+    const EXPRESSION_CHARS: &[char] = &['!', '=', '\'', '"', ';', '(', ')', '<', '>', '+', '*'];
+    let has_sep = s.contains('\\') || s.contains('/');
+    if !has_sep || s.starts_with('-') || s.contains(EXPRESSION_CHARS) {
+        return false;
+    }
+    let digit_date = !s.contains('\\')
+        && s.split('/').count() >= 2
+        && s.split('/')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    !digit_date
 }
 
 /// Split a comma-separated path list (e.g. `rasters`, or weighted-sum `a.tif:0.5,b.tif:0.5`)
@@ -641,6 +662,9 @@ mod tests {
             "evil.shp",
             r"proyek.gdb\batas_desa",
             "hasil.GPKG",
+            // N3: extension-less relative paths that the runners absolutize against the caller cwd
+            r"outputs\roads_buf",
+            "hasil/klip_desa",
         ] {
             assert!(is_path_like_arg(s), "expected path-like: {s}");
         }
