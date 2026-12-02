@@ -3261,6 +3261,72 @@ fn test_workspace_root_blocks_dotdot_traversal_and_mcp_bypass_s2() {
 }
 
 #[test]
+fn test_mcp_gp_run_args_cannot_bypass_workspace_root_m1() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let ws_parent = tempdir().unwrap();
+    let ws = ws_parent.path().join("workspace");
+    fs::create_dir_all(&ws).unwrap();
+    let in_shp = ws.join("in.shp");
+    fs::write(&in_shp, b"shp").unwrap();
+
+    // Each arg previously slipped past the `=` / `in_memory` / no-separator exemptions.
+    let outside_eq = ws_parent.path().join("out=1.shp");
+    let bypass_args = [
+        outside_eq.to_str().unwrap().to_string(),
+        r"in_memoryX\..\..\escaped.shp".to_string(),
+        "evil.shp".to_string(), // relative: resolves against the server cwd (outside the workspace)
+    ];
+
+    let mut child = geokit_bin()
+        .args(["mcp"])
+        .current_dir(ws_parent.path())
+        .env("GEOKIT_WORKSPACE_ROOT", &ws)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let reqs: Vec<serde_json::Value> = bypass_args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
+                "params": { "name": "geokit_gp", "arguments": {
+                    "action": "run", "tool": "CopyFeatures_management",
+                    "args": [in_shp.to_str().unwrap(), a]
+                } }
+            })
+        })
+        .collect();
+    let writer = std::thread::spawn(move || {
+        for r in reqs {
+            writeln!(stdin, "{r}").unwrap();
+        }
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(out.status.success());
+
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), bypass_args.len());
+    for (resp, arg) in lines.iter().zip(bypass_args.iter()) {
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            resp["result"]["isError"] == true && text.contains("GEOKIT_WORKSPACE_ROOT"),
+            "M1: gp run arg {arg:?} MUST be blocked by workspace confinement: {resp}"
+        );
+    }
+}
+
+#[test]
 fn test_mcp_readonly_blocks_fake_dry_run_on_mutating_tools_s4() {
     use std::io::Write;
     use std::process::Stdio;
