@@ -284,7 +284,7 @@ pub fn read_wgs84_bbox(path: &Path) -> Result<(f64, f64, f64, f64)> {
     }
     if ext == "geojson" || ext == "json" {
         let text = fs::read_to_string(path)?;
-        let val: Value = serde_json::from_str(&text)?;
+        let val: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
@@ -491,7 +491,7 @@ pub fn read_geojson_wgs84(path: &Path, simplify_tol_deg: f64) -> Result<Value> {
         .to_ascii_lowercase();
     if ext == "geojson" || ext == "json" {
         let text = fs::read_to_string(path)?;
-        return Ok(serde_json::from_str(&text)?);
+        return Ok(serde_json::from_str(text.trim_start_matches('\u{feff}'))?);
     }
     if ext != "shp" {
         bail!(

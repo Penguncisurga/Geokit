@@ -1,4 +1,5 @@
 pub mod accuracy;
+pub mod agri;
 pub mod audit;
 pub mod clean;
 pub mod daemon;

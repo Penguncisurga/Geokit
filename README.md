@@ -378,8 +378,11 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit raster composite ./s2_stack.tif --sensor sentinel2 --preset true-color --out ./rgb.tif
   geokit raster index --multiband ./l8_stack.tif --sensor landsat8 --type lst --out ./lst_c.tif
 
-  # Native Rust AHP weighting (Saaty CR < 0.10), Scientific Accuracy, Change Detection & Drone Survey
+  # Native Rust AHP weighting (Saaty CR < 0.10), Scientific Accuracy, GAP/EUDR, Change Detection & Drone Survey
   geokit model ahp --criteria "Slope,Rainfall,Soil" --pairs "Slope:Rainfall=2,Slope:Soil=4,Rainfall:Soil=2" --strict
+  geokit agri eudr-check ./kebun.shp --exclude ./gambut.shp --peat-depth-field DEPTH_M --out ./eudr_out --strict
+  geokit agri population ./kebun.shp --commodity sawit --exclude ./sungai.shp --buffer-preset sungai-besar --reserve-pct 10 --out ./populasi.md
+  geokit agri slope-guide ./lereng.shp --slope-field LERENG_PCT --out ./konservasi_lereng.md
   geokit accuracy matrix ./validasi.csv --pred PRED --ref-field REF --out ./confusion.md
   geokit gp change ./lc_2018.shp ./lc_2024.shp --field-t1 KELAS --field-t2 KELAS --out ./change.shp --table ./transisi.md
   geokit survey blocks ./aoi.shp --block-ha 50 --split-kml --out ./drone_blocks

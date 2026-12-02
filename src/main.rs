@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 use commands::accuracy::AccuracyCommand;
+use commands::agri::AgriCommand;
 use commands::daemon::DaemonCommand;
 use commands::db::DbCommand;
 use commands::fetch::FetchCommand;
@@ -263,6 +264,11 @@ enum Commands {
         #[command(subcommand)]
         command: SurveyCommand,
     },
+    /// Good Agricultural Practices (GAP): EUDR/TRACES compliance audit, Indonesian riparian/peat exclusions, plantation population, & Permentan 47/2006 slope guidance (100% Native Rust)
+    Agri {
+        #[command(subcommand)]
+        command: AgriCommand,
+    },
 }
 
 fn resolve_engine(cli_engine: Option<EngineBackend>, cfg_engine: Option<&str>) -> EngineBackend {
@@ -349,6 +355,7 @@ fn real_main() -> Result<()> {
             json,
         } => commands::update::run(check, version.as_deref(), force, json),
         Commands::Survey { command } => commands::survey::run(command),
+        Commands::Agri { command } => commands::agri::run(command),
         Commands::Qa {
             input,
             expected_epsg,

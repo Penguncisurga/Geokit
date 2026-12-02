@@ -4,6 +4,14 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.17.0] - 2026-12-02
+
+### Added
+- **Good Agricultural Practices (GAP) & Plantation Agronomy (`geokit agri`, 100% Native Rust) + 25th MCP Tool (`geokit_agri`)**:
+  - `geokit agri eudr-check`: Audits plantation `.shp`/`.geojson` plots against **Regulation (EU) 2023/1115 Art. 2(28) & EU TRACES NT** (WGS84 `EPSG:4326`, `[lon, lat]` swap detection, `> 4 ha` mandatory Polygon rule, `>= 6` decimal precision check, ring closure, segment self-intersection, pairwise plot overlaps, `<= 25 MB` payload limit) + optional `--exclude` conservation overlays with **PP No. 38/2011 & Permen PUPR No. 28/PRT/M/2015** riparian/spring buffer presets (`sungai-besar` 100m, `sungai-kecil` 50m, `danau` 50m, `mata-air` 200m) and **PP No. 57/2016** protected peat depth filter (`>= 3.0 m`). Exports clean `eudr_ready.geojson` (RFC 7946 winding, 6 decimals, TRACES properties) and Markdown/CSV/JSON audit reports with legal citations.
+  - `geokit agri population`: Computes gross area, exact non-double-counted exclusion deduction (horizontal slab union-intersection engine), unproductive infrastructure deduction (`--unproductive-pct`), effective planting area, and tree/seedling population (`--reserve-pct`) using verified **Ditjenbun / PPKS / Puslitkoka / Puslit Karet** presets (`sawit`, `sawit-mineral`, `sawit-gambut`, `kopi-arabika`, `kopi-arabika-tinggi`, `kopi-robusta`, `kopi-robusta-miring`, `kakao`, `karet`, `karet-lebar`) or `--commodity custom` overrides.
+  - `geokit agri slope-guide`: Classifies agricultural slope datasets (`.shp`, `.geojson`, `.csv`, `.asc`, or `.tif` via GDAL) into **Permentan No. 47/Permentan/OT.140/10/2006** conservation classes (`<8%`, `8-15%`, `15-25%`, `25-40%`, `>40%`) with seasonal-vs-perennial crop area quotas and terracing recommendations, or custom user `--breaks`.
+
 ## [2.16.0] - 2026-12-02
 
 ### Added

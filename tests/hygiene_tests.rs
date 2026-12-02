@@ -192,7 +192,7 @@ fn test_mcp_server_stdio_handshake_and_tools() {
 
     let list_resp: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 25);
 
     let call_resp: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
     assert_eq!(call_resp["result"]["isError"], false);
@@ -758,7 +758,7 @@ fn test_mcp_tools_schema_contract_integrity() {
     let line = String::from_utf8_lossy(&output.stdout);
     let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 25);
 
     let mut seen_names = HashSet::new();
     for tool in tools {
@@ -2615,4 +2615,279 @@ fn test_hydro_flood_inundation_and_gp_exposure_preflight() {
         .unwrap();
     assert!(!bad_ratio.status.success());
     assert!(String::from_utf8_lossy(&bad_ratio.stderr).contains("between 0.0 and 1.0"));
+}
+
+#[test]
+fn test_agri_eudr_check_population_and_slope_guide_native_rust() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. EUDR check: 1 valid polygon (>4 ha, 6 decimals), 1 valid point (<=4 ha),
+    //    1 invalid point (>4 ha), 1 bowtie self-intersecting polygon, 1 plot overlapping peat >= 3m
+    let plots_gj = root.join("plots.geojson");
+    fs::write(
+        &plots_gj,
+        r#"{
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": { "PLOT_ID": "BLK_OK", "PRODUCER": "Koperasi Makmur" },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.100000, -7.000000], [110.103000, -7.000000], [110.103000, -6.997000], [110.100000, -6.997000], [110.100000, -7.000000]]]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": { "PLOT_ID": "PT_SMALL", "PRODUCER": "Petani A", "Area": 2.5 },
+              "geometry": { "type": "Point", "coordinates": [110.120000, -7.000000] }
+            },
+            {
+              "type": "Feature",
+              "properties": { "PLOT_ID": "PT_TOO_BIG", "PRODUCER": "Petani B", "Area": 6.2 },
+              "geometry": { "type": "Point", "coordinates": [110.130000, -7.000000] }
+            },
+            {
+              "type": "Feature",
+              "properties": { "PLOT_ID": "BLK_BOWTIE", "PRODUCER": "Petani C" },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.140000, -7.000000], [110.142000, -6.998000], [110.142000, -7.000000], [110.140000, -6.998000], [110.140000, -7.000000]]]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": { "PLOT_ID": "BLK_PEAT", "PRODUCER": "PT Sawit" },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.160000, -7.000000], [110.162000, -7.000000], [110.162000, -6.998000], [110.160000, -6.998000], [110.160000, -7.000000]]]
+              }
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    // Peat layer: 1 shallow polygon (1.5m, allowed) + 1 deep protected polygon (3.5m >= 3.0m per PP 57/2016)
+    let peat_gj = root.join("gambut.geojson");
+    fs::write(
+        &peat_gj,
+        r#"{
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": { "DEPTH_M": 1.5 },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.100000, -7.000000], [110.103000, -7.000000], [110.103000, -6.997000], [110.100000, -6.997000], [110.100000, -7.000000]]]
+              }
+            },
+            {
+              "type": "Feature",
+              "properties": { "DEPTH_M": 3.5 },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.160500, -7.000000], [110.162000, -7.000000], [110.162000, -6.998000], [110.160500, -6.998000], [110.160500, -7.000000]]]
+              }
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+
+    let eudr_dir = root.join("eudr_out");
+    let eudr_res = geokit_bin()
+        .args([
+            "agri",
+            "eudr-check",
+            plots_gj.to_str().unwrap(),
+            "--exclude",
+            peat_gj.to_str().unwrap(),
+            "--peat-depth-field",
+            "DEPTH_M",
+            "--out",
+            eudr_dir.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        eudr_res.status.success(),
+        "eudr-check failed: {}",
+        String::from_utf8_lossy(&eudr_res.stderr)
+    );
+    let ej: serde_json::Value = serde_json::from_slice(&eudr_res.stdout).unwrap();
+    assert_eq!(ej["total_plots"], 5);
+    assert_eq!(ej["compliant_plots"], 2); // BLK_OK (1.5m peat ignored) & PT_SMALL (<=4 ha)
+    assert_eq!(ej["failed_plots"], 3); // PT_TOO_BIG, BLK_BOWTIE, BLK_PEAT (>=3.0m peat)
+    assert_eq!(ej["overall_compliant"], false);
+    assert!(eudr_dir.join("eudr_ready.geojson").is_file());
+    assert!(eudr_dir.join("eudr_audit_report.md").is_file());
+    assert!(eudr_dir.join("eudr_audit_report.csv").is_file());
+    let ready_gj: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(eudr_dir.join("eudr_ready.geojson")).unwrap())
+            .unwrap();
+    assert_eq!(ready_gj["features"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        ready_gj["features"][0]["properties"]["ProducerName"],
+        "Koperasi Makmur"
+    );
+
+    // --strict must exit non-zero on non-compliant dataset
+    let strict_res = geokit_bin()
+        .args([
+            "agri",
+            "eudr-check",
+            plots_gj.to_str().unwrap(),
+            "--strict",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!strict_res.status.success());
+
+    // 2. Plantation population: PPKS sawit preset with river buffer exclusion (PP 38/2011) + reserve
+    let clean_block = root.join("blok_sawit.geojson");
+    fs::write(
+        &clean_block,
+        r#"{
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": { "BLOK": "AFD-01" },
+              "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[110.000000, 0.000000], [110.008983, 0.000000], [110.008983, 0.009044], [110.000000, 0.009044], [110.000000, 0.000000]]]
+              }
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let river_gj = root.join("sungai.geojson");
+    fs::write(
+        &river_gj,
+        r#"{
+          "type": "FeatureCollection",
+          "features": [
+            {
+              "type": "Feature",
+              "properties": { "NAMA": "Sungai Utama" },
+              "geometry": {
+                "type": "LineString",
+                "coordinates": [[110.000000, 0.004522], [110.008983, 0.004522]]
+              }
+            }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let pop_md = root.join("pop_report.md");
+    let pop_res = geokit_bin()
+        .args([
+            "agri",
+            "population",
+            clean_block.to_str().unwrap(),
+            "--commodity",
+            "sawit",
+            "--exclude",
+            river_gj.to_str().unwrap(),
+            "--buffer-preset",
+            "sungai-besar",
+            "--unproductive-pct",
+            "5",
+            "--reserve-pct",
+            "10",
+            "--out",
+            pop_md.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        pop_res.status.success(),
+        "population failed: {}",
+        String::from_utf8_lossy(&pop_res.stderr)
+    );
+    let pj: serde_json::Value = serde_json::from_slice(&pop_res.stdout).unwrap();
+    let gross_ha = pj["totals"]["gross_ha"].as_f64().unwrap();
+    let excl_ha = pj["totals"]["excluded_ha"].as_f64().unwrap();
+    let eff_ha = pj["totals"]["effective_ha"].as_f64().unwrap();
+    let trees = pj["totals"]["trees"].as_u64().unwrap();
+    let seedlings = pj["totals"]["seedlings_with_reserve"].as_u64().unwrap();
+    assert!((gross_ha - 100.0).abs() < 1.0, "gross_ha={gross_ha}");
+    assert!(
+        (excl_ha - 20.0).abs() < 1.5,
+        "100m*2*1000m river buffer ~20 ha, got {excl_ha}"
+    );
+    assert!((eff_ha - (gross_ha - excl_ha) * 0.95).abs() < 0.1);
+    assert!(trees > 10_000 && trees < 11_500, "trees={trees}");
+    assert!(seedlings >= ((trees as f64) * 1.10) as u64);
+    assert!(pop_md.is_file());
+
+    // 3. Slope guide: Permentan 47/2006 on ESRI ASCII Grid (.asc) + custom breaks on CSV
+    let slope_asc = root.join("slope.asc");
+    fs::write(
+        &slope_asc,
+        "ncols 4\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 100\nNODATA_value -9999\n5 12 20 35\n45 -9999 10 50\n",
+    )
+    .unwrap();
+    let sg_res = geokit_bin()
+        .args(["agri", "slope-guide", slope_asc.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        sg_res.status.success(),
+        "slope-guide failed: {}",
+        String::from_utf8_lossy(&sg_res.stderr)
+    );
+    let sj: serde_json::Value = serde_json::from_slice(&sg_res.stdout).unwrap();
+    assert_eq!(sj["total_observations"], 7); // 1 NODATA excluded
+    assert!((sj["total_area_ha"].as_f64().unwrap() - 7.0).abs() < 1e-4);
+    let classes = sj["classes"].as_array().unwrap();
+    assert_eq!(classes.len(), 5);
+    assert_eq!(classes[0]["count"], 1); // 5%
+    assert_eq!(classes[1]["count"], 2); // 12%, 10%
+    assert_eq!(classes[2]["count"], 1); // 20%
+    assert_eq!(classes[3]["count"], 1); // 35%
+    assert_eq!(classes[4]["count"], 2); // 45%, 50%
+
+    // 4. MCP tool `geokit_agri` read-only call over stdio
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = geokit_bin()
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/call",
+        "params": {
+            "name": "geokit_agri",
+            "arguments": {
+                "action": "population",
+                "input": clean_block.to_str().unwrap(),
+                "commodity": "kopi-arabika"
+            }
+        }
+    });
+    let writer = std::thread::spawn(move || {
+        writeln!(stdin, "{req}").unwrap();
+    });
+    let mcp_out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(mcp_out.status.success());
+    let mcp_resp: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&mcp_out.stdout).trim()).unwrap();
+    assert_eq!(mcp_resp["result"]["isError"], false);
+    let txt = mcp_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(txt.contains("kopi-arabika") && txt.contains("2000"));
 }

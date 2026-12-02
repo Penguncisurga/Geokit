@@ -798,6 +798,44 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["action"]
             }
+        },
+        {
+            "name": "geokit_agri",
+            "description": "Good Agricultural Practices (GAP) & plantation agronomy (100% Native Rust): EUDR/TRACES NT spatial compliance audit with Indonesian PP 38/2011 riparian buffers & PP 57/2016 >=3m peat filters (`eudr-check`), effective planting area & tree/seedling population using PPKS/Puslitkoka/Puslit Karet/Ditjenbun standards or custom spacing (`population`), and Permentan 47/2006 agricultural slope conservation guidance (`slope-guide`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["eudr-check", "population", "slope-guide"] },
+                    "input": { "type": "string", "description": "Input plantation plots (.shp/.geojson) or slope table/grid (.csv/.asc/.tif for slope-guide)" },
+                    "out": { "type": "string", "description": "Optional output directory or report file (.geojson/.md/.csv/.json)" },
+                    "id_field": { "type": "string", "description": "Plot/block ID column name" },
+                    "producer_field": { "type": "string", "description": "ProducerName attribute column (for eudr-check)" },
+                    "producer": { "type": "string", "description": "Fallback ProducerName string (for eudr-check)" },
+                    "country": { "type": "string", "description": "ISO 3166-1 alpha-2 country code (default: ID, for eudr-check)" },
+                    "commodity": { "type": "string", "description": "Commodity preset (sawit, sawit-mineral, sawit-gambut, kopi-arabika, kopi-arabika-tinggi, kopi-robusta, kopi-robusta-miring, kakao, karet, karet-lebar, custom) or label" },
+                    "pattern": { "type": "string", "enum": ["triangle", "square"], "description": "Override planting pattern (for population)" },
+                    "spacing_x": { "type": "number", "description": "Plant spacing X in meters (for population)" },
+                    "spacing_y": { "type": "number", "description": "Row spacing Y in meters (for population)" },
+                    "max_point_ha": { "type": "number", "description": "Max area (ha) allowed as Point (default: 4.0 per EU 2023/1115, for eudr-check)" },
+                    "min_decimals": { "type": "integer", "description": "Minimum decimal digits required (default: 6 per TRACES NT, for eudr-check)" },
+                    "max_file_mb": { "type": "number", "description": "Max GeoJSON size in MB (default: 25.0 per TRACES NT, for eudr-check)" },
+                    "exclude": { "type": "array", "items": { "type": "string" }, "description": "Optional exclusion/protected overlay layer paths (.shp/.geojson)" },
+                    "exclude_buffer_m": { "type": "number", "description": "Custom buffer distance in meters applied to exclude layers" },
+                    "buffer_preset": { "type": "string", "enum": ["sungai-besar", "sungai-kecil", "danau", "mata-air"], "description": "Official PP 38/2011 & Permen PUPR 28/2015 buffer preset" },
+                    "peat_depth_field": { "type": "string", "description": "Peat depth attribute field in exclude layers (filters >= peat_min_depth_m per PP 57/2016)" },
+                    "peat_min_depth_m": { "type": "number", "description": "Minimum peat depth in meters (default: 3.0 per PP 57/2016 Pasal 9)" },
+                    "unproductive_pct": { "type": "number", "description": "Unproductive internal infrastructure deduction % (for population, default: 0)" },
+                    "reserve_pct": { "type": "number", "description": "Seedling reserve/sulaman % (for population, default: 0)" },
+                    "skip_plot_overlaps": { "type": "boolean", "description": "Skip plot-to-plot overlap checks (for eudr-check)" },
+                    "slope_field": { "type": "string", "description": "Slope column name (for slope-guide .shp/.geojson/.csv)" },
+                    "area_field": { "type": "string", "description": "Area (ha) column name (for slope-guide .csv)" },
+                    "units": { "type": "string", "enum": ["pct", "deg"], "description": "Input slope units: pct (default) or deg (for slope-guide)" },
+                    "breaks": { "type": "string", "description": "Custom comma-separated slope thresholds in % (overrides Permentan 47/2006 default '8,15,25,40')" },
+                    "strict": { "type": "boolean", "description": "Fail non-zero if any plot fails EUDR checks (for eudr-check)" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
+                },
+                "required": ["action", "input"]
+            }
         }
     ]"#,
     )
@@ -848,6 +886,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
             matches!(str_arg(args, "action"), Some("graph")) && str_arg(args, "out").is_none()
         }
         "geokit_db" => matches!(str_arg(args, "action"), Some("tables")),
+        "geokit_agri" => str_arg(args, "out").is_none(),
         _ => false,
     }
 }
@@ -898,12 +937,15 @@ fn validate_mcp_workspace_paths(args: &Value) -> Result<(), String> {
             }
         }
     }
-    if let Some(arr) = args.get("inputs").and_then(|v| v.as_array()) {
-        for item in arr {
-            if let Some(p) = item.as_str() {
-                if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(p))
-                {
-                    return Err(e.to_string());
+    for arr_key in ["inputs", "exclude"] {
+        if let Some(arr) = args.get(arr_key).and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(p) = item.as_str() {
+                    if let Err(e) =
+                        crate::gis::validate_within_workspace_root(std::path::Path::new(p))
+                    {
+                        return Err(e.to_string());
+                    }
                 }
             }
         }
@@ -2118,6 +2160,137 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     cli_args.push("--json".into());
                 }
                 _ => return (format!("Unknown db action: {action}"), true),
+            }
+        }
+        "geokit_agri" => {
+            let Some(action) = str_arg(args, "action") else {
+                return ("Missing required argument: action".into(), true);
+            };
+            let Some(input) = str_arg(args, "input") else {
+                return ("Missing required argument: input".into(), true);
+            };
+            cli_args.extend(["agri".into(), action.into(), input.into()]);
+            match action {
+                "eudr-check" => {
+                    if let Some(o) = str_arg(args, "out") {
+                        cli_args.extend(["--out".into(), o.into()]);
+                    }
+                    if let Some(f) = str_arg(args, "id_field") {
+                        cli_args.extend(["--id-field".into(), f.into()]);
+                    }
+                    if let Some(f) = str_arg(args, "producer_field") {
+                        cli_args.extend(["--producer-field".into(), f.into()]);
+                    }
+                    if let Some(p) = str_arg(args, "producer") {
+                        cli_args.extend(["--producer".into(), p.into()]);
+                    }
+                    if let Some(c) = str_arg(args, "country") {
+                        cli_args.extend(["--country".into(), c.into()]);
+                    }
+                    if let Some(c) = str_arg(args, "commodity") {
+                        cli_args.extend(["--commodity".into(), c.into()]);
+                    }
+                    if let Some(v) = args.get("max_point_ha").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--max-point-ha".into(), v.to_string()]);
+                    }
+                    if let Some(v) = args.get("min_decimals").and_then(|v| v.as_u64()) {
+                        cli_args.extend(["--min-decimals".into(), v.to_string()]);
+                    }
+                    if let Some(v) = args.get("max_file_mb").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--max-file-mb".into(), v.to_string()]);
+                    }
+                    if let Some(arr) = args.get("exclude").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            if let Some(p) = item.as_str() {
+                                cli_args.extend(["--exclude".into(), p.into()]);
+                            }
+                        }
+                    }
+                    if let Some(v) = args.get("exclude_buffer_m").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--exclude-buffer-m".into(), v.to_string()]);
+                    }
+                    if let Some(bp) = str_arg(args, "buffer_preset") {
+                        cli_args.extend(["--buffer-preset".into(), bp.into()]);
+                    }
+                    if let Some(pf) = str_arg(args, "peat_depth_field") {
+                        cli_args.extend(["--peat-depth-field".into(), pf.into()]);
+                    }
+                    if let Some(pm) = args.get("peat_min_depth_m").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--peat-min-depth-m".into(), pm.to_string()]);
+                    }
+                    if bool_arg(args, "skip_plot_overlaps") {
+                        cli_args.push("--skip-plot-overlaps".into());
+                    }
+                    if bool_arg(args, "strict") {
+                        cli_args.push("--strict".into());
+                    }
+                    cli_args.push("--json".into());
+                }
+                "population" => {
+                    if let Some(c) = str_arg(args, "commodity") {
+                        cli_args.extend(["--commodity".into(), c.into()]);
+                    }
+                    if let Some(p) = str_arg(args, "pattern") {
+                        cli_args.extend(["--pattern".into(), p.into()]);
+                    }
+                    if let Some(v) = args.get("spacing_x").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--spacing-x".into(), v.to_string()]);
+                    }
+                    if let Some(v) = args.get("spacing_y").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--spacing-y".into(), v.to_string()]);
+                    }
+                    if let Some(f) = str_arg(args, "id_field") {
+                        cli_args.extend(["--id-field".into(), f.into()]);
+                    }
+                    if let Some(arr) = args.get("exclude").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            if let Some(p) = item.as_str() {
+                                cli_args.extend(["--exclude".into(), p.into()]);
+                            }
+                        }
+                    }
+                    if let Some(v) = args.get("exclude_buffer_m").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--exclude-buffer-m".into(), v.to_string()]);
+                    }
+                    if let Some(bp) = str_arg(args, "buffer_preset") {
+                        cli_args.extend(["--buffer-preset".into(), bp.into()]);
+                    }
+                    if let Some(pf) = str_arg(args, "peat_depth_field") {
+                        cli_args.extend(["--peat-depth-field".into(), pf.into()]);
+                    }
+                    if let Some(pm) = args.get("peat_min_depth_m").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--peat-min-depth-m".into(), pm.to_string()]);
+                    }
+                    if let Some(v) = args.get("unproductive_pct").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--unproductive-pct".into(), v.to_string()]);
+                    }
+                    if let Some(v) = args.get("reserve_pct").and_then(|v| v.as_f64()) {
+                        cli_args.extend(["--reserve-pct".into(), v.to_string()]);
+                    }
+                    if let Some(o) = str_arg(args, "out") {
+                        cli_args.extend(["--out".into(), o.into()]);
+                    }
+                    cli_args.push("--json".into());
+                }
+                "slope-guide" => {
+                    if let Some(sf) = str_arg(args, "slope_field") {
+                        cli_args.extend(["--slope-field".into(), sf.into()]);
+                    }
+                    if let Some(af) = str_arg(args, "area_field") {
+                        cli_args.extend(["--area-field".into(), af.into()]);
+                    }
+                    if let Some(u) = str_arg(args, "units") {
+                        cli_args.extend(["--units".into(), u.into()]);
+                    }
+                    if let Some(b) = str_arg(args, "breaks") {
+                        cli_args.extend(["--breaks".into(), b.into()]);
+                    }
+                    if let Some(o) = str_arg(args, "out") {
+                        cli_args.extend(["--out".into(), o.into()]);
+                    }
+                    cli_args.push("--json".into());
+                }
+                _ => return (format!("Unknown agri action: {action}"), true),
             }
         }
         _ => return (format!("Unknown tool: {name}"), true),
