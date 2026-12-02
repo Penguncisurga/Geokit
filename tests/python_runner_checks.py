@@ -286,6 +286,240 @@ def check_arcobjects_facade_exports():
     print(f"[OK] ArcObjects facade exports & non-raising _safe_release verified ({len(used_attrs)} symbols)")
 
 
+def check_pyflakes_and_runner_stubs():
+    """Regression test for P0-2 & P3 math: pyflakes undefined-name/format checks + stubbed arcpy execution."""
+    import ast
+    import importlib.util
+    import tempfile
+    import types
+
+    py_targets = [
+        ("scripts/arcpy_runner.py", False),
+        ("scripts/arcmap_runner.py", True),
+        ("scripts/arcgis_pro_live_bridge.py", False),
+        ("addin/arcmap/Install/geokit_addin.py", True),
+        ("addin/arcmap/Install/com_core.py", True),
+        ("addin/arcmap/Install/symbology.py", True),
+        ("addin/arcmap/Install/layout_perkabig.py", True),
+    ]
+    py2_builtins = {"unicode", "basestring", "long", "xrange"}
+
+    try:
+        from pyflakes.api import check as pyflakes_check
+
+        class _Collector:
+            def __init__(self, is_py2):
+                self.is_py2 = is_py2
+                self.errors = []
+
+            def unexpectedError(self, filename, msg):
+                self.errors.append(f"{filename}: {msg}")
+
+            def syntaxError(self, filename, msg, lineno, offset, text):
+                self.errors.append(f"{filename}:{lineno}: syntax error: {msg}")
+
+            def flake(self, msg):
+                txt = str(msg)
+                # Allow Py2 builtins in Py2.7 ArcMap files when checked under Py3
+                if self.is_py2 and any(f"undefined name '{b}'" in txt for b in py2_builtins):
+                    return
+                if "imported but unused" in txt:
+                    return
+                self.errors.append(txt)
+
+        all_errs = []
+        for rel, is_py2 in py_targets:
+            full = os.path.join(ROOT, rel)
+            src = open(full, "r", encoding="utf-8").read()
+            rep = _Collector(is_py2)
+            pyflakes_check(src, rel, rep)
+            all_errs.extend(rep.errors)
+        assert not all_errs, "pyflakes errors found:\n" + "\n".join(all_errs)
+        print(f"[OK] pyflakes clean across {len(py_targets)} Python files (0 undefined names / format bugs)")
+    except ImportError:
+        # Fallback: verify critical names & module-level `import math` via AST
+        for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py"):
+            src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+            tree = ast.parse(src, filename=rel)
+            top_imports = {
+                alias.name
+                for node in tree.body
+                if isinstance(node, ast.Import)
+                for alias in node.names
+            }
+            assert "math" in top_imports, f"{rel} missing top-level `import math`"
+            for forbidden in ("build_output_path", "ensure_spatial_analyst", "check_safe_output"):
+                assert f"{forbidden}(" not in src, f"{rel} calls undefined helper {forbidden}()"
+        print("[OK] AST runner static checks passed (pyflakes not installed)")
+
+    # Execute cmd_flatten_2d, cmd_hydro_flood_inundation, and cmd_exposure with a stubbed arcpy
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _runner_with_stub(rel_path):
+        class _Res:
+            def __init__(self, v):
+                self._v = v
+            def getOutput(self, _i=0):
+                return self._v
+            def __getitem__(self, _i):
+                return self._v
+
+        class _FakeRaster:
+            def __init__(self, v=1.0):
+                self.v = v
+            def __le__(self, other):
+                return _FakeRaster(1.0)
+            def __sub__(self, other):
+                return _FakeRaster(0.5)
+            def __rsub__(self, other):
+                return _FakeRaster(0.5)
+            def save(self, path):
+                open(path, "wb").write(b"TIF")
+
+        class _FakeCursor:
+            def __init__(self, rows):
+                self._rows = rows
+            def __enter__(self):
+                return self
+            def __iter__(self):
+                return iter(self._rows)
+            def __exit__(self, *a):
+                return False
+            def updateRow(self, _row):
+                pass
+
+        class _FakeGeom:
+            def getArea(self, *_a):
+                return 2.5
+            def getLength(self, *_a):
+                return 1.2
+
+        stub_sa = types.ModuleType("arcpy.sa")
+        stub_sa.Raster = lambda p: _FakeRaster(1.0)
+        stub_sa.Con = lambda cond, a, *_rest: _FakeRaster(0.5)
+        stub_sa.Float = lambda x: _FakeRaster(float(x))
+        stub_sa.Int = lambda x: _FakeRaster(1)
+        stub_sa.ExtractByMask = lambda r, _m: r
+
+        def _make_stub_row(fields):
+            row = []
+            for f in fields:
+                fu = str(f).upper()
+                if fu == "SHAPE@":
+                    row.append(_FakeGeom())
+                elif fu == "KELAS":
+                    row.append("Tinggi")
+                elif fu == "ASSET":
+                    row.append("Bangunan")
+                elif fu == "EXP_UNIT":
+                    row.append("ha")
+                else:
+                    row.append(100.0)
+            return row
+
+        stub_da = types.ModuleType("arcpy.da")
+        stub_da.UpdateCursor = lambda _p, fields: _FakeCursor([_make_stub_row(fields)])
+        stub_da.SearchCursor = lambda _p, fields: _FakeCursor([_make_stub_row(fields)])
+
+        stub_mgmt = types.SimpleNamespace(
+            CopyFeatures=lambda src, dst: open(dst, "wb").write(b"SHP"),
+            CreateFileGDB=lambda parent, name: os.makedirs(os.path.join(parent, name), exist_ok=True),
+        )
+
+        stub_arcpy = types.ModuleType("arcpy")
+        stub_arcpy.sa = stub_sa
+        stub_arcpy.da = stub_da
+        stub_arcpy.management = stub_mgmt
+        stub_arcpy.env = types.SimpleNamespace(
+            overwriteOutput=False, outputZFlag="Same As Input", outputMFlag="Same As Input", compression=""
+        )
+        stub_arcpy.Exists = lambda p: os.path.exists(p)
+        stub_arcpy.CopyFeatures_management = stub_mgmt.CopyFeatures
+        stub_arcpy.CheckExtension = lambda _e: "Available"
+        stub_arcpy.CheckOutExtension = lambda _e: "CheckedOut"
+        stub_arcpy.Describe = lambda _p: types.SimpleNamespace(
+            spatialReference=types.SimpleNamespace(type="Projected", name="UTM", factoryCode=32749),
+            shapeType="Polygon",
+        )
+        stub_arcpy.GetRasterProperties_management = lambda _p, prop: _Res("10.0" if "CELL" in prop else "0.5")
+        stub_arcpy.RasterToPolygon_conversion = lambda _r, out, *_a: None
+        stub_arcpy.GetCount_management = lambda _p: _Res("1")
+        stub_arcpy.Dissolve_management = lambda _i, out: open(out, "wb").write(b"SHP")
+        stub_arcpy.AddField_management = lambda *_a, **_kw: None
+        stub_arcpy.Delete_management = lambda *_a, **_kw: None
+        stub_arcpy.Intersect_analysis = lambda _ins, out, *_a: open(out, "wb").write(b"SHP")
+        stub_arcpy.ListFields = lambda _p: [
+            types.SimpleNamespace(name="KELAS"),
+            types.SimpleNamespace(name="ASSET"),
+            types.SimpleNamespace(name="NILAI"),
+        ]
+
+        old_arcpy = sys.modules.get("arcpy")
+        old_sa = sys.modules.get("arcpy.sa")
+        old_da = sys.modules.get("arcpy.da")
+        sys.modules["arcpy"] = stub_arcpy
+        sys.modules["arcpy.sa"] = stub_sa
+        sys.modules["arcpy.da"] = stub_da
+        try:
+            spec = importlib.util.spec_from_file_location("gk_stub_runner", os.path.join(ROOT, rel_path))
+            mod = importlib.util.module_from_spec(spec)
+            if "arcmap" in rel_path:
+                mod.unicode = str
+                mod.basestring = str
+            spec.loader.exec_module(mod)
+            yield mod
+        finally:
+            if old_arcpy is not None:
+                sys.modules["arcpy"] = old_arcpy
+            else:
+                sys.modules.pop("arcpy", None)
+            if old_sa is not None:
+                sys.modules["arcpy.sa"] = old_sa
+            else:
+                sys.modules.pop("arcpy.sa", None)
+            if old_da is not None:
+                sys.modules["arcpy.da"] = old_da
+            else:
+                sys.modules.pop("arcpy.da", None)
+
+    for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py"):
+        with _runner_with_stub(rel) as mod, tempfile.TemporaryDirectory() as tmp:
+            src_shp = os.path.join(tmp, "in.shp")
+            haz_shp = os.path.join(tmp, "haz.shp")
+            dem_tif = os.path.join(tmp, "dem.tif")
+            for p in (src_shp, haz_shp, dem_tif):
+                open(p, "wb").write(b"dummy")
+
+            # 1. cmd_flatten_2d
+            flat_out = os.path.join(tmp, "flat_out.shp")
+            rc = mod.cmd_flatten_2d({"input": src_shp, "out": flat_out, "overwrite": True})
+            assert rc == 0 and os.path.exists(flat_out), f"{rel} cmd_flatten_2d failed"
+
+            # 2. cmd_hydro_flood_inundation
+            flood_dir = os.path.join(tmp, "flood")
+            rc = mod.cmd_hydro_flood_inundation({
+                "dem": dem_tif, "out": flood_dir, "levels": [0.5], "polygons": True, "overwrite": False
+            })
+            assert rc == 0 and os.path.exists(os.path.join(flood_dir, "depth_0_5m.tif")), f"{rel} flood failed"
+            # Safe Mode check: second run without overwrite must return non-zero
+            rc_dup = mod.cmd_hydro_flood_inundation({
+                "dem": dem_tif, "out": flood_dir, "levels": [0.5], "polygons": True, "overwrite": False
+            })
+            assert rc_dup != 0, f"{rel} flood Safe Mode did not block overwrite"
+
+            # 3. cmd_exposure (including .html table export!)
+            exp_out = os.path.join(tmp, "exp.shp")
+            exp_html = os.path.join(tmp, "exp.html")
+            rc = mod.cmd_exposure({
+                "input": haz_shp, "overlay": src_shp, "in_field": "KELAS",
+                "join_field": "ASSET", "field": "NILAI", "out": exp_out,
+                "table": exp_html, "overwrite": False,
+            })
+            assert rc == 0 and os.path.exists(exp_out) and os.path.exists(exp_html), f"{rel} exposure failed"
+    print("[OK] Stubbed arcpy execution passed for flatten-2d, flood-inundation, and exposure (Pro + ArcMap)")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -294,4 +528,5 @@ if __name__ == "__main__":
     check_jenks_klhk_and_perkabig_papers()
     check_live_atlas_helpers()
     check_arcobjects_facade_exports()
+    check_pyflakes_and_runner_stubs()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

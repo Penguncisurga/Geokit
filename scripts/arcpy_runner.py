@@ -4,6 +4,7 @@ Imports arcpy once per batch invocation to avoid repeated Python startup overhea
 """
 
 import json
+import math
 import os
 import re
 import sys
@@ -2129,7 +2130,8 @@ def cmd_flatten_2d(payload):
         return 0
     out_path = payload["out"]
     is_batch = len(items) > 1 or os.path.isdir(out_path) or not os.path.splitext(out_path)[1]
-    ensure_output_container(out_path, is_batch=is_batch)
+    container_type = ensure_output_container(out_path, is_batch=is_batch)
+    overwrite = _is_overwrite(payload)
     prev_z = arcpy.env.outputZFlag
     prev_m = arcpy.env.outputMFlag
     arcpy.env.outputZFlag = "Disabled"
@@ -2137,7 +2139,12 @@ def cmd_flatten_2d(payload):
     failures = 0
     try:
         for idx, src in enumerate(items, 1):
-            dst = build_output_path(out_path, src, is_batch)
+            dst = resolve_out_target(src, "vector", out_path, container_type)
+            err = _check_safe_output(dst, [src], overwrite)
+            if err:
+                failures += 1
+                print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {err}", file=sys.stderr)
+                continue
             try:
                 arcpy.management.CopyFeatures(src, dst)
                 print(f"[{idx}/{len(items)}] OK   Flattened 2D {os.path.basename(src)} -> {dst}")
@@ -3091,7 +3098,7 @@ def _find_field_ci(dataset, target):
     return None
 
 
-def _safe_geodesic_ha(geom, is_geo):
+def _safe_geodesic_ha(geom, is_geo=False):
     if geom is None:
         return 0.0
     try:
@@ -3328,7 +3335,8 @@ def cmd_hydro_flood_inundation(payload):
     if not os.path.exists(out_dir):
         os.makedirs(out_dir)
 
-    ensure_spatial_analyst()
+    overwrite = _is_overwrite(payload)
+    checkout_spatial_analyst()
     from arcpy.sa import Con, ExtractByMask, Float, Int, Raster
 
     dem_r = Raster(dem_path)
@@ -3348,9 +3356,15 @@ def cmd_hydro_flood_inundation(payload):
         tag = _format_level_tag(lv_f)
         depth_tif = os.path.join(out_dir, f"depth_{tag}.tif")
         poly_shp = os.path.join(out_dir, f"flood_{tag}.shp")
-        check_safe_output(depth_tif, [dem_path, aoi])
+        err = _check_safe_output(depth_tif, [dem_path, aoi], overwrite)
+        if err:
+            print(err, file=sys.stderr)
+            return 1
         if make_polys:
-            check_safe_output(poly_shp, [dem_path, aoi])
+            err = _check_safe_output(poly_shp, [dem_path, aoi], overwrite)
+            if err:
+                print(err, file=sys.stderr)
+                return 1
 
         depth_r = Con(dem_r <= lv_f, Float(lv_f) - dem_r)
         depth_r.save(depth_tif)
@@ -3377,7 +3391,7 @@ def cmd_hydro_flood_inundation(payload):
                     arcpy.AddField_management(poly_shp, "AREA_HA", "DOUBLE")
                     with arcpy.da.UpdateCursor(poly_shp, ["SHAPE@", "LEVEL_M", "AREA_HA"]) as cur:
                         for row in cur:
-                            ha = _safe_geodesic_ha(row[0])
+                            ha = _safe_geodesic_ha(row[0], not is_projected)
                             area_ha += ha
                             row[1] = lv_f
                             row[2] = round(ha, 4)
@@ -3407,7 +3421,10 @@ def cmd_hydro_flood_inundation(payload):
         })
 
     summary_path = table_out or os.path.join(out_dir, "inundation_summary.md")
-    check_safe_output(summary_path, [dem_path, aoi])
+    err = _check_safe_output(summary_path, [dem_path, aoi], overwrite)
+    if err:
+        print(err, file=sys.stderr)
+        return 1
     ext = os.path.splitext(summary_path)[1].lower()
     if ext == ".json":
         with open(summary_path, "w", encoding="utf-8") as fh:
@@ -3461,9 +3478,16 @@ def cmd_exposure(payload):
     table_out = payload.get("table")
     as_json = bool(payload.get("json"))
 
-    check_safe_output(out_path, [hazard, assets])
+    overwrite = _is_overwrite(payload)
+    err = _check_safe_output(out_path, [hazard, assets], overwrite)
+    if err:
+        print(err, file=sys.stderr)
+        return 1
     if table_out:
-        check_safe_output(table_out, [hazard, assets])
+        err = _check_safe_output(table_out, [hazard, assets], overwrite)
+        if err:
+            print(err, file=sys.stderr)
+            return 1
     parent = os.path.dirname(out_path)
     if parent and not os.path.exists(parent):
         os.makedirs(parent)
@@ -3533,7 +3557,7 @@ def cmd_exposure(payload):
                     v_num = 0.0
 
             if qty_unit == "ha":
-                qty = _safe_geodesic_ha(geom)
+                qty = _safe_geodesic_ha(geom, is_geo=True)
             elif qty_unit == "km":
                 try:
                     qty = float(geom.getLength("GEODESIC", "KILOMETERS")) if geom else 0.0

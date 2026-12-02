@@ -6,6 +6,7 @@ Supports ArcGIS Desktop 10.3 - 10.8 geoprocessing and .mxd mapping operations.
 
 from __future__ import print_function
 import json
+import math
 import os
 import re
 import sys
@@ -1877,7 +1878,8 @@ def cmd_flatten_2d(payload):
         return 0
     out_path = payload["out"]
     is_batch = len(items) > 1 or os.path.isdir(out_path) or not os.path.splitext(out_path)[1]
-    ensure_output_container(out_path, is_batch=is_batch)
+    container_type = ensure_output_container(out_path, is_batch=is_batch)
+    overwrite = _is_overwrite(payload)
     prev_z = arcpy.env.outputZFlag
     prev_m = arcpy.env.outputMFlag
     arcpy.env.outputZFlag = "Disabled"
@@ -1885,7 +1887,12 @@ def cmd_flatten_2d(payload):
     failures = 0
     try:
         for idx, src in enumerate(items, 1):
-            dst = build_output_path(out_path, src, is_batch)
+            dst = resolve_out_target(src, "vector", out_path, container_type)
+            err = _check_safe_output(dst, [src], overwrite)
+            if err:
+                failures += 1
+                sys.stderr.write("[%d/%d] ERR  %s: %s\n" % (idx, len(items), os.path.basename(src), err))
+                continue
             try:
                 arcpy.CopyFeatures_management(src, dst)
                 print("[%d/%d] OK   Flattened 2D %s -> %s" % (idx, len(items), os.path.basename(src), dst))
@@ -2836,7 +2843,7 @@ def _find_field_ci(dataset, target):
     return None
 
 
-def _safe_geodesic_ha(geom, is_geo):
+def _safe_geodesic_ha(geom, is_geo=False):
     if geom is None:
         return 0.0
     try:
@@ -3006,7 +3013,7 @@ def cmd_change(payload):
                 u"<!DOCTYPE html><html><head><meta charset='utf-8'>"
                 u"<title>GeoKit Land Cover Change Matrix</title>"
                 u"<style>body{font-family:system-ui,sans-serif;max-width:920px;margin:2rem auto;padding:0 1rem;color:#1e293b}"
-                u"table{border-collapse:collapse;width:100%;margin-top:1rem}th,td{border:1px solid #cbd5e1;padding:6px 10px}"
+                u"table{border-collapse:collapse;width:100%%;margin-top:1rem}th,td{border:1px solid #cbd5e1;padding:6px 10px}"
                 u"th{background:#f1f5f9;text-align:left}</style></head><body>"
                 u"<h1>Matriks Perubahan Penutupan Lahan</h1>"
                 u"<p>Total: <b>%.2f ha</b> | Berubah: <b>%.2f ha (%.2f%%)</b> | Tetap: <b>%.2f ha</b></p>"
@@ -3079,7 +3086,8 @@ def cmd_hydro_flood_inundation(payload):
     if not os.path.exists(out_dir):
         os.makedirs(out_dir)
 
-    ensure_spatial_analyst()
+    overwrite = _is_overwrite(payload)
+    checkout_spatial_analyst()
     from arcpy.sa import Con, ExtractByMask, Float, Int, Raster
 
     dem_r = Raster(dem_path)
@@ -3099,9 +3107,15 @@ def cmd_hydro_flood_inundation(payload):
         tag = _format_level_tag(lv_f)
         depth_tif = os.path.join(out_dir, "depth_%s.tif" % tag)
         poly_shp = os.path.join(out_dir, "flood_%s.shp" % tag)
-        check_safe_output(depth_tif, [dem_path, aoi])
+        err = _check_safe_output(depth_tif, [dem_path, aoi], overwrite)
+        if err:
+            sys.stderr.write(err + "\n")
+            return 1
         if make_polys:
-            check_safe_output(poly_shp, [dem_path, aoi])
+            err = _check_safe_output(poly_shp, [dem_path, aoi], overwrite)
+            if err:
+                sys.stderr.write(err + "\n")
+                return 1
 
         depth_r = Con(dem_r <= lv_f, Float(lv_f) - dem_r)
         depth_r.save(depth_tif)
@@ -3128,7 +3142,7 @@ def cmd_hydro_flood_inundation(payload):
                     arcpy.AddField_management(poly_shp, "AREA_HA", "DOUBLE")
                     with arcpy.da.UpdateCursor(poly_shp, ["SHAPE@", "LEVEL_M", "AREA_HA"]) as cur:
                         for row in cur:
-                            ha = _safe_geodesic_ha(row[0])
+                            ha = _safe_geodesic_ha(row[0], not is_projected)
                             area_ha += ha
                             row[1] = lv_f
                             row[2] = round(ha, 4)
@@ -3158,7 +3172,10 @@ def cmd_hydro_flood_inundation(payload):
         })
 
     summary_path = table_out or os.path.join(out_dir, "inundation_summary.md")
-    check_safe_output(summary_path, [dem_path, aoi])
+    err = _check_safe_output(summary_path, [dem_path, aoi], overwrite)
+    if err:
+        sys.stderr.write(err + "\n")
+        return 1
     ext = os.path.splitext(summary_path)[1].lower()
     if ext == ".json":
         with open(summary_path, "wb") as fh:
@@ -3212,9 +3229,16 @@ def cmd_exposure(payload):
     table_out = payload.get("table")
     as_json = bool(payload.get("json"))
 
-    check_safe_output(out_path, [hazard, assets])
+    overwrite = _is_overwrite(payload)
+    err = _check_safe_output(out_path, [hazard, assets], overwrite)
+    if err:
+        sys.stderr.write(err + "\n")
+        return 1
     if table_out:
-        check_safe_output(table_out, [hazard, assets])
+        err = _check_safe_output(table_out, [hazard, assets], overwrite)
+        if err:
+            sys.stderr.write(err + "\n")
+            return 1
     parent = os.path.dirname(out_path)
     if parent and not os.path.exists(parent):
         os.makedirs(parent)
@@ -3283,7 +3307,7 @@ def cmd_exposure(payload):
                     v_num = 0.0
 
             if qty_unit == "ha":
-                qty = _safe_geodesic_ha(geom)
+                qty = _safe_geodesic_ha(geom, is_geo=True)
             elif qty_unit == "km":
                 try:
                     qty = float(geom.getLength("GEODESIC", "KILOMETERS")) if geom else 0.0
@@ -3366,7 +3390,7 @@ def cmd_exposure(payload):
             )
             html = (
                 u"<!doctype html><html><head><meta charset='utf-8'><title>Hazard Exposure Report</title>"
-                u"<style>body{font-family:Segoe UI,sans-serif;margin:24px}table{border-collapse:collapse;width:100%}"
+                u"<style>body{font-family:Segoe UI,sans-serif;margin:24px}table{border-collapse:collapse;width:100%%}"
                 u"th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:right}th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th{background:#f1f5f9}</style>"
                 u"</head><body><h2>Hazard Exposure &amp; Economic Loss Report</h2>"
                 u"<p>Total exposed features: <b>%d</b> | Total (%s): <b>%.2f</b> | Estimated loss: <b>%.2f</b></p>"

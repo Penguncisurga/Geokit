@@ -25,8 +25,10 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
       - name: Run full test suite
         run: cargo test --locked
-      - name: Run Python runner & Golden checks
-        run: python3 tests/python_runner_checks.py
+      - name: Run Python runner, pyflakes & Golden checks
+        run: |
+          python3 -m pip install --quiet pyflakes
+          python3 tests/python_runner_checks.py
 
   build:
     name: Build (${{ matrix.asset }})

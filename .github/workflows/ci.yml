@@ -27,6 +27,8 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run Rust unit, integration, and GDAL round-trip tests
         run: cargo test --locked
-      - name: Validate Python runners, HANDLERS parity, Golden math/classify & Add-In ZIP
+      - name: Validate Python runners, pyflakes, HANDLERS parity, Golden math/classify & Add-In ZIP
         if: matrix.os == 'ubuntu-latest'
-        run: python3 tests/python_runner_checks.py
+        run: |
+          python3 -m pip install --quiet pyflakes
+          python3 tests/python_runner_checks.py
