@@ -210,6 +210,61 @@ pub fn validate_within_workspace_root(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// File extensions (and container suffixes) that mark a free-form argument as a dataset path.
+const PATH_LIKE_EXTENSIONS: &[&str] = &[
+    "shp", "shx", "dbf", "prj", "gdb", "gpkg", "geojson", "json", "kml", "kmz", "gpx", "fgb",
+    "csv", "txt", "xls", "xlsx", "tif", "tiff", "img", "jp2", "png", "jpg", "jpeg", "asc", "dem",
+    "nc", "las", "laz", "lyr", "lyrx", "mxd", "aprx", "pyt", "tbx", "atbx", "sde", "dwg", "dxf",
+    "pdf",
+];
+
+/// Decide whether a free-form argument (e.g. a `gp run` / `live run-gp` positional arg) is a
+/// filesystem path that must be confined to `GEOKIT_WORKSPACE_ROOT`. Expressions
+/// (`!POP! / !AREA!`), SQL (`NAME = 'A/B'`), dates (`1/1/2020`) and linear units are not paths;
+/// absolute paths, `..` segments, known GIS file extensions and existing files are — regardless
+/// of `=` or an `in_memory` prefix.
+pub fn is_path_like_arg(arg: &str) -> bool {
+    let s = arg.trim();
+    if s.is_empty() || s.starts_with("http://") || s.starts_with("https://") {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    let segments: Vec<&str> = lower.split(['\\', '/']).collect();
+    let has_parent_segment = segments.contains(&"..");
+    // In-memory workspaces are only exempt in their exact form, never with traversal.
+    let in_memory = ["in_memory\\", "in_memory/", "memory\\", "memory/"]
+        .iter()
+        .any(|p| lower.starts_with(p));
+    if in_memory && !has_parent_segment {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let is_absolute = s.starts_with("\\\\")
+        || s.starts_with('/')
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/'));
+    let has_gis_extension = segments.iter().any(|seg| {
+        seg.rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && PATH_LIKE_EXTENSIONS.contains(&ext))
+    });
+    is_absolute || has_parent_segment || has_gis_extension || Path::new(s).exists()
+}
+
+/// Split a comma-separated path list (e.g. `rasters`, or weighted-sum `a.tif:0.5,b.tif:0.5`)
+/// into path tokens, stripping a trailing `:weight` without cutting a Windows drive (`C:\...`).
+pub fn csv_path_tokens(csv: &str) -> Vec<&str> {
+    csv.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| match t.rfind(':') {
+            Some(idx) if idx > 1 && t[idx + 1..].trim().parse::<f64>().is_ok() => t[..idx].trim(),
+            _ => t,
+        })
+        .collect()
+}
+
 /// Safe Mode guard for native Rust output writers (P1-DS4):
 /// 1. Enforces optional `GEOKIT_WORKSPACE_ROOT`.
 /// 2. Always refuses to overwrite any input file (even when `overwrite == true`),
@@ -572,6 +627,50 @@ pub fn preprocess_dms_csv(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_like_args_are_detected() {
+        for s in [
+            r"D:\outside\out=1.shp",
+            "C:/data/dem.tif",
+            r"\\server\share\roads.shp",
+            r"..\escaped.shp",
+            r"sub\..\..\x.shp",
+            r"in_memoryX\..\..\x.shp",
+            r"in_memory\..\..\x.shp",
+            "evil.shp",
+            r"proyek.gdb\batas_desa",
+            "hasil.GPKG",
+        ] {
+            assert!(is_path_like_arg(s), "expected path-like: {s}");
+        }
+    }
+
+    #[test]
+    fn expression_args_are_not_paths() {
+        for s in [
+            "!POP! / !AREA!",
+            "NAME = 'A/B'",
+            "1/1/2020",
+            "Shape_Area > 5",
+            "10 Meters",
+            r"in_memory\tmp_buf",
+            "memory/tmp_buf",
+            "https://example.com/a.shp",
+            "PYTHON3",
+            "#",
+        ] {
+            assert!(!is_path_like_arg(s), "expected NOT path-like: {s}");
+        }
+    }
+
+    #[test]
+    fn csv_path_tokens_strip_weights_but_keep_drives() {
+        assert_eq!(
+            csv_path_tokens(r"C:\a.tif:0.4, D:\b.tif:0.6 ,, c.tif"),
+            vec![r"C:\a.tif", r"D:\b.tif", "c.tif"]
+        );
+    }
 
     #[test]
     fn test_parse_dms_or_decimal() {

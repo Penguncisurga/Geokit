@@ -435,6 +435,10 @@ pub fn run(cmd: FetchCommand) -> Result<()> {
             layers,
             out,
         } => {
+            crate::gis::validate_within_workspace_root(&out)?;
+            if let Some(a) = aoi.as_deref() {
+                crate::gis::validate_within_workspace_root(a)?;
+            }
             let (min_lon, min_lat, max_lon, max_lat) =
                 resolve_bbox(aoi.as_deref(), bbox.as_deref())?;
             fs::create_dir_all(&out)?;
@@ -511,6 +515,10 @@ pub fn run(cmd: FetchCommand) -> Result<()> {
             epsg,
             max_tiles,
         } => {
+            crate::gis::validate_within_workspace_root(&out)?;
+            if let Some(a) = aoi.as_deref() {
+                crate::gis::validate_within_workspace_root(a)?;
+            }
             let (min_lon, min_lat, max_lon, max_lat) =
                 resolve_bbox(aoi.as_deref(), bbox.as_deref())?;
             let lat_start = min_lat.floor() as i32;

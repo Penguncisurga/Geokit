@@ -332,7 +332,15 @@ fn run_cmd(gdal: &GdalEnvironment, bin: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn validate_gdal_paths(paths: &[&Path]) -> Result<()> {
+    for p in paths {
+        crate::gis::validate_within_workspace_root(p)?;
+    }
+    Ok(())
+}
+
 pub fn gdal_info(gdal: &GdalEnvironment, input: &Path) -> Result<()> {
+    validate_gdal_paths(&[input])?;
     let Some(ogrinfo) = &gdal.ogrinfo else {
         bail!("ogrinfo not found in GDAL environment.");
     };
@@ -384,6 +392,10 @@ fn geotiff_lzw_args(dst: &Path) -> Vec<String> {
 }
 
 fn check_safe_gdal_output(dst: &Path, inputs: &[&Path]) -> Result<()> {
+    crate::gis::validate_within_workspace_root(dst)?;
+    for inp in inputs {
+        crate::gis::validate_within_workspace_root(inp)?;
+    }
     let dst_key = normalize_path_key(dst);
     for inp in inputs {
         if normalize_path_key(inp) == dst_key {
@@ -403,6 +415,7 @@ fn check_safe_gdal_output(dst: &Path, inputs: &[&Path]) -> Result<()> {
 }
 
 pub fn gdal_project(gdal: &GdalEnvironment, input: &Path, epsg: u32, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -488,6 +501,7 @@ pub fn gdal_project(gdal: &GdalEnvironment, input: &Path, epsg: u32, out: &Path)
 }
 
 pub fn gdal_clip(gdal: &GdalEnvironment, input: &Path, aoi: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, aoi, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -572,6 +586,7 @@ pub fn gdal_clip(gdal: &GdalEnvironment, input: &Path, aoi: &Path, out: &Path) -
 }
 
 pub fn gdal_merge(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -602,6 +617,7 @@ pub fn gdal_merge(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()
 }
 
 pub fn gdal_pack_gpkg(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -648,6 +664,7 @@ pub fn gdal_pack_gpkg(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Resul
 }
 
 pub fn gdal_unpack(gdal: &GdalEnvironment, input: &Path, out_dir: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out_dir])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -664,6 +681,7 @@ pub fn gdal_unpack(gdal: &GdalEnvironment, input: &Path, out_dir: &Path) -> Resu
 }
 
 pub fn gdal_mosaic(gdal: &GdalEnvironment, input_dir: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input_dir, out])?;
     let Some(warp) = &gdal.gdalwarp else {
         bail!("gdalwarp not found in GDAL environment.");
     };
@@ -706,6 +724,7 @@ pub fn gdal_terrain(
     aspect: bool,
     hillshade: bool,
 ) -> Result<()> {
+    validate_gdal_paths(&[dem, out_dir])?;
     let Some(gdaldem) = &gdal.gdaldem else {
         bail!("gdaldem not found in GDAL environment.");
     };
@@ -759,6 +778,7 @@ pub fn gdal_xy2shp(
     epsg: u32,
     out: &Path,
 ) -> Result<()> {
+    validate_gdal_paths(&[input_csv, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -807,6 +827,7 @@ pub fn gdal_xy2shp(
 }
 
 pub fn gdal_convert(gdal: &GdalEnvironment, input: &Path, to_fmt: &str, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -912,6 +933,7 @@ pub fn gdal_select(
     where_clause: &str,
     out: &Path,
 ) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -937,6 +959,7 @@ pub fn gdal_select(
 }
 
 pub fn gdal_export_table(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -957,6 +980,7 @@ pub fn gdal_export_table(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Re
 }
 
 pub fn gdal_flatten_2d(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -1004,6 +1028,7 @@ pub fn gdal_flatten_2d(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Resu
 }
 
 pub fn gdal_define_crs(gdal: &GdalEnvironment, input: &Path, epsg: u32) -> Result<()> {
+    validate_gdal_paths(&[input])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -1042,6 +1067,7 @@ pub fn gdal_define_crs(gdal: &GdalEnvironment, input: &Path, epsg: u32) -> Resul
 }
 
 pub fn gdal_explode(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -1066,6 +1092,7 @@ pub fn gdal_explode(gdal: &GdalEnvironment, input: &Path, out: &Path) -> Result<
 }
 
 pub fn gdal_split(gdal: &GdalEnvironment, input: &Path, field: &str, out_dir: &Path) -> Result<()> {
+    validate_gdal_paths(&[input, out_dir])?;
     let Some(ogr2ogr) = &gdal.ogr2ogr else {
         bail!("ogr2ogr not found in GDAL environment.");
     };
@@ -1201,6 +1228,10 @@ pub fn gdal_raster_align(
     out: &Path,
     resampling: &str,
 ) -> Result<()> {
+    let mut check_paths: Vec<&Path> = inputs.iter().map(|p| p.as_path()).collect();
+    check_paths.push(reference);
+    check_paths.push(out);
+    validate_gdal_paths(&check_paths)?;
     let Some(warp) = &gdal.gdalwarp else {
         bail!("gdalwarp not found in GDAL environment.");
     };
@@ -1320,6 +1351,10 @@ pub fn gdal_raster_composite(
     epsg: Option<u32>,
     out: &Path,
 ) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
+    if let Some(a) = aoi {
+        crate::gis::validate_within_workspace_root(a)?;
+    }
     let Some(translate) = &gdal.gdal_translate else {
         bail!("gdal_translate not found in GDAL environment.");
     };
@@ -1392,6 +1427,7 @@ pub fn gdal_raster_georef(
     order: u8,
     out: &Path,
 ) -> Result<()> {
+    validate_gdal_paths(&[input, out])?;
     let Some(translate) = &gdal.gdal_translate else {
         bail!("gdal_translate not found in GDAL environment.");
     };

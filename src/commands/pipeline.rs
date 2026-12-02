@@ -438,6 +438,7 @@ pub fn run(
 ) -> Result<()> {
     match cmd {
         PipelineCommand::Init { out, force } => {
+            crate::gis::validate_within_workspace_root(&out)?;
             if out.exists() && !force {
                 bail!(
                     "{} already exists. Use `--force` to overwrite.",
@@ -458,23 +459,36 @@ pub fn run(
             dry_run,
             no_hot,
             resume,
-        } => run_pipeline(&file, dry_run, no_hot, resume, override_propy, cfg, backend),
+        } => {
+            crate::gis::validate_within_workspace_root(&file)?;
+            run_pipeline(&file, dry_run, no_hot, resume, override_propy, cfg, backend)
+        }
         PipelineCommand::ToPyt {
             file,
             out,
             name,
             force,
-        } => crate::commands::pipeline_export::run_to_pyt(&file, &out, name.as_deref(), force),
+        } => {
+            crate::gis::validate_within_workspace_root(&file)?;
+            crate::gis::validate_within_workspace_root(&out)?;
+            crate::commands::pipeline_export::run_to_pyt(&file, &out, name.as_deref(), force)
+        }
         PipelineCommand::Graph {
             file,
             out,
             direction,
             title,
-        } => crate::commands::pipeline_export::run_graph(
-            &file,
-            out.as_deref(),
-            &direction,
-            title.as_deref(),
-        ),
+        } => {
+            crate::gis::validate_within_workspace_root(&file)?;
+            if let Some(o) = out.as_deref() {
+                crate::gis::validate_within_workspace_root(o)?;
+            }
+            crate::commands::pipeline_export::run_graph(
+                &file,
+                out.as_deref(),
+                &direction,
+                title.as_deref(),
+            )
+        }
     }
 }

@@ -75,12 +75,21 @@ fn enrich_payload<T: Serialize>(payload: &T) -> Result<Value> {
                 "near_layer",
                 "points",
                 "raster",
+                "reference",
+                "band_a",
+                "band_b",
                 "gcp",
                 "multiband",
                 "polygon_out",
                 "pour_point",
+                "inset_layer",
+                "inset_petunjuk",
+                "lyr",
                 "lyrx",
                 "lyr_file",
+                "template",
+                "mxd",
+                "aprx",
             ];
             for k in PAYLOAD_PATH_KEYS {
                 if let Some(p) = obj.get(*k).and_then(|v| v.as_str()) {
@@ -89,10 +98,49 @@ fn enrich_payload<T: Serialize>(payload: &T) -> Result<Value> {
                     }
                 }
             }
-            if let Some(arr) = obj.get("inputs").and_then(|v| v.as_array()) {
+            if let Some(layer_val) = obj.get("layer").and_then(|v| v.as_str()) {
+                if crate::gis::is_path_like_arg(layer_val) {
+                    crate::gis::validate_within_workspace_root(Path::new(layer_val.trim()))?;
+                }
+            }
+            for multi_key in ["inputs", "rasters"] {
+                if let Some(v) = obj.get(multi_key) {
+                    if let Some(arr) = v.as_array() {
+                        for item in arr {
+                            if let Some(p) = item.as_str() {
+                                if !p.trim().is_empty() {
+                                    crate::gis::validate_within_workspace_root(Path::new(p))?;
+                                }
+                            }
+                        }
+                    } else if let Some(csv) = v.as_str() {
+                        for tok in crate::gis::csv_path_tokens(csv) {
+                            crate::gis::validate_within_workspace_root(Path::new(tok))?;
+                        }
+                    }
+                }
+            }
+            if let Some(arr) = obj.get("weighted_inputs").and_then(|v| v.as_array()) {
                 for item in arr {
-                    if let Some(p) = item.as_str() {
-                        crate::gis::validate_within_workspace_root(Path::new(p))?;
+                    if let Some(pair) = item.as_array() {
+                        if let Some(p) = pair.first().and_then(|v| v.as_str()) {
+                            if !p.trim().is_empty() {
+                                crate::gis::validate_within_workspace_root(Path::new(p))?;
+                            }
+                        }
+                    } else if let Some(s) = item.as_str() {
+                        for tok in crate::gis::csv_path_tokens(s) {
+                            crate::gis::validate_within_workspace_root(Path::new(tok))?;
+                        }
+                    }
+                }
+            }
+            if let Some(arr) = obj.get("args").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        if crate::gis::is_path_like_arg(s) {
+                            crate::gis::validate_within_workspace_root(Path::new(s.trim()))?;
+                        }
                     }
                 }
             }

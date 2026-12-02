@@ -638,6 +638,10 @@ fn resolve_target_epsg(aoi: Option<&Path>, epsg: Option<u32>) -> Option<u32> {
 }
 
 pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
+    crate::gis::validate_within_workspace_root(&opts.out)?;
+    if let Some(a) = opts.aoi.as_deref() {
+        crate::gis::validate_within_workspace_root(a)?;
+    }
     let is_landsat = sensor == "landsat";
     if !(0.0..=100.0).contains(&opts.max_cloud) || !opts.max_cloud.is_finite() {
         bail!("--max-cloud must be between 0 and 100.");
@@ -926,6 +930,10 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
 }
 
 pub fn run_worldcover_fetch(opts: WorldcoverFetchOptions) -> Result<()> {
+    crate::gis::validate_within_workspace_root(&opts.out)?;
+    if let Some(a) = opts.aoi.as_deref() {
+        crate::gis::validate_within_workspace_root(a)?;
+    }
     if opts.clip_aoi && opts.aoi.is_none() {
         bail!("--clip-aoi requires --aoi <polygon.shp|.geojson>.");
     }

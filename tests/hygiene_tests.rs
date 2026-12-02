@@ -3327,6 +3327,78 @@ fn test_mcp_gp_run_args_cannot_bypass_workspace_root_m1() {
 }
 
 #[test]
+fn test_workspace_root_enforced_in_gdal_engine_payload_and_fetch_m3() {
+    let doc = geokit_bin().args(["doctor", "--json"]).output().unwrap();
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    let has_gdal = !doc_json["gdal"]["ogr2ogr"].is_null();
+    let has_pro = !doc_json["arcgis"]["arcgis_pro_propy"].is_null();
+
+    let ws_parent = tempdir().unwrap();
+    let ws = ws_parent.path().join("workspace");
+    let outside = ws_parent.path().join("outside");
+    fs::create_dir_all(&ws).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    let in_gj = ws.join("in.geojson");
+    fs::write(
+        &in_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"ID":1},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#,
+    )
+    .unwrap();
+
+    let run = |args: &[&str]| {
+        geokit_bin()
+            .args(args)
+            .current_dir(ws_parent.path())
+            .env("GEOKIT_WORKSPACE_ROOT", &ws)
+            .output()
+            .unwrap()
+    };
+    let assert_blocked = |label: &str, out: &std::process::Output| {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !out.status.success() && text.contains("GEOKIT_WORKSPACE_ROOT"),
+            "M3 {label}: write outside GEOKIT_WORKSPACE_ROOT must be refused: {text}"
+        );
+    };
+
+    // 1. GDAL engine output (no MCP layer involved)
+    if has_gdal {
+        let out_shp = outside.join("escaped.shp");
+        let o = run(&[
+            "gp", "convert", in_gj.to_str().unwrap(), "--to", "shp",
+            "--out", out_shp.to_str().unwrap(), "--engine", "gdal",
+        ]);
+        assert_blocked("gdal convert", &o);
+        assert!(!out_shp.exists(), "M3: GDAL wrote outside the workspace");
+    }
+
+    // 2. ArcGIS payload key not covered before (`reference`)
+    if has_pro {
+        let in_tif = ws.join("a.tif");
+        fs::write(&in_tif, b"tif").unwrap();
+        let o = run(&[
+            "raster", "align", in_tif.to_str().unwrap(),
+            "--ref", outside.join("ref.tif").to_str().unwrap(),
+            "--out", ws.join("aligned.tif").to_str().unwrap(), "--engine", "arcgis",
+        ]);
+        assert_blocked("arcgis payload reference", &o);
+    }
+
+    // 3. fetch output directory — must be refused before any network access
+    let fetch_out = outside.join("dem");
+    let o = run(&[
+        "fetch", "dem", "--bbox", "110.30,-7.25,110.31,-7.24",
+        "--out", fetch_out.to_str().unwrap(),
+    ]);
+    assert_blocked("fetch dem", &o);
+    assert!(!fetch_out.exists(), "M3: fetch created a directory outside the workspace");
+}
+
+#[test]
 fn test_mcp_readonly_blocks_fake_dry_run_on_mutating_tools_s4() {
     use std::io::Write;
     use std::process::Stdio;

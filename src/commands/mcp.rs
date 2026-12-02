@@ -962,19 +962,10 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
     // Validate comma-separated path strings (e.g. `rasters`, or `inputs` in weighted-sum "a.tif:0.5,b.tif:0.5")
     for csv_key in ["rasters", "inputs"] {
         if let Some(csv) = str_arg(args, csv_key) {
-            for token in csv.split(',') {
-                let t = token.trim();
-                if t.is_empty() {
-                    continue;
-                }
-                // Strip trailing `:weight` without cutting Windows drive `C:\...`
-                let path_part = match t.rfind(':') {
-                    Some(idx) if idx > 1 && t[idx + 1..].trim().parse::<f64>().is_ok() => &t[..idx],
-                    _ => t,
-                };
-                if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(
-                    path_part.trim(),
-                )) {
+            for path_part in crate::gis::csv_path_tokens(csv) {
+                if let Err(e) =
+                    crate::gis::validate_within_workspace_root(std::path::Path::new(path_part))
+                {
                     return Err(e.to_string());
                 }
             }
@@ -997,7 +988,7 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
     if let Some(arr) = args.get("args").and_then(|v| v.as_array()) {
         for item in arr {
             if let Some(s) = item.as_str() {
-                if gp_arg_is_path_like(s) {
+                if crate::gis::is_path_like_arg(s) {
                     if let Err(e) =
                         crate::gis::validate_within_workspace_root(std::path::Path::new(s.trim()))
                     {
@@ -1008,47 +999,6 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         }
     }
     Ok(())
-}
-
-/// File extensions (and container suffixes) that mark a `gp run` positional arg as a dataset path.
-const GP_PATH_EXTENSIONS: &[&str] = &[
-    "shp", "shx", "dbf", "prj", "gdb", "gpkg", "geojson", "json", "kml", "kmz", "gpx", "fgb",
-    "csv", "txt", "xls", "xlsx", "tif", "tiff", "img", "jp2", "png", "jpg", "jpeg", "asc", "dem",
-    "nc", "las", "laz", "lyr", "lyrx", "mxd", "aprx", "pyt", "tbx", "atbx", "sde", "dwg", "dxf",
-    "pdf",
-];
-
-/// Decide whether a `gp run` / `live run-gp` positional arg is a filesystem path that must be
-/// confined to `GEOKIT_WORKSPACE_ROOT`. Expressions (`!POP! / !AREA!`), SQL (`NAME = 'A/B'`),
-/// dates (`1/1/2020`) and linear units are not paths; absolute paths, `..` segments, known GIS
-/// file extensions and existing files are — regardless of `=` or an `in_memory` prefix.
-fn gp_arg_is_path_like(arg: &str) -> bool {
-    let s = arg.trim();
-    if s.is_empty() || s.starts_with("http://") || s.starts_with("https://") {
-        return false;
-    }
-    let lower = s.to_ascii_lowercase();
-    let segments: Vec<&str> = lower.split(['\\', '/']).collect();
-    let has_parent_segment = segments.contains(&"..");
-    // In-memory workspaces are only exempt in their exact form, never with traversal.
-    let in_memory = ["in_memory\\", "in_memory/", "memory\\", "memory/"]
-        .iter()
-        .any(|p| lower.starts_with(p));
-    if in_memory && !has_parent_segment {
-        return false;
-    }
-    let bytes = s.as_bytes();
-    let is_absolute = s.starts_with("\\\\")
-        || s.starts_with('/')
-        || (bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && (bytes[2] == b'\\' || bytes[2] == b'/'));
-    let has_gis_extension = segments.iter().any(|seg| {
-        seg.rsplit_once('.')
-            .is_some_and(|(stem, ext)| !stem.is_empty() && GP_PATH_EXTENSIONS.contains(&ext))
-    });
-    is_absolute || has_parent_segment || has_gis_extension || std::path::Path::new(s).exists()
 }
 
 fn append_mcp_audit_log(tool: &str, read_only: bool, is_error: bool, duration_ms: u128) {
@@ -2411,43 +2361,3 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::gp_arg_is_path_like;
-
-    #[test]
-    fn gp_run_args_that_are_paths_are_detected() {
-        for s in [
-            r"D:\outside\out=1.shp",
-            "C:/data/dem.tif",
-            r"\\server\share\roads.shp",
-            r"..\escaped.shp",
-            r"sub\..\..\x.shp",
-            r"in_memoryX\..\..\x.shp",
-            r"in_memory\..\..\x.shp",
-            "evil.shp",
-            r"proyek.gdb\batas_desa",
-            "hasil.GPKG",
-        ] {
-            assert!(gp_arg_is_path_like(s), "expected path-like: {s}");
-        }
-    }
-
-    #[test]
-    fn gp_run_args_that_are_expressions_are_not_paths() {
-        for s in [
-            "!POP! / !AREA!",
-            "NAME = 'A/B'",
-            "1/1/2020",
-            "Shape_Area > 5",
-            "10 Meters",
-            r"in_memory\tmp_buf",
-            "memory/tmp_buf",
-            "https://example.com/a.shp",
-            "PYTHON3",
-            "#",
-        ] {
-            assert!(!gp_arg_is_path_like(s), "expected NOT path-like: {s}");
-        }
-    }
-}

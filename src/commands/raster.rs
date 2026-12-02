@@ -676,6 +676,11 @@ pub fn run(
             out,
             resampling,
         } => {
+            crate::gis::validate_within_workspace_root(&reference)?;
+            crate::gis::validate_within_workspace_root(&out)?;
+            for inp in &inputs {
+                crate::gis::validate_within_workspace_root(inp)?;
+            }
             if !reference.exists() {
                 bail!("Reference raster does not exist: {}", reference.display());
             }
@@ -710,6 +715,9 @@ pub fn run(
             field,
             out,
         } => {
+            crate::gis::validate_within_workspace_root(&points)?;
+            crate::gis::validate_within_workspace_root(&raster)?;
+            crate::gis::validate_within_workspace_root(&out)?;
             if !points.exists() {
                 bail!("Input point dataset does not exist: {}", points.display());
             }
