@@ -369,8 +369,8 @@ def cmd_project(payload):
     ctype = ensure_output_container(payload["out"], len(items) > 1)
     failures = 0
     for idx, (src, kind) in enumerate(items, 1):
-        dst = resolve_out_target(src, kind, payload["out"], ctype)
         try:
+            dst = resolve_out_target(src, kind, payload["out"], ctype)
             if kind == "vector":
                 arcpy.Project_management(src, dst, sr)
             else:
@@ -392,8 +392,8 @@ def cmd_clip(payload):
     ctype = ensure_output_container(payload["out"], len(items) > 1)
     failures = 0
     for idx, (src, kind) in enumerate(items, 1):
-        dst = resolve_out_target(src, kind, payload["out"], ctype)
         try:
+            dst = resolve_out_target(src, kind, payload["out"], ctype)
             if kind == "vector":
                 arcpy.Clip_analysis(src, aoi, dst)
             else:
@@ -484,8 +484,8 @@ def cmd_buffer(payload):
     dissolve_opt = "ALL" if payload.get("dissolve") else "NONE"
     failures = 0
     for idx, src in enumerate(items, 1):
-        dst = resolve_out_target(src, "vector", payload["out"], ctype)
         try:
+            dst = resolve_out_target(src, "vector", payload["out"], ctype)
             arcpy.Buffer_analysis(src, dst, payload["dist"], dissolve_option=dissolve_opt)
             print("[%d/%d] OK   %s -> %s" % (idx, len(items), os.path.basename(src), dst))
         except Exception as exc:
@@ -500,8 +500,8 @@ def cmd_dissolve(payload):
     ctype = ensure_output_container(payload["out"], len(items) > 1)
     failures = 0
     for idx, src in enumerate(items, 1):
-        dst = resolve_out_target(src, "vector", payload["out"], ctype)
         try:
+            dst = resolve_out_target(src, "vector", payload["out"], ctype)
             arcpy.Dissolve_management(src, dst, fields)
             print("[%d/%d] OK   %s -> %s" % (idx, len(items), os.path.basename(src), dst))
         except Exception as exc:
@@ -570,8 +570,8 @@ def cmd_intersect(payload):
     ctype = ensure_output_container(payload["out"], len(items) > 1)
     failures = 0
     for idx, src in enumerate(items, 1):
-        dst = resolve_out_target(src, "vector", payload["out"], ctype)
         try:
+            dst = resolve_out_target(src, "vector", payload["out"], ctype)
             arcpy.Intersect_analysis([src, overlay], dst)
             print("[%d/%d] OK   %s -> %s" % (idx, len(items), os.path.basename(src), dst))
         except Exception as exc:
@@ -586,8 +586,8 @@ def cmd_erase(payload):
     ctype = ensure_output_container(payload["out"], len(items) > 1)
     failures = 0
     for idx, src in enumerate(items, 1):
-        dst = resolve_out_target(src, "vector", payload["out"], ctype)
         try:
+            dst = resolve_out_target(src, "vector", payload["out"], ctype)
             arcpy.Erase_analysis(src, mask, dst)
             print("[%d/%d] OK   %s -> %s" % (idx, len(items), os.path.basename(src), dst))
         except Exception as exc:
@@ -603,8 +603,8 @@ def cmd_spatial_join(payload):
     ctype = ensure_output_container(payload["out"], len(items) > 1)
     failures = 0
     for idx, src in enumerate(items, 1):
-        dst = resolve_out_target(src, "vector", payload["out"], ctype)
         try:
+            dst = resolve_out_target(src, "vector", payload["out"], ctype)
             arcpy.SpatialJoin_analysis(src, join_fc, dst, match_option=match_opt)
             print("[%d/%d] OK   %s -> %s" % (idx, len(items), os.path.basename(src), dst))
         except Exception as exc:
@@ -2014,7 +2014,12 @@ def cmd_flatten_2d(payload):
     failures = 0
     try:
         for idx, src in enumerate(items, 1):
-            dst = resolve_out_target(src, "vector", out_path, container_type)
+            try:
+                dst = resolve_out_target(src, "vector", out_path, container_type)
+            except RuntimeError as exc:
+                failures += 1
+                sys.stderr.write("[%d/%d] ERR  %s: %s\n" % (idx, len(items), os.path.basename(src), exc))
+                continue
             err = _check_safe_output(dst, [src], overwrite)
             if err:
                 failures += 1

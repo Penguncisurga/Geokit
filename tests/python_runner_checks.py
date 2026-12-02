@@ -10,6 +10,7 @@ Verifies:
 """
 
 import ast
+import contextlib
 import math
 import os
 import py_compile
@@ -679,55 +680,58 @@ def check_no_non_ascii_prints_and_piped_cp1252():
     print("[OK] Zero non-ASCII print() calls in Python runners/bridges (cp1252 pipe safe)")
 
 
-def check_p1_data_safety_runners():
-    """Regression tests for P1 Data Safety (DS-1, DS-2, DS-3, DS-5, DS-6) in both Python runners."""
-    import contextlib
+@contextlib.contextmanager
+def _stub_runner(rel_path, scratch_dir):
+    """Load a runner module with a minimal stubbed arcpy (restores sys.modules afterwards)."""
     import importlib.util
-    import tempfile
     import types
 
-    @contextlib.contextmanager
-    def _stub_runner(rel_path, scratch_dir):
-        stub_sa = types.ModuleType("arcpy.sa")
-        stub_sa.Reclassify = lambda *a, **kw: types.SimpleNamespace(save=lambda _p: None)
-        stub_sa.RemapRange = lambda r: r
-        stub_da = types.ModuleType("arcpy.da")
-        stub_arcpy = types.ModuleType("arcpy")
-        stub_arcpy.sa = stub_sa
-        stub_arcpy.da = stub_da
-        stub_arcpy.env = types.SimpleNamespace(
-            overwriteOutput=False,
-            scratchFolder=scratch_dir,
-            scratchGDB=scratch_dir,
-            compression="LZW",
-        )
-        stub_arcpy.Exists = lambda p: os.path.exists(p)
-        stub_arcpy.CheckOutExtension = lambda _e: "CheckedOut"
-        stub_arcpy.management = types.SimpleNamespace(Delete=lambda _p: None, AddField=lambda *a, **kw: None)
-        stub_arcpy.Delete_management = lambda _p: None
-        stub_arcpy.AddField_management = lambda *a, **kw: None
-        stub_arcpy.ListFields = lambda _p: []
+    stub_sa = types.ModuleType("arcpy.sa")
+    stub_sa.Reclassify = lambda *a, **kw: types.SimpleNamespace(save=lambda _p: None)
+    stub_sa.RemapRange = lambda r: r
+    stub_da = types.ModuleType("arcpy.da")
+    stub_arcpy = types.ModuleType("arcpy")
+    stub_arcpy.sa = stub_sa
+    stub_arcpy.da = stub_da
+    stub_arcpy.env = types.SimpleNamespace(
+        overwriteOutput=False,
+        scratchFolder=scratch_dir,
+        scratchGDB=scratch_dir,
+        compression="LZW",
+    )
+    stub_arcpy.Exists = lambda p: os.path.exists(p)
+    stub_arcpy.CheckOutExtension = lambda _e: "CheckedOut"
+    stub_arcpy.management = types.SimpleNamespace(Delete=lambda _p: None, AddField=lambda *a, **kw: None)
+    stub_arcpy.Delete_management = lambda _p: None
+    stub_arcpy.AddField_management = lambda *a, **kw: None
+    stub_arcpy.ListFields = lambda _p: []
 
-        old_arcpy = sys.modules.get("arcpy")
-        old_sa = sys.modules.get("arcpy.sa")
-        old_da = sys.modules.get("arcpy.da")
-        sys.modules["arcpy"] = stub_arcpy
-        sys.modules["arcpy.sa"] = stub_sa
-        sys.modules["arcpy.da"] = stub_da
-        try:
-            spec = importlib.util.spec_from_file_location("gk_ds_runner", os.path.join(ROOT, rel_path))
-            mod = importlib.util.module_from_spec(spec)
-            if "arcmap" in rel_path:
-                mod.unicode = str
-                mod.basestring = str
-            spec.loader.exec_module(mod)
-            yield mod
-        finally:
-            for k, old in (("arcpy", old_arcpy), ("arcpy.sa", old_sa), ("arcpy.da", old_da)):
-                if old is not None:
-                    sys.modules[k] = old
-                else:
-                    sys.modules.pop(k, None)
+    old_arcpy = sys.modules.get("arcpy")
+    old_sa = sys.modules.get("arcpy.sa")
+    old_da = sys.modules.get("arcpy.da")
+    sys.modules["arcpy"] = stub_arcpy
+    sys.modules["arcpy.sa"] = stub_sa
+    sys.modules["arcpy.da"] = stub_da
+    try:
+        spec = importlib.util.spec_from_file_location("gk_ds_runner", os.path.join(ROOT, rel_path))
+        mod = importlib.util.module_from_spec(spec)
+        if "arcmap" in rel_path:
+            mod.unicode = str
+            mod.basestring = str
+        spec.loader.exec_module(mod)
+        yield mod
+    finally:
+        for k, old in (("arcpy", old_arcpy), ("arcpy.sa", old_sa), ("arcpy.da", old_da)):
+            if old is not None:
+                sys.modules[k] = old
+            else:
+                sys.modules.pop(k, None)
+
+
+def check_p1_data_safety_runners():
+    """Regression tests for P1 Data Safety (DS-1, DS-2, DS-3, DS-5, DS-6) in both Python runners."""
+    import tempfile
+    import types
 
     with tempfile.TemporaryDirectory() as tmp:
         in_dir = os.path.join(tmp, "in_dir")
@@ -879,6 +883,49 @@ def check_p1_data_safety_runners():
     print("[OK] P1 Data Safety runner guards verified (DS-1, DS-2, DS-3, DS-5, DS-6 on Pro + ArcMap)")
 
 
+def check_m2_batch_continues_after_safe_mode_conflict():
+    """M2: a Safe Mode conflict on one batch item must count as a failure, not abort the whole batch."""
+    import tempfile
+    import types
+
+    with tempfile.TemporaryDirectory() as tmp:
+        in_dir = os.path.join(tmp, "in_dir")
+        out_dir = os.path.join(tmp, "out_dir")
+        os.makedirs(in_dir)
+        os.makedirs(out_dir)
+        for name in ("a_conflict.shp", "b_ok.shp"):
+            open(os.path.join(in_dir, name), "wb").write(b"shp")
+        open(os.path.join(out_dir, "a_conflict.shp"), "wb").write(b"existing")  # Safe Mode must refuse this one
+
+        for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py"):
+            with _stub_runner(rel, tmp) as mod:
+                items = [os.path.basename(p) for p, _k in mod.collect_datasets(in_dir, include_rasters=False)]
+                assert items[0] == "a_conflict.shp", f"{rel}: test precondition — conflicting item must run first, got {items}"
+                processed = []
+
+                def _record(src, dst, *_a, **_kw):
+                    processed.append(os.path.basename(src))
+
+                mod.arcpy.analysis = types.SimpleNamespace(Buffer=_record)
+                mod.arcpy.Buffer_analysis = _record
+                mod.arcpy.management.CopyFeatures = _record
+                mod.arcpy.CopyFeatures_management = _record
+                mod.arcpy.env.outputZFlag = "Same"
+                mod.arcpy.env.outputMFlag = "Same"
+
+                for action, call in (
+                    ("buffer", lambda: mod.cmd_buffer({"input": in_dir, "out": out_dir, "dist": "10 Meters"})),
+                    ("flatten-2d", lambda: mod.cmd_flatten_2d({"input": in_dir, "out": out_dir})),
+                ):
+                    processed.clear()
+                    mod._BATCH_USED_TARGETS.clear()
+                    mod.arcpy.env.overwriteOutput = False
+                    rc = call()
+                    assert rc == 1, f"{rel} {action}: expected exit 1 (one item refused), got {rc}"
+                    assert processed == ["b_ok.shp"], f"{rel} {action}: batch did not continue after conflict: {processed}"
+    print("[OK] M2 batch continues after a Safe Mode conflict (buffer, flatten-2d on Pro + ArcMap)")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -891,4 +938,5 @@ if __name__ == "__main__":
     check_live_protocol_parity()
     check_no_non_ascii_prints_and_piped_cp1252()
     check_p1_data_safety_runners()
+    check_m2_batch_continues_after_safe_mode_conflict()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")
