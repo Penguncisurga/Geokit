@@ -14,7 +14,10 @@ fn validate_relative_folder_name(name: &str) -> Result<()> {
     if trimmed.is_empty() {
         bail!("Invalid [folders] target in geokit.toml: folder name cannot be empty.");
     }
-    let p = Path::new(trimmed);
+    // geokit.toml is portable across OSes: treat `\` as a separator everywhere,
+    // otherwise `..\x` slips past `components()` on Linux/macOS.
+    let normalized = trimmed.replace('\\', "/");
+    let p = Path::new(&normalized);
     if p.is_absolute() {
         bail!(
             "Invalid [folders] target '{}' in geokit.toml: absolute paths are not allowed.",

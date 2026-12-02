@@ -3652,6 +3652,13 @@ fn test_clean_exits_nonzero_when_deletion_fails_p1_ds7() {
 
 #[test]
 fn test_organize_blocks_traversal_in_project_geokit_toml_folders_l6() {
+    // Both separators must be refused on every OS.
+    for target in ["..\\\\escaped_out", "../escaped_out"] {
+        assert_organize_refuses_folder_target(target);
+    }
+}
+
+fn assert_organize_refuses_folder_target(target: &str) {
     let dir = tempdir().unwrap();
     let root = dir.path();
     let proj = root.join("proj");
@@ -3663,7 +3670,7 @@ fn test_organize_blocks_traversal_in_project_geokit_toml_folders_l6() {
     fs::write(proj.join("batas.dbf"), b"dbf").unwrap();
     fs::write(
         proj.join("geokit.toml"),
-        "[folders]\nvector = \"..\\\\escaped_out\"\n",
+        format!("[folders]\nvector = \"{target}\"\n"),
     )
     .unwrap();
 
@@ -3673,7 +3680,7 @@ fn test_organize_blocks_traversal_in_project_geokit_toml_folders_l6() {
         .unwrap();
     assert!(
         !out.status.success(),
-        "L6: organize must refuse path traversal in [folders] of geokit.toml"
+        "L6: organize must refuse path traversal in [folders] of geokit.toml ({target})"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
