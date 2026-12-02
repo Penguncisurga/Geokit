@@ -23,11 +23,31 @@ if (Test-Path $ExePath) {
 Write-Host "Downloading latest release from $DownloadUrl"
 Invoke-WebRequest -Uri $DownloadUrl -OutFile $TmpExe -UseBasicParsing
 
-# Verify SHA256 checksum against published SHA256SUMS.txt
+# Verify SHA256 checksum against published SHA256SUMS.txt (fail closed).
+# If verification is impossible (e.g. SHA256SUMS.txt blocked), set GEOKIT_SKIP_VERIFY=1 to install anyway.
+# A checksum MISMATCH always aborts, even with GEOKIT_SKIP_VERIFY=1.
+function Stop-UnverifiedInstall([string]$Reason) {
+    if ($env:GEOKIT_SKIP_VERIFY -eq "1") {
+        Write-Host "[WARN] $Reason - installing UNVERIFIED binary because GEOKIT_SKIP_VERIFY=1" -ForegroundColor Yellow
+        return
+    }
+    Remove-Item $TmpExe -Force -ErrorAction SilentlyContinue
+    throw "$Reason. Refusing to install an unverified binary. Set `$env:GEOKIT_SKIP_VERIFY=1 to override (not recommended)."
+}
+
+$SumsDownloaded = $true
 try {
     Invoke-WebRequest -Uri $SumsUrl -OutFile $SumsPath -UseBasicParsing
+} catch {
+    $SumsDownloaded = $false
+    Stop-UnverifiedInstall "Could not download SHA256SUMS.txt ($($_.Exception.Message))"
+}
+if ($SumsDownloaded) {
     $ExpectedLine = Get-Content $SumsPath | Where-Object { $_ -match "\b$([regex]::Escape($AssetName))$" } | Select-Object -First 1
-    if ($ExpectedLine) {
+    Remove-Item $SumsPath -Force -ErrorAction SilentlyContinue
+    if (-not $ExpectedLine) {
+        Stop-UnverifiedInstall "$AssetName is not listed in SHA256SUMS.txt"
+    } else {
         $ExpectedHash = ($ExpectedLine -split "\s+")[0].ToLowerInvariant()
         $ActualHash = (Get-FileHash -Algorithm SHA256 -Path $TmpExe).Hash.ToLowerInvariant()
         if ($ActualHash -ne $ExpectedHash) {
@@ -36,10 +56,6 @@ try {
         }
         Write-Host "[OK] SHA256 checksum verified ($ActualHash)" -ForegroundColor Green
     }
-    Remove-Item $SumsPath -Force -ErrorAction SilentlyContinue
-} catch {
-    if ($_.Exception.Message -like "*SHA256 mismatch*") { throw }
-    Write-Host "[WARN] Could not verify SHA256SUMS.txt ($($_.Exception.Message))" -ForegroundColor Yellow
 }
 
 Move-Item -Path $TmpExe -Destination $ExePath -Force
