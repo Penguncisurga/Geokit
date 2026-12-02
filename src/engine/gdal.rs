@@ -73,21 +73,15 @@ pub fn derive_data_dirs_for_bin(bin_path: &Path) -> (Option<PathBuf>, Option<Pat
 
 /// Applies isolated PROJ/GDAL environment variables to a child GDAL process.
 /// When a matching `proj_data` dir is derived for the resolved GDAL binary, it always
-/// overrides any inherited foreign `PROJ_LIB` / `PROJ_DATA` (e.g. PostGIS proj.db).
-/// When no `proj_data` dir is derived (e.g. Nix/vcpkg/custom bundles), an inherited
-/// `PROJ_DATA`/`PROJ_LIB` is preserved only if it points to a directory with `proj.db`;
-/// otherwise it is cleared so GDAL falls back to its compiled-in search path.
+/// overrides any inherited `PROJ_LIB` / `PROJ_DATA`. When none is derived, both inherited
+/// variables are removed so GDAL uses its compiled-in search path: the mere presence of a
+/// `proj.db` does not make a directory compatible (a PostGIS proj.db with an older layout
+/// version is exactly what broke reprojection in audit P0-3 / N1).
 pub fn apply_gdal_env(cmd: &mut Command, gdal: &GdalEnvironment) {
     if let Some(proj) = &gdal.proj_data {
         cmd.env("PROJ_DATA", proj).env("PROJ_LIB", proj);
     } else {
-        let valid_inherited = std::env::var_os("PROJ_DATA")
-            .or_else(|| std::env::var_os("PROJ_LIB"))
-            .map(PathBuf::from)
-            .filter(|p| p.join("proj.db").is_file());
-        if valid_inherited.is_none() {
-            cmd.env_remove("PROJ_DATA").env_remove("PROJ_LIB");
-        }
+        cmd.env_remove("PROJ_DATA").env_remove("PROJ_LIB");
     }
     if let Some(gd) = &gdal.gdal_data {
         cmd.env("GDAL_DATA", gd);
@@ -1522,5 +1516,71 @@ mod tests {
         fs::remove_file(lib_proj.join("proj.db")).unwrap();
         let (proj_empty, _) = derive_data_dirs_for_bin(&ogr);
         assert_eq!(proj_empty, None);
+    }
+
+    /// N1: with no PROJ dir derived for the GDAL binary, an inherited PROJ_LIB/PROJ_DATA must be
+    /// removed from the child even if it contains a `proj.db` — a foreign (e.g. PostGIS) proj.db
+    /// with an incompatible layout version is exactly what caused P0-3.
+    #[test]
+    fn test_apply_gdal_env_clears_inherited_proj_without_derived_dir() {
+        struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                for (k, v) in &self.0 {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+        let _restore = RestoreEnv(
+            ["PROJ_LIB", "PROJ_DATA"]
+                .iter()
+                .map(|k| (*k, std::env::var_os(k)))
+                .collect(),
+        );
+
+        let dir = tempdir().unwrap();
+        let foreign = dir.path().join("postgis").join("proj");
+        let valid = dir.path().join("valid").join("proj");
+        for d in [&foreign, &valid] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("proj.db"), b"dummy").unwrap();
+        }
+        let gdal = GdalEnvironment {
+            ogr2ogr: Some(dir.path().join("ogr2ogr")),
+            ogrinfo: None,
+            gdalinfo: None,
+            gdal_translate: None,
+            gdalwarp: None,
+            gdaldem: None,
+            proj_data: None,
+            gdal_data: None,
+            source: None,
+        };
+        let removed = |cmd: &Command, key: &str| {
+            cmd.get_envs()
+                .any(|(k, v)| k.eq_ignore_ascii_case(key) && v.is_none())
+        };
+
+        // (a) foreign PROJ_LIB that contains a proj.db (PostGIS installer case)
+        std::env::remove_var("PROJ_DATA");
+        std::env::set_var("PROJ_LIB", &foreign);
+        let mut cmd = Command::new("ogr2ogr");
+        apply_gdal_env(&mut cmd, &gdal);
+        assert!(
+            removed(&cmd, "PROJ_LIB") && removed(&cmd, "PROJ_DATA"),
+            "foreign PROJ_LIB was inherited"
+        );
+
+        // (b) valid PROJ_DATA mixed with a foreign PROJ_LIB must not leak the foreign one
+        std::env::set_var("PROJ_DATA", &valid);
+        let mut cmd = Command::new("ogr2ogr");
+        apply_gdal_env(&mut cmd, &gdal);
+        assert!(
+            removed(&cmd, "PROJ_LIB") && removed(&cmd, "PROJ_DATA"),
+            "mixed PROJ vars were inherited"
+        );
     }
 }
