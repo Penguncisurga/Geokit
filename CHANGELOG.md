@@ -4,6 +4,17 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.17.1] - 2026-12-02
+
+### Fixed
+- **MCP Duplicate `--overwrite` Crash (6 Tools)**: Removed redundant per-tool `--overwrite` pushes in `geokit_hydro`, `geokit_live`, `geokit_pipeline`, `geokit_fetch`, `geokit_model`, and `geokit_db` (which collided with the global `--overwrite` flag and caused `clap` to reject `overwrite: true`), and removed local `--overwrite` shadowing on `geokit live atlas`.
+- **MCP `GEOKIT_WORKSPACE_ROOT` Confinement Accuracy**: Added missing path keys (`polygon_out`, `inset_layer`, `inset_petunjuk`, `lyr`, `lyrx`) to workspace confinement validation, and exempted `geokit_db`'s SQL `table` name argument from filesystem path checks.
+- **Universal Windows UTF-8 BOM Resilience**: Added centralized `read_text_no_bom()` across `geokit.toml`, `pipeline.toml`, pipeline checkpoints, `accuracy`, `model ahp`, `gp summary`, `gp export-table`, `shp.rs`, and `agri` so files saved with UTF-8 BOM (PowerShell 5.1, Notepad, Excel CSV UTF-8) never fail to parse.
+- **EUDR Raw GeoJSON Coordinate Precision**: `geokit agri eudr-check` now inspects raw GeoJSON coordinate tokens before `f64` parsing strips trailing zeros (`111.600000` -> 6 decimals with 0 false `LOW_PRECISION` warnings, while truncated `111.601` still warns accurately).
+
+### Added
+- **`TROUBLESHOOTING.md`** & documentation sync across `README.md` and `README.id.md` (25 MCP tools).
+
 ## [2.17.0] - 2026-12-02
 
 ### Added

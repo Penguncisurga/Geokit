@@ -236,7 +236,7 @@ fn read_table_rows(input: &Path) -> Result<Vec<Map<String, Value>>> {
     } else if ext == "dbf" {
         read_dbf_records(input)?
     } else if ext == "geojson" || ext == "json" {
-        let v: Value = serde_json::from_str(&fs::read_to_string(input)?)?;
+        let v: Value = serde_json::from_str(&crate::gis::read_text_no_bom(input)?)?;
         v.get("features")
             .and_then(|f| f.as_array())
             .map(|arr| {
@@ -246,7 +246,7 @@ fn read_table_rows(input: &Path) -> Result<Vec<Map<String, Value>>> {
             })
             .unwrap_or_default()
     } else if ext == "csv" {
-        let raw = fs::read_to_string(input)?;
+        let raw = crate::gis::read_text_no_bom(input)?;
         let mut lines = raw.lines().filter(|l| !l.trim().is_empty());
         let Some(hdr_line) = lines.next() else {
             bail!("Empty CSV file: {}", input.display());

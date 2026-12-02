@@ -1470,7 +1470,7 @@ fn run_native_export_table(input: &Path, out: &Path) -> Result<()> {
         }
         crate::gis::shp::read_dbf_records(&dbf)?
     } else {
-        let raw = std::fs::read_to_string(input)?;
+        let raw = crate::gis::read_text_no_bom(input)?;
         let val: Value = serde_json::from_str(&raw)?;
         val.get("features")
             .and_then(|v| v.as_array())
@@ -1556,7 +1556,7 @@ fn run_native_summary(
     let records: Vec<Map<String, Value>> = if ext == "shp" || ext == "dbf" {
         read_dbf_records(&input.with_extension("dbf"))?
     } else if ext == "geojson" || ext == "json" {
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(input)?)?;
+        let v: Value = serde_json::from_str(&crate::gis::read_text_no_bom(input)?)?;
         v.get("features")
             .and_then(|f| f.as_array())
             .map(|arr| {

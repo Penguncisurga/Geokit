@@ -366,9 +366,6 @@ pub enum LiveCommand {
         /// Optional maximum number of pages to export (useful for previewing first N pages)
         #[arg(long)]
         limit: Option<usize>,
-        /// Overwrite existing exported files (default: false — Safe Mode skips existing files)
-        #[arg(long)]
-        overwrite: bool,
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
@@ -1069,7 +1066,6 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
             only,
             file_prefix,
             limit,
-            overwrite,
             port,
         } => {
             if field.trim().is_empty() {
@@ -1097,7 +1093,7 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
                     "only": only,
                     "file_prefix": file_prefix,
                     "limit": limit,
-                    "overwrite": overwrite,
+                    "overwrite": crate::engine::overwrite_enabled(),
                 }),
             )?
         }

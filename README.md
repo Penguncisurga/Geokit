@@ -7,7 +7,7 @@
 
 > **Fast GIS CLI & built-in MCP server written in Rust for spatial data hygiene, batch ArcGIS Pro / ArcMap 10.x / GDAL geoprocessing, layouts, raster terrain, and watershed (DAS) hydrology.**
 
-[Baca dalam Bahasa Indonesia (README.id.md)](README.id.md) · [AI Agent Playbook (AGENT_GUIDE.md)](AGENT_GUIDE.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+[Baca dalam Bahasa Indonesia (README.id.md)](README.id.md) · [AI Agent Playbook (AGENT_GUIDE.md)](AGENT_GUIDE.md) · [Compatibility](COMPATIBILITY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
 ---
 
@@ -254,7 +254,7 @@ tabular = "05_Tabular"
 
 ### 6. Built-in MCP Server (`geokit mcp`) & ArcMap 10.x Support
 
-`geokit` ships with a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdio` exposing **24 GIS tools** (including `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, `geokit_model`, and `geokit_db`) and **3 built-in GIS SOP Playbook Prompts** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — see [AGENT_GUIDE.md](AGENT_GUIDE.md)), allowing AI assistants (Antigravity, Claude Desktop, Cursor, VS Code) to run end-to-end GIS workflows natively. Supports read-only mode (`GEOKIT_MCP_READONLY=1`) and workspace confinement (`GEOKIT_WORKSPACE_ROOT`).
+`geokit` ships with a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdio` exposing **25 GIS tools** (including `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, `geokit_model`, `geokit_db`, and `geokit_agri`) and **3 built-in GIS SOP Playbook Prompts** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — see [AGENT_GUIDE.md](AGENT_GUIDE.md)), allowing AI assistants (Antigravity, Claude Desktop, Cursor, VS Code) to run end-to-end GIS workflows natively. Supports read-only mode (`GEOKIT_MCP_READONLY=1`) and workspace confinement (`GEOKIT_WORKSPACE_ROOT`).
 
 Add to your MCP client configuration:
 

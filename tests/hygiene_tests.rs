@@ -2891,3 +2891,187 @@ fn test_agri_eudr_check_population_and_slope_guide_native_rust() {
     let txt = mcp_resp["result"]["content"][0]["text"].as_str().unwrap();
     assert!(txt.contains("kopi-arabika") && txt.contains("2000"));
 }
+
+#[test]
+fn test_v2171_hardening_mcp_overwrite_bom_confinement_and_eudr_precision() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let outside = tempdir().unwrap();
+
+    // 1. UTF-8 BOM resilience across geokit.toml, pipeline.toml, model ahp .json, gp summary .geojson, & agri eudr-check
+    let bom = "\u{feff}";
+    fs::write(
+        root.join("geokit.toml"),
+        format!("{bom}[defaults]\nepsg = 32749\n"),
+    )
+    .unwrap();
+    let pipe_toml = root.join("pipe_bom.toml");
+    fs::write(
+        &pipe_toml,
+        format!("{bom}name = \"BOM Pipeline\"\n[[steps]]\nname = \"s1\"\nargs = [\"doctor\"]\n"),
+    )
+    .unwrap();
+    let graph_out = root.join("pipe.mmd");
+    let g_res = geokit_bin()
+        .current_dir(root)
+        .args([
+            "pipeline",
+            "graph",
+            pipe_toml.to_str().unwrap(),
+            "--out",
+            graph_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        g_res.status.success(),
+        "BOM pipeline.toml/geokit.toml failed: {}",
+        String::from_utf8_lossy(&g_res.stderr)
+    );
+
+    let ahp_json = root.join("ahp_bom.json");
+    fs::write(
+        &ahp_json,
+        format!("{bom}{{\"criteria\":[\"A\",\"B\"],\"pairs\":{{\"A:B\":2}}}}"),
+    )
+    .unwrap();
+    let ahp_out = root.join("ahp_out.md");
+    fs::write(&ahp_out, "pre-existing").unwrap();
+
+    let bom_gj = root.join("bom_plots.geojson");
+    fs::write(
+        &bom_gj,
+        format!(
+            "{bom}{{\"type\":\"FeatureCollection\",\"features\":[\
+              {{\"type\":\"Feature\",\"properties\":{{\"PLOT_ID\":\"P6\",\"KELAS\":\"A\",\"Area\":2.0}},\"geometry\":{{\"type\":\"Point\",\"coordinates\":[111.600000,-2.500000]}}}},\
+              {{\"type\":\"Feature\",\"properties\":{{\"PLOT_ID\":\"P3\",\"KELAS\":\"A\",\"Area\":2.0}},\"geometry\":{{\"type\":\"Point\",\"coordinates\":[111.601,-2.502]}}}}\
+            ]}}"
+        ),
+    )
+    .unwrap();
+
+    // gp summary must parse UTF-8 BOM GeoJSON cleanly
+    let sum_res = geokit_bin()
+        .args([
+            "gp",
+            "summary",
+            bom_gj.to_str().unwrap(),
+            "--group-by",
+            "KELAS",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        sum_res.status.success(),
+        "BOM gp summary failed: {}",
+        String::from_utf8_lossy(&sum_res.stderr)
+    );
+
+    // agri eudr-check: P6 (111.600000) must have 0 warnings (PASS), P3 (111.601) must warn LOW_PRECISION
+    let eudr_res = geokit_bin()
+        .args(["agri", "eudr-check", bom_gj.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(eudr_res.status.success());
+    let ej: serde_json::Value = serde_json::from_slice(&eudr_res.stdout).unwrap();
+    assert_eq!(ej["plots"][0]["status"], "PASS");
+    assert_eq!(ej["plots"][0]["min_decimals"], 6);
+    assert_eq!(ej["plots"][1]["status"], "PASS_WITH_WARNINGS");
+    assert_eq!(ej["plots"][1]["min_decimals"], 3);
+
+    // 2. MCP regression checks:
+    //    (a) geokit_model with overwrite:true must NOT crash with duplicate --overwrite
+    //    (b) geokit_db push dry_run with overwrite:true and table:"batas_desa" under GEOKIT_WORKSPACE_ROOT succeeds
+    //    (c) geokit_raster with polygon_out outside GEOKIT_WORKSPACE_ROOT is BLOCKED
+    let mut child = geokit_bin()
+        .args(["mcp"])
+        .env("GEOKIT_WORKSPACE_ROOT", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let req1 = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "geokit_model",
+            "arguments": {
+                "action": "ahp",
+                "matrix": ahp_json.to_str().unwrap(),
+                "out": ahp_out.to_str().unwrap(),
+                "overwrite": true
+            }
+        }
+    });
+    let req2 = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "geokit_db",
+            "arguments": {
+                "action": "push",
+                "input": bom_gj.to_str().unwrap(),
+                "dsn": "postgresql://u:p@localhost:5432/gis",
+                "table": "batas_desa",
+                "dry_run": true,
+                "overwrite": true
+            }
+        }
+    });
+    let req3 = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "geokit_raster",
+            "arguments": {
+                "action": "index",
+                "input": bom_gj.to_str().unwrap(),
+                "out": root.join("ndvi.tif").to_str().unwrap(),
+                "polygon_out": outside.path().join("escaped.shp").to_str().unwrap()
+            }
+        }
+    });
+    let writer = std::thread::spawn(move || {
+        writeln!(stdin, "{req1}").unwrap();
+        writeln!(stdin, "{req2}").unwrap();
+        writeln!(stdin, "{req3}").unwrap();
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(out.status.success());
+
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(
+        lines[0]["result"]["isError"], false,
+        "geokit_model overwrite:true failed: {}",
+        lines[0]
+    );
+    assert_eq!(
+        lines[1]["result"]["isError"], false,
+        "geokit_db push dry_run with table + overwrite failed: {}",
+        lines[1]
+    );
+    assert_eq!(
+        lines[2]["result"]["isError"], true,
+        "geokit_raster polygon_out outside workspace must be blocked: {}",
+        lines[2]
+    );
+    assert!(lines[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("GEOKIT_WORKSPACE_ROOT"));
+}

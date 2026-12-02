@@ -192,8 +192,7 @@ fn run_pipeline(
     if !file.is_file() {
         bail!("Pipeline file does not exist: {}", file.display());
     }
-    let raw =
-        fs::read_to_string(file).with_context(|| format!("Failed to read {}", file.display()))?;
+    let raw = crate::gis::read_text_no_bom(file)?;
     let pipeline: PipelineFile =
         toml::from_str(&raw).with_context(|| format!("Invalid TOML in {}", file.display()))?;
 
@@ -207,7 +206,7 @@ fn run_pipeline(
 
     let state_path = state_file_for(file);
     let mut state = if resume && state_path.is_file() {
-        let state_raw = fs::read_to_string(&state_path).with_context(|| {
+        let state_raw = crate::gis::read_text_no_bom(&state_path).with_context(|| {
             format!(
                 "Failed to read pipeline checkpoint {}",
                 state_path.display()

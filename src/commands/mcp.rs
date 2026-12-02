@@ -891,7 +891,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
     }
 }
 
-fn validate_mcp_workspace_paths(args: &Value) -> Result<(), String> {
+fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), String> {
     if std::env::var("GEOKIT_WORKSPACE_ROOT")
         .map(|v| v.trim().is_empty())
         .unwrap_or(true)
@@ -915,8 +915,13 @@ fn validate_mcp_workspace_paths(args: &Value) -> Result<(), String> {
         "band_a",
         "band_b",
         "out_poly",
+        "polygon_out",
+        "lyr",
         "lyr_file",
+        "lyrx",
         "logo",
+        "inset_layer",
+        "inset_petunjuk",
         "table",
         "extent",
         "near",
@@ -931,6 +936,10 @@ fn validate_mcp_workspace_paths(args: &Value) -> Result<(), String> {
         "assets",
     ];
     for k in path_keys {
+        // In geokit_db, `table` is a PostgreSQL SQL table name rather than a filesystem path.
+        if k == "table" && tool_name == "geokit_db" {
+            continue;
+        }
         if let Some(p) = str_arg(args, k) {
             if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(p)) {
                 return Err(e.to_string());
@@ -991,7 +1000,7 @@ fn execute_tool(name: &str, args: &Value) -> (String, bool) {
         append_mcp_audit_log(name, read_only, true, started.elapsed().as_millis());
         return (msg, true);
     }
-    if let Err(msg) = validate_mcp_workspace_paths(args) {
+    if let Err(msg) = validate_mcp_workspace_paths(name, args) {
         append_mcp_audit_log(name, read_only, true, started.elapsed().as_millis());
         return (msg, true);
     }
@@ -1405,9 +1414,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             ) else {
                 return ("Missing required arguments: action, dem, out".into(), true);
             };
-            if bool_arg(args, "overwrite") {
-                cli_args.push("--overwrite".into());
-            }
             cli_args.extend([
                 "hydro".into(),
                 action.into(),
@@ -1619,9 +1625,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             if let Some(lim) = args.get("limit").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--limit".into(), lim.to_string()]);
             }
-            if bool_arg(args, "overwrite") {
-                cli_args.push("--overwrite".into());
-            }
             if let Some(tool) = str_arg(args, "tool") {
                 cli_args.push(tool.into());
             }
@@ -1655,9 +1658,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             let Some(action) = str_arg(args, "action") else {
                 return ("Missing required argument: action".into(), true);
             };
-            if bool_arg(args, "overwrite") {
-                cli_args.push("--overwrite".into());
-            }
             cli_args.extend(["pipeline".into(), action.into()]);
             match action {
                 "init" => {
@@ -1762,9 +1762,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             let (Some(src), Some(out)) = (str_arg(args, "source"), str_arg(args, "out")) else {
                 return ("Missing required arguments: source, out".into(), true);
             };
-            if bool_arg(args, "overwrite") {
-                cli_args.push("--overwrite".into());
-            }
             cli_args.extend(["fetch".into(), src.into(), "--out".into(), out.into()]);
             if let Some(aoi) = str_arg(args, "aoi") {
                 cli_args.extend(["--aoi".into(), aoi.into()]);
@@ -2045,9 +2042,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             let Some(action) = str_arg(args, "action") else {
                 return ("Missing required argument: action".into(), true);
             };
-            if bool_arg(args, "overwrite") {
-                cli_args.push("--overwrite".into());
-            }
             cli_args.extend(["model".into(), action.into(), "--json".into()]);
             match action {
                 "ahp" => {
@@ -2086,9 +2080,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             let Some(action) = str_arg(args, "action") else {
                 return ("Missing required argument: action".into(), true);
             };
-            if bool_arg(args, "overwrite") {
-                cli_args.push("--overwrite".into());
-            }
             cli_args.extend(["db".into(), action.into()]);
             match action {
                 "push" => {

@@ -4,9 +4,21 @@ pub mod scanner;
 pub mod sensors;
 pub mod shp;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+
+/// Reads a UTF-8 text file and strips any leading UTF-8 BOM (`\u{FEFF}`) commonly written by
+/// Windows Notepad, PowerShell 5.1 `Set-Content -Encoding UTF8`, or Excel UTF-8 CSV exports.
+pub fn read_text_no_bom(path: &Path) -> Result<String> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {}", path.display()))?;
+    if let Some(stripped) = raw.strip_prefix('\u{feff}') {
+        Ok(stripped.to_string())
+    } else {
+        Ok(raw)
+    }
+}
 
 fn clean_norm_path(p: &Path) -> PathBuf {
     let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| {

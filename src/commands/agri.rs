@@ -1244,12 +1244,97 @@ fn load_exclusion_layers(
     Ok(layers)
 }
 
-/// Checks decimal precision of raw JSON coordinate numbers (returns minimum decimal digits observed).
+/// Extracts the maximum raw decimal digit count observed in each `"coordinates": [...]` array
+/// directly from the raw GeoJSON text before `f64` parsing strips trailing zeros (e.g. `111.600000` -> 6).
+fn extract_raw_geojson_coord_precisions(raw: &str) -> Vec<Option<usize>> {
+    let bytes = raw.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut out = Vec::new();
+
+    while i < n {
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            i += 1;
+            let mut escaped = false;
+            while i < n {
+                let b = bytes[i];
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    break;
+                }
+                i += 1;
+            }
+            let key = &raw[start..i.min(n)];
+            if i < n {
+                i += 1; // consume closing quote
+            }
+            if key == "coordinates" {
+                let mut j = i;
+                while j < n && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < n && bytes[j] == b':' {
+                    j += 1;
+                    while j < n && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < n && bytes[j] == b'[' {
+                        let mut depth = 0usize;
+                        let mut max_dec: Option<usize> = None;
+                        while j < n {
+                            let c = bytes[j];
+                            if c == b'[' {
+                                depth += 1;
+                                j += 1;
+                            } else if c == b']' {
+                                depth -= 1;
+                                j += 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            } else if c == b'-' || c.is_ascii_digit() {
+                                let num_start = j;
+                                j += 1;
+                                while j < n
+                                    && (bytes[j].is_ascii_digit()
+                                        || matches!(bytes[j], b'.' | b'e' | b'E' | b'+' | b'-'))
+                                {
+                                    j += 1;
+                                }
+                                let tok = &raw[num_start..j];
+                                let dec = if let Some((_, frac)) = tok.split_once('.') {
+                                    frac.bytes().take_while(|b| b.is_ascii_digit()).count()
+                                } else {
+                                    0
+                                };
+                                max_dec = Some(max_dec.map_or(dec, |cur| cur.max(dec)));
+                            } else {
+                                j += 1;
+                            }
+                        }
+                        out.push(max_dec);
+                        i = j;
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Fallback precision inspector on parsed JSON geometry (uses max decimal digits across vertices
+/// so an occasional vertex ending in `.0` does not cause a false `LOW_PRECISION` warning).
 fn inspect_json_coord_precision(geom: &Value) -> Option<usize> {
     let coords = geom.get("coordinates")?;
-    let mut min_dec: Option<usize> = None;
-    collect_coord_decimals(coords, &mut min_dec);
-    min_dec
+    let mut max_dec: Option<usize> = None;
+    collect_coord_decimals(coords, &mut max_dec);
+    max_dec
 }
 
 fn count_number_decimals(n: &serde_json::Number) -> usize {
@@ -1262,15 +1347,15 @@ fn count_number_decimals(n: &serde_json::Number) -> usize {
     }
 }
 
-fn collect_coord_decimals(v: &Value, min_dec: &mut Option<usize>) {
+fn collect_coord_decimals(v: &Value, max_dec: &mut Option<usize>) {
     match v {
         Value::Number(n) => {
             let d = count_number_decimals(n);
-            *min_dec = Some(min_dec.map_or(d, |cur| cur.min(d)));
+            *max_dec = Some(max_dec.map_or(d, |cur| cur.max(d)));
         }
         Value::Array(arr) => {
             for item in arr {
-                collect_coord_decimals(item, min_dec);
+                collect_coord_decimals(item, max_dec);
             }
         }
         _ => {}
@@ -1449,6 +1534,28 @@ fn run_eudr_check(opts: EudrOptions) -> Result<()> {
         );
     }
 
+    let raw_precisions: Option<Vec<Option<usize>>> = if !is_shp {
+        let raw_txt = crate::gis::read_text_no_bom(&opts.input)?;
+        let extracted = extract_raw_geojson_coord_precisions(&raw_txt);
+        let non_null_coords = feats
+            .iter()
+            .filter(|f| {
+                f.get("geometry")
+                    .and_then(|g| g.get("coordinates"))
+                    .and_then(|c| c.as_array())
+                    .is_some()
+            })
+            .count();
+        if extracted.len() == non_null_coords {
+            Some(extracted)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut raw_prec_cursor = 0usize;
+
     let country_upper = opts.country.trim().to_ascii_uppercase();
     let mut parsed_geoms: Vec<SimpleGeom> = Vec::with_capacity(feats.len());
     let mut results: Vec<EudrPlotResult> = Vec::with_capacity(feats.len());
@@ -1525,9 +1632,21 @@ fn run_eudr_check(opts: EudrOptions) -> Result<()> {
             );
         }
 
-        // 2. Decimal precision check (for GeoJSON where raw digits are preserved)
+        // 2. Decimal precision check (reads raw GeoJSON tokens so trailing zeros like `111.600000` count as 6)
+        let has_coord_arr = raw_geom
+            .get("coordinates")
+            .and_then(|c| c.as_array())
+            .is_some();
         let min_dec = if is_shp {
             None
+        } else if let Some(ref precs) = raw_precisions {
+            if has_coord_arr {
+                let d = precs.get(raw_prec_cursor).copied().flatten();
+                raw_prec_cursor += 1;
+                d
+            } else {
+                None
+            }
         } else {
             inspect_json_coord_precision(raw_geom)
         };
@@ -3033,5 +3152,19 @@ mod tests {
         // 45 degrees == 100% slope
         let pct_45 = normalize_slope_pct(45.0, "deg");
         assert!((pct_45 - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_raw_geojson_precision_preserves_trailing_zeros_and_catches_truncated() {
+        let raw = r#"{
+          "type": "FeatureCollection",
+          "features": [
+            {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[111.600000, -2.500000]}},
+            {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[111.601, -2.502]}},
+            {"type":"Feature","properties":{},"geometry":null}
+          ]
+        }"#;
+        let precs = extract_raw_geojson_coord_precisions(raw);
+        assert_eq!(precs, vec![Some(6), Some(3)]);
     }
 }

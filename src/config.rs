@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::gis::GisCategory;
@@ -117,8 +116,7 @@ pub fn load_config(start_dir: &Path) -> Result<(GeokitConfig, Option<PathBuf>)> 
     for ancestor in dir.ancestors() {
         let candidate = ancestor.join(CONFIG_FILE_NAME);
         if candidate.is_file() {
-            let content = fs::read_to_string(&candidate)
-                .with_context(|| format!("Failed to read {}", candidate.display()))?;
+            let content = crate::gis::read_text_no_bom(&candidate)?;
             let cfg: GeokitConfig = toml::from_str(&content)
                 .with_context(|| format!("Invalid TOML in {}", candidate.display()))?;
             return Ok((cfg, Some(candidate)));
@@ -159,6 +157,7 @@ tabular = "05_Tabular"
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::tempdir;
 
     #[test]

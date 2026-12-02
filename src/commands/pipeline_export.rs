@@ -715,8 +715,7 @@ pub fn run_to_pyt(file: &Path, out: &Path, name: Option<&str>, force: bool) -> R
     if !file.is_file() {
         bail!("Pipeline file does not exist: {}", file.display());
     }
-    let raw =
-        fs::read_to_string(file).with_context(|| format!("Failed to read {}", file.display()))?;
+    let raw = crate::gis::read_text_no_bom(file)?;
     let pipeline: PipelineFile =
         toml::from_str(&raw).with_context(|| format!("Invalid TOML in {}", file.display()))?;
     if pipeline.steps.is_empty() {
@@ -751,8 +750,7 @@ pub fn run_graph(
     if !file.is_file() {
         bail!("Pipeline file does not exist: {}", file.display());
     }
-    let raw =
-        fs::read_to_string(file).with_context(|| format!("Failed to read {}", file.display()))?;
+    let raw = crate::gis::read_text_no_bom(file)?;
     let pipeline: PipelineFile =
         toml::from_str(&raw).with_context(|| format!("Invalid TOML in {}", file.display()))?;
     if pipeline.steps.is_empty() {
