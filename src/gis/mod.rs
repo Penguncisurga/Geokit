@@ -210,6 +210,73 @@ pub fn validate_within_workspace_root(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Safe Mode guard for native Rust output writers (P1-DS4):
+/// 1. Enforces optional `GEOKIT_WORKSPACE_ROOT`.
+/// 2. Always refuses to overwrite any input file (even when `overwrite == true`),
+///    including shapefile companion sidecars (`.shx`, `.dbf`, `.prj`).
+/// 3. When `overwrite == false`, refuses if `out` (or any `.shp` sidecar) already exists.
+pub fn check_safe_output_path(out: &Path, inputs: &[&Path], overwrite: bool) -> Result<()> {
+    let out_norm = clean_norm_path(out);
+    validate_within_workspace_root(&out_norm)?;
+
+    let is_shp = out
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("shp"))
+        .unwrap_or(false);
+
+    let mut candidate_paths = vec![out.to_path_buf()];
+    if is_shp {
+        for ext in ["shx", "dbf", "prj"] {
+            candidate_paths.push(out.with_extension(ext));
+        }
+    }
+
+    let norm_key = |p: &Path| -> String {
+        let s = clean_norm_path(p).to_string_lossy().to_string();
+        #[cfg(windows)]
+        {
+            s.to_ascii_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            s
+        }
+    };
+
+    let input_keys: Vec<String> = inputs.iter().map(|p| norm_key(p)).collect();
+    for cand in &candidate_paths {
+        let ckey = norm_key(cand);
+        if input_keys.iter().any(|ik| ik == &ckey) {
+            bail!(
+                "Refusing to overwrite input file '{}' (output path equals input).",
+                cand.display()
+            );
+        }
+    }
+
+    if !overwrite {
+        if out.exists() {
+            bail!(
+                "Output already exists: '{}'. Pass --overwrite to replace it.",
+                out.display()
+            );
+        }
+        if is_shp {
+            for ext in ["shx", "dbf", "prj"] {
+                let sidecar = out.with_extension(ext);
+                if sidecar.exists() {
+                    bail!(
+                        "Output shapefile sidecar already exists: '{}'. Pass --overwrite to replace it.",
+                        sidecar.display()
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GisCategory {

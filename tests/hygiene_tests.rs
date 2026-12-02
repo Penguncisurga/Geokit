@@ -3326,3 +3326,168 @@ fn test_mcp_readonly_blocks_fake_dry_run_on_mutating_tools_s4() {
     );
     assert_eq!(lines[2]["result"]["isError"], false);
 }
+
+#[test]
+fn test_native_writers_enforce_safe_mode_and_sidecars_p1_ds4() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    let poly_gj = root.join("aoi.geojson");
+    fs::write(
+        &poly_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"KELAS":"Hutan"},"geometry":{"type":"Polygon","coordinates":[[[110.0,-7.0],[110.02,-7.0],[110.02,-7.02],[110.0,-7.02],[110.0,-7.0]]]}}]}"#,
+    )
+    .unwrap();
+
+    // 1. webmap refuses to overwrite existing HTML without --overwrite
+    let html_out = root.join("map.html");
+    fs::write(&html_out, "precious existing html").unwrap();
+    let wm_blocked = geokit_bin()
+        .args([
+            "webmap",
+            poly_gj.to_str().unwrap(),
+            "--out",
+            html_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !wm_blocked.status.success(),
+        "webmap should refuse existing output in Safe Mode"
+    );
+    assert_eq!(
+        fs::read_to_string(&html_out).unwrap(),
+        "precious existing html"
+    );
+
+    // webmap succeeds with --overwrite
+    let wm_ok = geokit_bin()
+        .args([
+            "--overwrite",
+            "webmap",
+            poly_gj.to_str().unwrap(),
+            "--out",
+            html_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        wm_ok.status.success(),
+        "webmap --overwrite failed: {}",
+        String::from_utf8_lossy(&wm_ok.stderr)
+    );
+
+    // webmap refuses out == input even with --overwrite
+    let wm_self = geokit_bin()
+        .args([
+            "--overwrite",
+            "webmap",
+            poly_gj.to_str().unwrap(),
+            "--out",
+            poly_gj.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !wm_self.status.success(),
+        "webmap must refuse overwriting its own input"
+    );
+
+    // 2. report refuses to overwrite existing report without --overwrite
+    let rep_out = root.join("inv.md");
+    fs::write(&rep_out, "existing inventory").unwrap();
+    let rep_blocked = geokit_bin()
+        .args([
+            "report",
+            root.to_str().unwrap(),
+            "--out",
+            rep_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !rep_blocked.status.success(),
+        "report should refuse existing output in Safe Mode"
+    );
+    assert_eq!(fs::read_to_string(&rep_out).unwrap(), "existing inventory");
+
+    let rep_ok = geokit_bin()
+        .args([
+            "--overwrite",
+            "report",
+            root.to_str().unwrap(),
+            "--out",
+            rep_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        rep_ok.status.success(),
+        "report --overwrite failed: {}",
+        String::from_utf8_lossy(&rep_ok.stderr)
+    );
+
+    // 3. accuracy sample detects pre-existing .dbf sidecar even if .shp itself does not exist
+    let orphan_dbf = root.join("pts.dbf");
+    fs::write(&orphan_dbf, b"existing_dbf_sidecar").unwrap();
+    let acc_blocked = geokit_bin()
+        .args([
+            "accuracy",
+            "sample",
+            poly_gj.to_str().unwrap(),
+            "--field",
+            "KELAS",
+            "--total",
+            "5",
+            "--out",
+            root.join("pts.shp").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !acc_blocked.status.success(),
+        "accuracy sample must refuse when .dbf sidecar already exists in Safe Mode"
+    );
+    assert!(
+        String::from_utf8_lossy(&acc_blocked.stderr)
+            .to_ascii_lowercase()
+            .contains("sidecar"),
+        "stderr should mention sidecar: {}",
+        String::from_utf8_lossy(&acc_blocked.stderr)
+    );
+    assert_eq!(fs::read(&orphan_dbf).unwrap(), b"existing_dbf_sidecar");
+}
+
+#[test]
+fn test_clean_exits_nonzero_when_deletion_fails_p1_ds7() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let locked_tmp = root.join("locked.tmp");
+    fs::write(&locked_tmp, b"temp").unwrap();
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hold exclusive handle (share_mode = 0) so fs::remove_file fails with sharing violation
+        let _guard = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&locked_tmp)
+            .unwrap();
+
+        let out = geokit_bin()
+            .args(["clean", root.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "geokit clean must exit non-zero when a clutter file fails to delete"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("Failed to remove 1 clutter file"),
+            "unexpected clean stderr: {stderr}"
+        );
+    }
+}

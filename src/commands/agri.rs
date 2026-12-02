@@ -459,14 +459,8 @@ enum SimpleGeom {
     Unsupported,
 }
 
-fn check_out_safe(p: &Path) -> Result<()> {
-    if p.exists() && !crate::engine::overwrite_enabled() {
-        bail!(
-            "Output already exists: '{}'. Pass --overwrite to replace it.",
-            p.display()
-        );
-    }
-    Ok(())
+fn check_out_safe(p: &Path, inputs: &[&Path]) -> Result<()> {
+    crate::gis::check_safe_output_path(p, inputs, crate::engine::overwrite_enabled())
 }
 
 fn ensure_parent(p: &Path) -> Result<()> {
@@ -1903,13 +1897,17 @@ fn run_eudr_check(opts: EudrOptions) -> Result<()> {
     });
 
     if let Some(out_path) = &opts.out {
+        let mut eudr_inputs: Vec<&Path> = vec![opts.input.as_path()];
+        for ex in &opts.exclude {
+            eudr_inputs.push(ex.as_path());
+        }
         let out_ext = out_path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
         if matches!(out_ext.as_str(), "geojson" | "json" | "md" | "csv") {
-            check_out_safe(out_path)?;
+            check_out_safe(out_path, &eudr_inputs)?;
             ensure_parent(out_path)?;
             match out_ext.as_str() {
                 "geojson" => fs::write(out_path, &geojson_bytes)?,
@@ -1925,9 +1923,9 @@ fn run_eudr_check(opts: EudrOptions) -> Result<()> {
             let gj_p = out_path.join("eudr_ready.geojson");
             let md_p = out_path.join("eudr_audit_report.md");
             let csv_p = out_path.join("eudr_audit_report.csv");
-            check_out_safe(&gj_p)?;
-            check_out_safe(&md_p)?;
-            check_out_safe(&csv_p)?;
+            check_out_safe(&gj_p, &eudr_inputs)?;
+            check_out_safe(&md_p, &eudr_inputs)?;
+            check_out_safe(&csv_p, &eudr_inputs)?;
             fs::write(&gj_p, &geojson_bytes)?;
             fs::write(&md_p, render_eudr_markdown(&summary_json, &results))?;
             fs::write(&csv_p, render_eudr_csv(&results))?;
@@ -2333,7 +2331,7 @@ fn run_population(opts: PopulationOptions) -> Result<()> {
     });
 
     if let Some(out_path) = &opts.out {
-        check_out_safe(out_path)?;
+        check_out_safe(out_path, &[opts.input.as_path()])?;
         ensure_parent(out_path)?;
         let ext = out_path
             .extension()
@@ -2914,7 +2912,7 @@ fn run_slope_guide(
     });
 
     if let Some(out_path) = out {
-        check_out_safe(out_path)?;
+        check_out_safe(out_path, &[input])?;
         ensure_parent(out_path)?;
         let ext = out_path
             .extension()

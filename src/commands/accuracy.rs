@@ -182,14 +182,8 @@ fn csv_cell(s: &str) -> String {
     }
 }
 
-fn check_out_safe(p: &Path) -> Result<()> {
-    if p.exists() && !crate::engine::overwrite_enabled() {
-        bail!(
-            "Output already exists: '{}'. Pass --overwrite to replace it.",
-            p.display()
-        );
-    }
-    Ok(())
+fn check_out_safe(p: &Path, inputs: &[&Path]) -> Result<()> {
+    crate::gis::check_safe_output_path(p, inputs, crate::engine::overwrite_enabled())
 }
 
 fn split_csv_row(line: &str) -> Vec<String> {
@@ -587,7 +581,7 @@ fn run_sample(
     let gj_out = base.with_extension("geojson");
     let csv_out = base.with_extension("csv");
     for p in [&shp_out, &kml_out, &gj_out, &csv_out] {
-        check_out_safe(p)?;
+        check_out_safe(p, &[input])?;
     }
     if let Some(parent) = shp_out.parent() {
         if !parent.as_os_str().is_empty() {
@@ -752,7 +746,7 @@ fn run_matrix(
     });
 
     if let Some(out_path) = out {
-        check_out_safe(out_path)?;
+        check_out_safe(out_path, &[input])?;
         if let Some(parent) = out_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
@@ -983,7 +977,7 @@ fn run_rmse(
     }
 
     if let Some(out_path) = out {
-        check_out_safe(out_path)?;
+        check_out_safe(out_path, &[input])?;
         if let Some(parent) = out_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
@@ -1099,7 +1093,7 @@ fn run_roc(
     });
 
     if let Some(out_path) = out {
-        check_out_safe(out_path)?;
+        check_out_safe(out_path, &[input])?;
         if let Some(parent) = out_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
