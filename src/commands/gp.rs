@@ -532,6 +532,31 @@ struct GpPayload {
     damage_ratios: Option<String>,
 }
 
+fn is_geojson_path(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("geojson"))
+        .unwrap_or(false)
+}
+
+fn should_prefer_gdal_for_geojson(cmd: &GpCommand) -> bool {
+    match cmd {
+        GpCommand::Info { input, .. }
+        | GpCommand::Project { input, .. }
+        | GpCommand::Merge { input, .. }
+        | GpCommand::Select { input, .. }
+        | GpCommand::Flatten2d { input, .. }
+        | GpCommand::DefineCrs { input, .. }
+        | GpCommand::Split { input, .. }
+        | GpCommand::Explode { input, .. } => is_geojson_path(input),
+        GpCommand::Clip { input, aoi, .. } => is_geojson_path(input) || is_geojson_path(aoi),
+        GpCommand::Convert { input, to, .. } => {
+            is_geojson_path(input) || to.eq_ignore_ascii_case("geojson")
+        }
+        _ => false,
+    }
+}
+
 pub fn run(
     cmd: GpCommand,
     override_propy: Option<&Path>,
@@ -677,7 +702,17 @@ pub fn run(
         }
     }
 
-    let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
+    let mut resolved =
+        resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
+    // ArcGIS Pro/ArcMap cannot read raw .geojson directly in many GP tools (ERROR 000732);
+    // in Auto mode prefer GDAL natively whenever GDAL is available and supports the command.
+    if backend == EngineBackend::Auto
+        && resolved != ResolvedBackend::Gdal
+        && should_prefer_gdal_for_geojson(&cmd)
+        && detect_gdal().is_available()
+    {
+        resolved = ResolvedBackend::Gdal;
+    }
     if resolved == ResolvedBackend::Gdal {
         let gdal = detect_gdal();
         if !gdal.is_available() {
@@ -1032,7 +1067,9 @@ pub fn run(
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if matches!(fmt.as_str(), "fgb" | "kml") || matches!(src_ext.as_str(), "gpx" | "kmz") {
+            if matches!(fmt.as_str(), "fgb" | "kml")
+                || matches!(src_ext.as_str(), "gpx" | "kmz" | "geojson")
+            {
                 let gdal = detect_gdal();
                 if gdal.is_available() {
                     return gdal_convert(&gdal, &input, &fmt, &out);

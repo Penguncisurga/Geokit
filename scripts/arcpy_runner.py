@@ -3800,6 +3800,32 @@ def _write_provenance(action, payload, engine_name, elapsed_sec):
         pass
 
 
+def _stage_geojson_payload(payload):
+    """Converts any .geojson input/AOI/overlay paths in payload to temp .shp via JSONToFeatures
+    so ArcGIS GP tools never fail with ERROR 000732 on GeoJSON files."""
+    import shutil
+    import tempfile
+
+    keys = ("input", "aoi", "overlay", "mask", "extent", "near", "zones", "points")
+    staged_dir = None
+    updated = dict(payload)
+    for k in keys:
+        val = updated.get(k)
+        if isinstance(val, str) and val.lower().endswith(".geojson") and os.path.isfile(val):
+            if staged_dir is None:
+                staged_dir = tempfile.mkdtemp(prefix="gk_gj_")
+            stem = re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(os.path.basename(val))[0])[:24] or "layer"
+            dst_shp = os.path.join(staged_dir, f"{k}_{stem}.shp")
+            arcpy.conversion.JSONToFeatures(val, dst_shp)
+            updated[k] = dst_shp
+
+    def _cleanup():
+        if staged_dir and os.path.isdir(staged_dir):
+            shutil.rmtree(staged_dir, ignore_errors=True)
+
+    return updated, _cleanup
+
+
 def _run_payload_captured(payload):
     import io
     import time
@@ -3816,6 +3842,7 @@ def _run_payload_captured(payload):
     code = 0
     started = time.time()
     prev_comp = getattr(arcpy.env, "compression", None)
+    cleanup_gj = lambda: None
     try:
         arcpy.env.overwriteOutput = _is_overwrite(payload)
         try:
@@ -3830,7 +3857,8 @@ def _run_payload_captured(payload):
             chk_err = _check_safe_output(out_p, in_list, arcpy.env.overwriteOutput)
             if chk_err and not os.path.isdir(out_p):
                 return 1, "", chk_err + "\n"
-        code = int(handler(payload) or 0)
+        eff_payload, cleanup_gj = _stage_geojson_payload(payload)
+        code = int(handler(eff_payload) or 0)
         if code == 0:
             _write_provenance(action, payload, "arcgis", time.time() - started)
     except SystemExit as se:
@@ -3839,6 +3867,7 @@ def _run_payload_captured(payload):
         code = 1
         traceback.print_exc(file=buf_err)
     finally:
+        cleanup_gj()
         sys.stdout, sys.stderr = old_out, old_err
         try:
             arcpy.env.workspace = None
@@ -4025,7 +4054,11 @@ def main():
             sys.stderr.write(chk_err + "\n")
             sys.exit(1)
     t0 = time.time()
-    code = handler(payload)
+    eff_payload, cleanup_gj = _stage_geojson_payload(payload)
+    try:
+        code = handler(eff_payload)
+    finally:
+        cleanup_gj()
     if int(code or 0) == 0:
         _write_provenance(action, payload, "arcgis", time.time() - t0)
     sys.exit(code)

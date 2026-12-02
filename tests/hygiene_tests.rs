@@ -3124,3 +3124,42 @@ fn test_gdal_isolates_foreign_proj_lib_env_on_path_gdal() {
     );
     assert!(out_shp.is_file());
 }
+
+#[test]
+fn test_gp_geojson_auto_engine_routes_cleanly_p04() {
+    let doc = geokit_bin().args(["doctor", "--json"]).output().unwrap();
+    assert!(doc.status.success());
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    if doc_json["gdal"]["ogr2ogr"].is_null() {
+        return;
+    }
+
+    let dir = tempdir().unwrap();
+    let src_gj = dir.path().join("aoi_p04.geojson");
+    fs::write(
+        &src_gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"ID":1},"geometry":{"type":"Polygon","coordinates":[[[110.1,-7.0],[110.2,-7.0],[110.2,-6.9],[110.1,-6.9],[110.1,-7.0]]]}}]}"#,
+    )
+    .unwrap();
+    let out_shp = dir.path().join("converted_auto.shp");
+
+    // Default `--engine auto` (NOT `--engine gdal`) must succeed on .geojson even when ArcGIS Pro is installed!
+    let res = geokit_bin()
+        .args([
+            "gp",
+            "convert",
+            src_gj.to_str().unwrap(),
+            "--to",
+            "shp",
+            "--out",
+            out_shp.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "gp convert .geojson failed under default auto engine (P0-4): {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    assert!(out_shp.is_file());
+}

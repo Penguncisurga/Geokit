@@ -431,6 +431,10 @@ def check_pyflakes_and_runner_stubs():
         stub_arcpy.sa = stub_sa
         stub_arcpy.da = stub_da
         stub_arcpy.management = stub_mgmt
+        stub_arcpy.conversion = types.SimpleNamespace(
+            JSONToFeatures=lambda src, dst: open(dst, "wb").write(b"SHP")
+        )
+        stub_arcpy.JSONToFeatures_conversion = stub_arcpy.conversion.JSONToFeatures
         stub_arcpy.env = types.SimpleNamespace(
             overwriteOutput=False, outputZFlag="Same As Input", outputMFlag="Same As Input", compression=""
         )
@@ -517,7 +521,16 @@ def check_pyflakes_and_runner_stubs():
                 "table": exp_html, "overwrite": False,
             })
             assert rc == 0 and os.path.exists(exp_out) and os.path.exists(exp_html), f"{rel} exposure failed"
-    print("[OK] Stubbed arcpy execution passed for flatten-2d, flood-inundation, and exposure (Pro + ArcMap)")
+
+            # 4. _stage_geojson_payload (P0-4) converts .geojson inputs to temp .shp and cleans up
+            gj_in = os.path.join(tmp, "sample.geojson")
+            open(gj_in, "w", encoding="utf-8").write('{"type":"FeatureCollection","features":[]}')
+            staged, cleanup = mod._stage_geojson_payload({"input": gj_in, "aoi": gj_in})
+            assert staged["input"].endswith(".shp") and os.path.exists(staged["input"]), f"{rel} did not stage GeoJSON"
+            assert staged["aoi"].endswith(".shp") and os.path.exists(staged["aoi"])
+            cleanup()
+            assert not os.path.exists(staged["input"]), f"{rel} failed to clean up staged GeoJSON temp dir"
+    print("[OK] Stubbed arcpy execution passed for flatten-2d, flood-inundation, exposure, and GeoJSON staging (Pro + ArcMap)")
 
 
 if __name__ == "__main__":
