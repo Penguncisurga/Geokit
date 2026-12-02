@@ -352,6 +352,41 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
 
 ---
 
+### 9. Topologi, PostGIS & Daemon ArcPy (Hot-Worker)
+
+| Perintah | Deskripsi |
+| :--- | :--- |
+| `geokit topo check <layer> [--out-dir <dir>] [--min-sliver 100] [--strict] [--json]` | Cek topologi standar BIG: overlap, celah (gap), sliver (m²), dangle, duplikat, geometri tidak valid. `--out-dir` mengekspor layer kesalahan; `--strict` keluar dengan status gagal bila ada kesalahan. *(ArcGIS Pro atau ArcMap 10.x)* |
+| `geokit topo fix <layer> --out <hasil> [--min-sliver 100]` | Bersihkan kesalahan topologi umum (`RepairGeometry` + hapus duplikat + eliminasi sliver) ke dataset baru. *(ArcGIS Pro atau ArcMap 10.x)* |
+| `geokit db tables --dsn <dsn> [--schema public] [--json]` | Daftar tabel spasial di database PostgreSQL/PostGIS (hanya baca). *(GDAL)* |
+| `geokit db push <file\|folder> --dsn <dsn> [--schema public] [--table <nama>] [--srid <epsg>] [--mode fail\|append\|overwrite] [--dry-run]` | Unggah banyak layer `.shp`/`.gpkg`/`.geojson`/`.kml`/`.gpx` ke PostGIS lewat `ogr2ogr` (indeks GIST, UTF-8). Bawaan `--mode fail` menolak menyentuh tabel yang sudah ada. *(GDAL)* |
+| `geokit db pull --dsn <dsn> (--tables a,b \| --all) --out <dir\|file> [--to gpkg\|shp\|geojson] [--srid <epsg>] [--where "<sql>"] [--dry-run]` | Unduh banyak tabel PostGIS ke GeoPackage (bawaan), Shapefile, atau GeoJSON. *(GDAL)* |
+| `geokit daemon start [--idle-minutes 30]` | Jalankan worker ArcPy "hangat" yang meng-*import* `arcpy` sekali saja, sehingga perintah `gp`/`raster`/`hydro`/`qa` berikutnya melewati jeda ±8 detik (5×–15× lebih cepat). `0` = tetap jalan sampai dihentikan. |
+| `geokit daemon status` / `geokit daemon stop [--target all\|arcmap\|arcgis]` | Cek atau hentikan worker ArcMap / ArcGIS Pro. |
+
+> **Kredensial PostGIS:** sebaiknya simpan di variabel lingkungan `GEOKIT_PG_DSN` daripada mengetik `--dsn` berisi kata sandi, agar tidak tercatat di riwayat terminal. `--dry-run` menampilkan rencana unggah/unduh tanpa terhubung ke database dan menyamarkan kredensial.
+
+**Contoh:**
+
+```bash
+# Cek topologi sebelum kartografi; ekspor layer kesalahan untuk ditinjau
+geokit topo check ./output/kerawanan.shp --out-dir ./output/topo_errors --strict
+geokit topo fix ./output/kerawanan.shp --min-sliver 100 --out ./output/kerawanan_clean.shp
+
+# Pulang-pergi PostGIS (DSN dibaca dari GEOKIT_PG_DSN)
+geokit db tables
+geokit db push ./01_Vector --schema studi --srid 32749 --dry-run
+geokit db push ./01_Vector --schema studi --srid 32749
+geokit db pull --schema studi --all --out ./from_postgis --to gpkg
+
+# Worker hangat untuk sesi ArcPy yang panjang
+geokit daemon start --idle-minutes 60
+geokit daemon status
+geokit daemon stop
+```
+
+---
+
 ## Lisensi
 
 Proyek ini dirilis dengan [Lisensi MIT](LICENSE).
