@@ -543,7 +543,15 @@ def _handle_request(req):
             os.makedirs(parent, exist_ok=True)
         layouts = aprx.listLayouts()
         av = aprx.activeView
-        if hasattr(av, "exportToPNG"):
+        if isinstance(av, arcpy.mp.MapView):
+            # MapView exports need an explicit pixel size (Layout exports do not).
+            width = int(req.get("width") or 1920 * dpi / 96)
+            height = int(req.get("height") or 1080 * dpi / 96)
+            if out_path.lower().endswith(".pdf"):
+                av.exportToPDF(out_path, width, height, resolution=dpi)
+            else:
+                av.exportToPNG(out_path, width, height, resolution=dpi)
+        elif hasattr(av, "exportToPNG"):
             if out_path.lower().endswith(".pdf"):
                 av.exportToPDF(out_path, resolution=dpi)
             else:

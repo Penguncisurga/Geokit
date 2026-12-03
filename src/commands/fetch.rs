@@ -219,8 +219,9 @@ fn curl_post(url: &str, body: &str) -> Result<String> {
             "geokit-gis-cli/2.6 (+https://github.com/Penguncisurga/Geokit)",
             "--connect-timeout",
             "10",
+            // Overpass is only used here; a city-sized `out body geom` reply can take ~1 min.
             "--max-time",
-            "30",
+            "180",
             "-X",
             "POST",
             "--data-urlencode",
@@ -357,6 +358,15 @@ fn osm_layer_filter(layer: &str) -> Result<(&'static str, &'static str, bool)> {
     }
 }
 
+/// Wait before each round over all Overpass endpoints (first round immediately).
+const OVERPASS_BACKOFF_SECS: [u64; 3] = [0, 15, 30];
+
+fn overpass_reply_is_json(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw)
+        .map(|v| v.get("elements").is_some_and(Value::is_array))
+        .unwrap_or(false)
+}
+
 fn overpass_to_geojson(raw_json: &str, as_polygon: bool) -> Result<(Value, usize)> {
     let parsed: Value = serde_json::from_str(raw_json).context("Invalid Overpass JSON response")?;
     let elements = parsed
@@ -478,17 +488,31 @@ pub fn run(cmd: FetchCommand) -> Result<()> {
 
             for (name, filter, as_poly) in parsed_layers {
                 let query = format!(
-                    "[out:json][timeout:25];({filter}({min_lat:.6},{min_lon:.6},{max_lat:.6},{max_lon:.6}););out body geom;"
+                    "[out:json][timeout:120];({filter}({min_lat:.6},{min_lon:.6},{max_lat:.6},{max_lon:.6}););out body geom;"
                 );
                 let mut resp = None;
                 let mut last_err = String::new();
-                for ep in endpoints {
-                    match curl_post(ep, &query) {
-                        Ok(txt) => {
-                            resp = Some(txt);
-                            break;
+                // Busy Overpass servers ask clients to retry with exponential backoff.
+                'rounds: for (round, wait_secs) in OVERPASS_BACKOFF_SECS.iter().enumerate() {
+                    if *wait_secs > 0 {
+                        eprintln!(
+                            "[fetch osm] All Overpass servers busy; retry {round} in {wait_secs}s..."
+                        );
+                        std::thread::sleep(std::time::Duration::from_secs(*wait_secs));
+                    }
+                    for ep in endpoints {
+                        match curl_post(ep, &query) {
+                            // A busy server can answer 200 with an HTML/XML error page.
+                            Ok(txt) if overpass_reply_is_json(&txt) => {
+                                resp = Some(txt);
+                                break 'rounds;
+                            }
+                            Ok(txt) => {
+                                let snippet: String = txt.chars().take(120).collect();
+                                last_err = format!("{ep} returned a non-JSON reply: {snippet}");
+                            }
+                            Err(e) => last_err = e.to_string(),
                         }
-                        Err(e) => last_err = e.to_string(),
                     }
                 }
                 let raw = resp.ok_or_else(|| {
@@ -794,5 +818,20 @@ pub fn run(cmd: FetchCommand) -> Result<()> {
                 out,
             },
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overpass_reply_is_json;
+
+    #[test]
+    fn overpass_error_pages_are_not_accepted() {
+        assert!(overpass_reply_is_json(r#"{"version":0.6,"elements":[]}"#));
+        assert!(!overpass_reply_is_json(
+            "<?xml version=\"1.0\"?><html><p>runtime error</p></html>"
+        ));
+        assert!(!overpass_reply_is_json("# 502 Gateway Timeout"));
+        assert!(!overpass_reply_is_json(r#"{"remark":"no elements key"}"#));
     }
 }

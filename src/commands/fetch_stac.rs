@@ -549,6 +549,10 @@ fn try_gdal_vsicurl_clip(url: &str, aoi_path: &Path, target_epsg: Option<u32>, d
     cmd.env("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
         .env("CPL_VSIL_CURL_ALLOWED_EXTENSIONS", ".tif,.TIF,.tiff")
         .args([
+            // The output ends in `.part`, from which GDAL cannot guess a driver: without
+            // `-of GTiff` gdalwarp always failed and every band was downloaded whole.
+            "-of",
+            "GTiff",
             "-overwrite",
             "-cutline",
             &aoi_path.to_string_lossy(),
