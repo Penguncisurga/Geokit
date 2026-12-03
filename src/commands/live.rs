@@ -372,6 +372,39 @@ pub enum LiveCommand {
 }
 
 fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
+    send_live_request_with_timeout(port, payload, None)
+}
+
+/// Pings the live bridge with a short timeout (for `doctor`); None if it does not answer.
+pub(crate) fn ping_live_bridge(port: u16, timeout_secs: u64) -> Option<Value> {
+    send_live_request_with_timeout(port, &json!({ "action": "ping" }), Some(timeout_secs)).ok()
+}
+
+/// Version of the running ArcMap add-in / Pro bridge from its ping reply (None before
+/// 2.19, which did not report it) and whether it differs from this binary.
+pub(crate) fn bridge_version_status(ping: &Value) -> (Option<String>, bool) {
+    let running = ping
+        .get("bridge_version")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let mismatch = running.as_deref() != Some(env!("CARGO_PKG_VERSION"));
+    (running, mismatch)
+}
+
+pub(crate) fn bridge_version_warning(running: Option<&str>) -> String {
+    format!(
+        "[WARN] Running ArcMap/Pro bridge version ({}) differs from geokit binary ({}). \
+         Run 'geokit live install-addin' (or 'install-pro-bridge') and RESTART ArcMap/Pro.",
+        running.unwrap_or("unknown, older than 2.19"),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn send_live_request_with_timeout(
+    port: u16,
+    payload: &Value,
+    timeout_override: Option<u64>,
+) -> Result<Value> {
     let addr = format!("127.0.0.1:{port}");
     let mut stream = TcpStream::connect(&addr).with_context(|| {
         format!(
@@ -386,11 +419,13 @@ fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
         Some("atlas_export") => 1800,
         _ => 300,
     };
-    let timeout_secs = std::env::var("GEOKIT_LIVE_TIMEOUT_SEC")
-        .ok()
-        .and_then(|s| s.parse::<u64>().ok())
-        .filter(|&v| v > 0)
-        .unwrap_or(default_timeout);
+    let timeout_secs = timeout_override.unwrap_or_else(|| {
+        std::env::var("GEOKIT_LIVE_TIMEOUT_SEC")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(default_timeout)
+    });
     stream.set_read_timeout(Some(Duration::from_secs(timeout_secs)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
 
@@ -825,7 +860,18 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
     let resp = match cmd {
         LiveCommand::InstallAddin { version } => return install_addin(version.as_deref()),
         LiveCommand::InstallProBridge { out } => return install_pro_bridge(out.as_deref()),
-        LiveCommand::Ping { port } => send_live_request(port, &json!({ "action": "ping" }))?,
+        LiveCommand::Ping { port } => {
+            let mut resp = send_live_request(port, &json!({ "action": "ping" }))?;
+            let (running, mismatch) = bridge_version_status(&resp);
+            if mismatch {
+                eprintln!("{}", bridge_version_warning(running.as_deref()).yellow());
+            }
+            if let Some(obj) = resp.as_object_mut() {
+                obj.insert("bridge_version".into(), json!(running));
+                obj.insert("bridge_version_mismatch".into(), json!(mismatch));
+            }
+            resp
+        }
         LiveCommand::Layers { port } => {
             send_live_request(port, &json!({ "action": "list_layers" }))?
         }

@@ -1071,6 +1071,23 @@ def check_s3_fail_closed_local_token():
     print("[OK] S3 fail-closed local token auth (ArcMap add-in, Pro bridge, arcpy + arcmap daemons)")
 
 
+def check_bridge_version_parity():
+    """ArcMap add-in and Pro bridge report the geokit version on ping (version-mismatch warning)."""
+    cargo = open(os.path.join(ROOT, "Cargo.toml"), "r", encoding="utf-8").read()
+    want = re.search(r'^version\s*=\s*"([^"]+)"', cargo, re.M).group(1)
+    cfg = open(os.path.join(ROOT, "addin/arcmap/config.xml"), "r", encoding="utf-8").read()
+    got = re.search(r"<Version>([^<]+)</Version>", cfg).group(1)
+    assert got == want, f"addin/arcmap/config.xml <Version> {got} != Cargo.toml {want}"
+    for rel in ("addin/arcmap/Install/geokit_addin.py", "scripts/arcgis_pro_live_bridge.py"):
+        src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+        m = re.search(r'^BRIDGE_VERSION = "([^"]+)"', src, re.M)
+        assert m and m.group(1) == want, f"{rel}: BRIDGE_VERSION must be {want!r}"
+        ping = src[src.index('if action == "ping":') :]
+        ping = ping[: ping.index("}")]
+        assert '"bridge_version": BRIDGE_VERSION' in ping, f"{rel}: ping must return bridge_version"
+    print(f"[OK] Bridge version parity: Cargo.toml == config.xml == add-in == Pro bridge ({want})")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -1085,4 +1102,5 @@ if __name__ == "__main__":
     check_p1_data_safety_runners()
     check_m2_batch_continues_after_safe_mode_conflict()
     check_s3_fail_closed_local_token()
+    check_bridge_version_parity()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

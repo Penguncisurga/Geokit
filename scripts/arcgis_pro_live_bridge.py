@@ -22,6 +22,9 @@ import arcpy
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("GEOKIT_LIVE_PORT", "9877"))
+# geokit version this bridge ships with; `geokit live ping` / `doctor` warn on mismatch.
+# Keep equal to Cargo.toml and addin/arcmap/config.xml (tests/python_runner_checks.py).
+BRIDGE_VERSION = "2.18.1"
 
 _SERVER = None
 _SERVER_THREAD = None
@@ -239,6 +242,7 @@ def _handle_request(req):
             "ok": True,
             "app": "ArcGIS Pro",
             "version": arcpy.GetInstallInfo().get("Version", "3.x"),
+            "bridge_version": BRIDGE_VERSION,
             "aprx": aprx.filePath or "(Unsaved Project)",
             "active_map": m.name,
             "maps": [mp.name for mp in aprx.listMaps()],

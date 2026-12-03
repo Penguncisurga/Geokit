@@ -16,6 +16,10 @@ struct LiveAndDaemonStatus {
     local_token_ready: bool,
     live_bridge_port: u16,
     live_bridge_running: bool,
+    /// geokit version of the running ArcMap add-in / Pro bridge (None: not running, not
+    /// answering, or older than 2.19).
+    bridge_version: Option<String>,
+    bridge_version_mismatch: bool,
     arcmap_daemon_port: u16,
     arcmap_daemon_running: bool,
     arcgis_daemon_port: u16,
@@ -65,6 +69,13 @@ pub fn run(
         std::time::Duration::from_millis(80),
     )
     .is_ok();
+    let (bridge_version, bridge_version_mismatch) = if live_bridge_running {
+        crate::commands::live::ping_live_bridge(live_port, 3)
+            .map(|resp| crate::commands::live::bridge_version_status(&resp))
+            .unwrap_or((None, false))
+    } else {
+        (None, false)
+    };
 
     let am_port = arcmap_daemon_port();
     let ap_port = arcpy_daemon_port();
@@ -77,6 +88,8 @@ pub fn run(
         local_token_ready,
         live_bridge_port: live_port,
         live_bridge_running,
+        bridge_version,
+        bridge_version_mismatch,
         arcmap_daemon_port: am_port,
         arcmap_daemon_running,
         arcgis_daemon_port: ap_port,
@@ -199,6 +212,13 @@ pub fn run(
             "idle"
         }
     );
+    if bridges.bridge_version_mismatch {
+        println!(
+            "      {}",
+            crate::commands::live::bridge_version_warning(bridges.bridge_version.as_deref())
+                .yellow()
+        );
+    }
     println!(
         "  {} Hot-Worker Daemons: ArcMap({am_port})={} | ArcGIS Pro({ap_port})={} | Auth Token={}",
         if bridges.arcmap_daemon_running || bridges.arcgis_daemon_running {
