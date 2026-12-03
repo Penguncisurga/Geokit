@@ -4,6 +4,11 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Monthly Water Balance (`geokit hydro water-balance`)**: Computes a catchment's monthly water balance from a CSV of rainfall and potential evapotranspiration, without ArcGIS. `--method mock` follows F.J. Mock (1973), the method of KP-01 PUPR: limited evapotranspiration, soil moisture, groundwater storage, base flow and direct runoff, and river discharge in m3/s for a catchment of `--area-km2`, with dependable flows Q80/Q90 (Weibull P = m/(N+1)). `--method thornthwaite` follows Thornthwaite–Mather (1957): APWL soil-moisture bookkeeping with actual evapotranspiration, deficit and surplus (no discharge). Formulas and test values come from the GeoKit parameter catalog. When a dry spell empties the soil, Mock's evapotranspiration is not reduced, so the report states how many mm of it had no water to come from (`ea_unmet_mm`) and in which months. The CSV may use `,` or `;` (with decimal commas, as Excel saves it in Indonesian), a UTF-8 BOM, a `MONTH` or `DATE` column (days per month from the label, leap years included, or `DAYS_IN_MONTH`) and custom column names (`--col-*`). Reports go to `.csv`, `.md`, `.json` or a folder with all three, and name the method source, the parameters, and which ones were left at GeoKit's starting values for calibration. Safe Mode and `GEOKIT_WORKSPACE_ROOT` apply. MCP: `geokit_hydro` gains `action: "water-balance"` (`dem` is now only required for the DEM actions); without `out` it is read-only.
+
 ## [2.19.1] - 2026-12-04
 
 ### Fixed

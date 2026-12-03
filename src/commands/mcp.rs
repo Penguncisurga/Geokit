@@ -432,13 +432,28 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst.",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed). delineate/basin/flood-inundation need dem and out; water-balance needs input and method (out optional, read-only without it).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation"] },
-                    "dem": { "type": "string", "description": "Input DEM raster path" },
-                    "out": { "type": "string", "description": "Output directory" },
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance"] },
+                    "dem": { "type": "string", "description": "Input DEM raster path (required for delineate, basin, flood-inundation)" },
+                    "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance: optional .csv/.md/.json report or folder" },
+                    "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance)" },
+                    "method": { "type": "string", "enum": ["mock", "thornthwaite"], "description": "Water-balance method (for water-balance)" },
+                    "area_km2": { "type": "number", "description": "Catchment area in km2 (required for water-balance method mock)" },
+                    "m_pct": { "type": "number", "description": "Mock exposed surface m in percent 0-100 (default 30; calibrate)" },
+                    "smc": { "type": "number", "description": "Mock soil moisture capacity SMC in mm (default 200; calibrate)" },
+                    "infiltration": { "type": "number", "description": "Mock infiltration coefficient i 0-1 (default 0.4; calibrate)" },
+                    "recession": { "type": "number", "description": "Mock groundwater recession factor k 0-1 (default 0.6; calibrate)" },
+                    "sm_init": { "type": "number", "description": "Mock initial soil moisture in mm (default = SMC)" },
+                    "v_init": { "type": "number", "description": "Mock initial groundwater storage in mm (default 100)" },
+                    "whc": { "type": "number", "description": "Thornthwaite water holding capacity WHC in mm (default 150)" },
+                    "st_init": { "type": "number", "description": "Thornthwaite initial soil moisture storage in mm (default = WHC)" },
+                    "col_month": { "type": "string", "description": "Month label column (default MONTH, falls back to DATE)" },
+                    "col_rain": { "type": "string", "description": "Rainfall column (default P_MM)" },
+                    "col_pet": { "type": "string", "description": "PET column (default PET_MM)" },
+                    "col_days": { "type": "string", "description": "Rain days column (default RAIN_DAYS)" },
                     "engine": { "type": "string", "enum": ["auto", "arcgis", "arcmap"] },
                     "threshold": { "type": "integer", "description": "Stream accumulation threshold (for delineate)" },
                     "pour_point": { "type": "string", "description": "Optional outlet point shapefile (for delineate)" },
@@ -448,7 +463,7 @@ fn tool_definitions() -> Value {
                     "table": { "type": "string", "description": "Optional summary report path (.md/.csv/.json, for flood-inundation)" },
                     "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
                 },
-                "required": ["action", "dem", "out"]
+                "required": ["action"]
             }
         },
         {
@@ -895,6 +910,10 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
                 || (matches!(str_arg(args, "action"), Some("push" | "pull")) && is_dry)
         }
         "geokit_agri" => str_arg(args, "out").is_none(),
+        "geokit_hydro" => {
+            matches!(str_arg(args, "action"), Some("water-balance"))
+                && str_arg(args, "out").is_none()
+        }
         _ => false,
     }
 }
@@ -1556,6 +1575,46 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(ie) = args.get("index_every").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--index-every".into(), ie.to_string()]);
+            }
+        }
+        "geokit_hydro" if str_arg(args, "action") == Some("water-balance") => {
+            let (Some(input), Some(method)) = (str_arg(args, "input"), str_arg(args, "method"))
+            else {
+                return (
+                    "Missing required arguments for water-balance: input, method".into(),
+                    true,
+                );
+            };
+            cli_args.extend([
+                "hydro".into(),
+                "water-balance".into(),
+                input.into(),
+                "--method".into(),
+                method.into(),
+                "--json".into(),
+            ]);
+            for key in [
+                "area_km2",
+                "m_pct",
+                "smc",
+                "infiltration",
+                "recession",
+                "sm_init",
+                "v_init",
+                "whc",
+                "st_init",
+            ] {
+                if let Some(v) = args.get(key).and_then(|v| v.as_f64()) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.to_string()]);
+                }
+            }
+            for key in ["col_month", "col_rain", "col_pet", "col_days"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+            if let Some(out) = str_arg(args, "out") {
+                cli_args.extend(["--out".into(), out.into()]);
             }
         }
         "geokit_hydro" => {

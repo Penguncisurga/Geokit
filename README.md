@@ -203,6 +203,7 @@ geokit map fix-links ./04_Projects/peta_das.aprx --find "D:\OldData" --replace "
 | `geokit webmap <layer1.shp> [layer2.shp ...] --field KELAS --out <map.html>` | Export one or many UTM/WGS84 shapefiles/GeoJSONs into a single self-contained multi-layer interactive Leaflet HTML webmap with checkbox layer switcher, satellite basemap, popups, opacity slider & area chart (**100% native Rust**). |
 | `geokit hydro delineate <dem.tif> --out <dir> [--threshold 1000] [--pour-point <outlet.shp>]` | Automated DAS pipeline: `Fill` → `FlowDirection` → `FlowAccumulation` → `Streams (.shp)` → `Watershed (.shp)`. |
 | `geokit hydro basin <dem.tif> --out <dir>` | Automatically delineate all drainage basins from a DEM into a polygon shapefile. |
+| `geokit hydro water-balance <monthly.csv> --method mock\|thornthwaite [--area-km2 <km2>] [--out <dir\|.csv\|.md\|.json>]` | Monthly catchment water balance from rainfall/PET: F.J. Mock (1973) discharge with Q80/Q90, or Thornthwaite–Mather (1957) surplus/deficit (**100% native Rust, zero ArcGIS needed**). |
 
 **Examples:**
 
