@@ -4108,3 +4108,116 @@ fn test_native_writers_respect_workspace_root_m3_residual() {
         "organize moved a file outside the root"
     );
 }
+
+/// Mock live bridge that answers `resp` and records every request line it receives.
+fn spawn_recording_bridge(
+    resp: serde_json::Value,
+    conns: usize,
+) -> (u16, std::sync::mpsc::Receiver<serde_json::Value>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(conns).flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                let _ = tx.send(v);
+            }
+            let mut s = stream;
+            let _ = s.write_all(format!("{resp}\n").as_bytes());
+        }
+    });
+    (port, rx)
+}
+
+#[test]
+fn test_live_add_into_group_and_group_layers_requests() {
+    let home = tempdir().unwrap();
+    let ndvi = home.path().join("ndvi.tif");
+    std::fs::write(&ndvi, b"x").unwrap();
+    let recv = |rx: &std::sync::mpsc::Receiver<serde_json::Value>| {
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("bridge got a request")
+    };
+
+    // CLI: `live add <file> --group "02 Turunan/Indeks Satelit"`
+    let (port, rx) = spawn_recording_bridge(serde_json::json!({"ok": true}), 1);
+    let out = geokit_bin()
+        .args(["live", "add"])
+        .arg(&ndvi)
+        .args([
+            "--group",
+            "02 Turunan/Indeks Satelit",
+            "--port",
+            &port.to_string(),
+        ])
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let req = recv(&rx);
+    assert_eq!(req["action"], "add_layer");
+    assert_eq!(req["group"], "02 Turunan/Indeks Satelit");
+
+    // CLI: `live group "05 Hasil" --layer a --layer b`
+    let (port, rx) = spawn_recording_bridge(serde_json::json!({"ok": true}), 1);
+    let out = geokit_bin()
+        .args([
+            "live",
+            "group",
+            "05 Hasil",
+            "--layer",
+            "kelas_multibahaya.tif",
+        ])
+        .args(["--layer", "bahaya_dominan.tif", "--port", &port.to_string()])
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let req = recv(&rx);
+    assert_eq!(req["action"], "group_layers");
+    assert_eq!(req["group"], "05 Hasil");
+    assert_eq!(
+        req["layers"],
+        serde_json::json!(["kelas_multibahaya.tif", "bahaya_dominan.tif"])
+    );
+
+    // MCP: geokit_live action=group (layers array) and action=add with group.
+    let (port, rx) = spawn_recording_bridge(serde_json::json!({"ok": true}), 2);
+    let port_s = port.to_string();
+    let res = mcp_calls(
+        home.path(),
+        &[("GEOKIT_LIVE_PORT", port_s.as_str())],
+        &[
+            serde_json::json!({"name": "geokit_live", "arguments": {
+                "action": "group", "group": "00 Batas", "layers": ["aoi_semarang_utm"]
+            }}),
+            serde_json::json!({"name": "geokit_live", "arguments": {
+                "action": "add", "path": ndvi.to_string_lossy(), "group": "02 Turunan"
+            }}),
+        ],
+    );
+    assert!(res.iter().all(|(is_err, _)| !is_err), "{res:?}");
+    let req = recv(&rx);
+    assert_eq!(req["action"], "group_layers");
+    assert_eq!(req["group"], "00 Batas");
+    assert_eq!(req["layers"], serde_json::json!(["aoi_semarang_utm"]));
+    let req = recv(&rx);
+    assert_eq!(req["action"], "add_layer");
+    assert_eq!(req["group"], "02 Turunan");
+}

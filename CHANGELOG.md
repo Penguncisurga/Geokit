@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`GEOKIT_WORKSPACE_ROOT` Enforced on the Remaining Native Writers (M3 residual)**: `toolbox create`, `model ahp --out`, `gp export-table`, `gp summary --out`, `raster georef --report`, `agri eudr-check --out <dir>` and `init` now refuse an output outside the workspace root before creating any file or folder. `move_path` / `move_bundle_atomic` also check both ends, refusing a whole bundle up front rather than half-moving it.
 
 ### Added
+- **Group Layers in `geokit live`**: `live add <path> --group "02 Turunan/Indeks Satelit"` puts new layers in a group, and `live group <group> [--layer NAME]...` creates a group or moves existing layers into it (exact TOC names). Nest groups with `/`. In ArcGIS Pro 3.x missing groups are created; ArcMap cannot create group layers from Python, so the group must exist there (the error says how to make it). MCP: `geokit_live` gains `action: "group"`, `group` and `layers`. Reinstall the ArcMap add-in / Pro bridge to use it.
 - **Add-In / Pro Bridge Version Warning**: The ArcMap add-in and ArcGIS Pro bridge report their geokit version (`bridge_version`) on `ping`. `geokit live ping` and `geokit doctor` warn when it differs from the binary, or when an add-in older than 2.19 does not report it, and tell you to reinstall (`geokit live install-addin` / `install-pro-bridge`) and restart ArcMap/Pro. `live ping` JSON and `doctor --json` gain `bridge_version` and `bridge_version_mismatch`. `doctor` pings with a 3 s timeout.
 
 ### Fixed

@@ -453,7 +453,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_live",
-            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge).",
+            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -471,6 +471,7 @@ fn tool_definitions() -> Value {
                             "style",
                             "rename",
                             "order",
+                            "group",
                             "layout",
                             "labels",
                             "zoom",
@@ -487,6 +488,8 @@ fn tool_definitions() -> Value {
                         ]
                     },
                     "path": { "type": "string", "description": "Dataset path or folder (for add)" },
+                    "group": { "type": "string", "description": "Group layer path, nested with '/' e.g. '02 Turunan/Indeks Satelit' (for group; for add puts the new layer in it). Created if missing in ArcGIS Pro; ArcMap needs it to exist" },
+                    "layers": { "type": "array", "items": { "type": "string" }, "description": "Exact TOC layer names to move into the group (for group)" },
                     "layer": { "type": "string", "description": "Layer name in ArcMap TOC" },
                     "show": { "type": "boolean", "description": "True/false toggle (for visible or labels)" },
                     "field": { "type": "string", "description": "Field name e.g. KELAS_RWN or NAMOBJ (for style or labels; omit for single-symbol or raster)" },
@@ -1593,6 +1596,18 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             cli_args.extend(["live".into(), action.into()]);
             if let Some(path) = str_arg(args, "path") {
                 cli_args.push(path.into());
+            }
+            if let Some(group) = str_arg(args, "group") {
+                if action == "group" {
+                    cli_args.push(group.into());
+                } else {
+                    cli_args.extend(["--group".into(), group.into()]);
+                }
+            }
+            if let Some(names) = args.get("layers").and_then(|v| v.as_array()) {
+                for name in names.iter().filter_map(|v| v.as_str()) {
+                    cli_args.extend(["--layer".into(), name.into()]);
+                }
             }
             if let Some(layer) = str_arg(args, "layer") {
                 cli_args.push(layer.into());

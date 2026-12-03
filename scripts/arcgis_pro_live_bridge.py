@@ -227,6 +227,56 @@ def _find_layer(m, name):
     return exact or partial
 
 
+def _group_parts(path):
+    return [p.strip() for p in re.split(r"[\\/]", path or "") if p.strip()]
+
+
+def _find_group(m, parts):
+    want = "\\".join(parts).lower()
+    for lyr in m.listLayers():
+        if lyr.isGroupLayer and (lyr.longName or "").lower() == want:
+            return lyr
+    return None
+
+
+def _ensure_group(m, path):
+    """Return the group layer at `path` ("A/B"), creating each missing level."""
+    parts = _group_parts(path)
+    if not parts:
+        raise ValueError("Group name must not be empty.")
+    if not hasattr(m, "createGroupLayer"):
+        raise RuntimeError("Creating group layers needs ArcGIS Pro 3.x (Map.createGroupLayer).")
+    parent = None
+    for i in range(len(parts)):
+        grp = _find_group(m, parts[: i + 1])
+        if grp is None:
+            grp = m.createGroupLayer(parts[i], parent)
+        parent = grp
+    return parent
+
+
+def _find_layer_exact(m, name):
+    """Exact name or long name match only: moving layers must never pick a near-miss."""
+    target = (name or "").strip().lower()
+    for lyr in m.listLayers():
+        if (lyr.name or "").lower() == target or (lyr.longName or "").lower() == target:
+            return lyr
+    return None
+
+
+def _move_into_group(m, lyr, grp):
+    """addLayerToGroup adds a copy, so remove the original afterwards."""
+    if lyr.longName == grp.longName or grp.longName.lower().startswith(lyr.longName.lower() + "\\"):
+        raise ValueError("Cannot move group '%s' into itself." % lyr.longName)
+    name = lyr.name
+    m.addLayerToGroup(grp, lyr, "BOTTOM")
+    m.removeLayer(lyr)
+    for sub in grp.listLayers():
+        if sub.name == name and (sub.longName or "").lower() == (grp.longName + "\\" + name).lower():
+            return sub
+    raise RuntimeError("Layer '%s' was not found in group '%s' after the move." % (name, grp.longName))
+
+
 def _get_cim(lyr):
     for ver in ("V3", "V2"):
         try:
@@ -307,11 +357,31 @@ def _handle_request(req):
         path = req.get("path", "")
         if not path:
             return {"ok": False, "error": "Missing 'path'"}
+        group_path = (req.get("group") or "").strip()
+        grp = _ensure_group(m, group_path) if group_path else None
         if path.lower().endswith(".lyrx"):
             lyr = m.addLayer(arcpy.mp.LayerFile(path), "TOP")[0]
         else:
             lyr = m.addDataFromPath(path)
+        if grp is not None:
+            lyr = _move_into_group(m, lyr, grp)
+            return {"ok": True, "added": lyr.name, "group": grp.longName, "path": path}
         return {"ok": True, "added": lyr.name, "path": path}
+
+    if action == "group_layers":
+        grp = _ensure_group(m, req.get("group", ""))
+        moved, missing = [], []
+        for name in req.get("layers") or []:
+            lyr = _find_layer_exact(m, name)
+            if lyr is None:
+                missing.append(name)
+                continue
+            moved.append(_move_into_group(m, lyr, grp).longName)
+        resp = {"ok": not missing, "group": grp.longName, "moved": moved, "not_found": missing}
+        if missing:
+            resp["error"] = "Layer(s) not found (exact TOC name needed): %s; moved: %s" % (
+                ", ".join(missing), ", ".join(moved) or "none")
+        return resp
 
     if action == "remove_layer":
         lyr = _find_layer(m, req.get("layer", ""))

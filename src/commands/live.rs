@@ -50,6 +50,20 @@ pub enum LiveCommand {
     Add {
         /// Dataset path or folder containing .shp/.tif/.lyr files (missing .shp extension is auto-resolved)
         path: PathBuf,
+        /// Put the layer(s) in this group layer, created if missing; nest with `/`
+        /// (e.g. "02 Turunan/Indeks Satelit"). ArcMap needs the group to exist already.
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// Create a group layer (nest with `/`) and optionally move existing layers into it
+    Group {
+        /// Group path, e.g. "05 Hasil" or "02 Turunan/Indeks Satelit"
+        group: String,
+        /// Layer to move into the group (exact TOC name; repeat for several)
+        #[arg(long = "layer")]
+        layers: Vec<String>,
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
@@ -878,21 +892,22 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
         LiveCommand::LayerInfo { layer, port } => {
             send_live_request(port, &json!({ "action": "layer_info", "layer": layer }))?
         }
-        LiveCommand::Add { path, port } => {
+        LiveCommand::Add { path, group, port } => {
             let targets = resolve_live_add_targets(&path)?;
+            let add_req = |t: &Path| {
+                let mut req = json!({ "action": "add_layer", "path": abs_string(t) });
+                if let Some(g) = group.as_deref().filter(|g| !g.trim().is_empty()) {
+                    req["group"] = json!(g);
+                }
+                req
+            };
             if targets.len() == 1 {
-                send_live_request(
-                    port,
-                    &json!({ "action": "add_layer", "path": abs_string(&targets[0]) }),
-                )?
+                send_live_request(port, &add_req(&targets[0]))?
             } else {
                 let mut added = Vec::new();
                 let mut errors = Vec::new();
                 for t in &targets {
-                    match send_live_request(
-                        port,
-                        &json!({ "action": "add_layer", "path": abs_string(t) }),
-                    ) {
+                    match send_live_request(port, &add_req(t)) {
                         Ok(r) => added.push(r),
                         Err(e) => errors.push(json!({
                             "path": abs_string(t),
@@ -915,6 +930,19 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
                     "errors": errors,
                 })
             }
+        }
+        LiveCommand::Group {
+            group,
+            layers,
+            port,
+        } => {
+            if group.trim().is_empty() {
+                bail!("Group name must not be empty.");
+            }
+            send_live_request(
+                port,
+                &json!({ "action": "group_layers", "group": group, "layers": layers }),
+            )?
         }
         LiveCommand::Remove { layer, port } => {
             send_live_request(port, &json!({ "action": "remove_layer", "layer": layer }))?
