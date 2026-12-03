@@ -1071,6 +1071,36 @@ def check_s3_fail_closed_local_token():
     print("[OK] S3 fail-closed local token auth (ArcMap add-in, Pro bridge, arcpy + arcmap daemons)")
 
 
+def check_n2_gp_arg_absolutize_rules():
+    """N2: real files with spaces/()/+ are absolutized; expressions, dates and keywords are not."""
+    import tempfile
+
+    for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py"):
+        src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+        s = src.index("_GP_PATH_EXTS =")
+        e = src.index("def cmd_gp_run(", s)
+        ns = {"os": os, "basestring": str}
+        exec(src[s:e], ns)
+        absol = ns["_maybe_absolutize_gp_arg"]
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "sub (1)"))
+            open(os.path.join(tmp, "sub (1)", "f.xyz"), "w").close()
+            os.makedirs(os.path.join(tmp, "hasil"))
+            open(os.path.join(tmp, "data"), "w").close()
+
+            def under(p):
+                return os.path.normcase(os.path.normpath(os.path.join(tmp, p)))
+
+            for arg in ("roads (1).shp", "a+b.shp", os.path.join("sub (1)", "f.xyz"),
+                        "outputs\\roads_buf", "hasil/klip_desa", "./out", "proyek.gdb\\batas"):
+                got = absol(arg, tmp)
+                assert os.path.normcase(got) == under(arg), f"{rel}: {arg!r} should be a path, got {got!r}"
+            for arg in ("POP/AREA", "ALL/NONE", "12/25/2020 10:30:00", "1/1/2020", "[POP]/[AREA]",
+                        "!POP! / !AREA!", "NAME = 'A/B'", "data", ".", "10 Meters", "-x/y"):
+                assert absol(arg, tmp) == arg, f"{rel}: {arg!r} must stay as-is, got {absol(arg, tmp)!r}"
+    print("[OK] N2 gp run arg rules: real paths absolutized, expressions/dates/keywords untouched (Pro + ArcMap)")
+
+
 def check_bridge_version_parity():
     """ArcMap add-in and Pro bridge report the geokit version on ping (version-mismatch warning)."""
     cargo = open(os.path.join(ROOT, "Cargo.toml"), "r", encoding="utf-8").read()
@@ -1103,4 +1133,5 @@ if __name__ == "__main__":
     check_m2_batch_continues_after_safe_mode_conflict()
     check_s3_fail_closed_local_token()
     check_bridge_version_parity()
+    check_n2_gp_arg_absolutize_rules()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

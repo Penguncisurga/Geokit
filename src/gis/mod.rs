@@ -224,6 +224,18 @@ const PATH_LIKE_EXTENSIONS: &[&str] = &[
 /// absolute paths, `..` segments, known GIS file extensions and existing files are — regardless
 /// of `=` or an `in_memory` prefix.
 pub fn is_path_like_arg(arg: &str) -> bool {
+    path_like(arg, true)
+}
+
+/// Like [`is_path_like_arg`] but without the "file exists in cwd" fallback (audit N5): for values
+/// that are usually names, such as a TOC layer, a bare `Jalan` must not be treated as a path just
+/// because a file of that name happens to sit in the current folder. Absolute paths, `..`,
+/// separators and GIS extensions still count.
+pub fn is_explicit_path_arg(arg: &str) -> bool {
+    path_like(arg, false)
+}
+
+fn path_like(arg: &str, check_exists: bool) -> bool {
     let s = arg.trim();
     if s.is_empty() || s.starts_with("http://") || s.starts_with("https://") {
         return false;
@@ -253,7 +265,7 @@ pub fn is_path_like_arg(arg: &str) -> bool {
         || has_parent_segment
         || has_gis_extension
         || runner_treats_as_relative_path(s)
-        || Path::new(s).exists()
+        || (check_exists && Path::new(s).exists())
 }
 
 /// Mirror of the Python runners' `_maybe_absolutize_gp_arg` separator rule (audit N3): an arg with
@@ -261,6 +273,10 @@ pub fn is_path_like_arg(arg: &str) -> bool {
 /// and does not start with `-`, is resolved by the runner as a path relative to the caller cwd —
 /// so it must be confined too. Keep in sync with `scripts/arcpy_runner.py` / `arcmap_runner.py`.
 fn runner_treats_as_relative_path(s: &str) -> bool {
+    // An explicit `./` prefix is always a path for the runners, even with `(`, `+` or spaces.
+    if s.starts_with("./") || s.starts_with(".\\") {
+        return true;
+    }
     const EXPRESSION_CHARS: &[char] = &['!', '=', '\'', '"', ';', '(', ')', '<', '>', '+', '*'];
     let has_sep = s.contains('\\') || s.contains('/');
     if !has_sep || s.starts_with('-') || s.contains(EXPRESSION_CHARS) {
@@ -665,9 +681,34 @@ mod tests {
             // N3: extension-less relative paths that the runners absolutize against the caller cwd
             r"outputs\roads_buf",
             "hasil/klip_desa",
+            // N2: names the runners now absolutize must stay confined (superset invariant)
+            "roads (1).shp",
+            "a+b.shp",
+            "./out (1)",
+            r".\a+b",
         ] {
             assert!(is_path_like_arg(s), "expected path-like: {s}");
+            assert!(is_explicit_path_arg(s), "expected explicit path: {s}");
         }
+    }
+
+    #[test]
+    fn layer_names_are_not_paths_even_if_a_file_exists_n5() {
+        // `cargo test` runs in the crate root, where `Cargo.toml` exists (no GIS extension).
+        assert!(Path::new("Cargo.toml").exists());
+        assert!(
+            is_path_like_arg("Cargo.toml"),
+            "gp args keep the exists fallback"
+        );
+        assert!(
+            !is_explicit_path_arg("Cargo.toml"),
+            "a layer name must not become a path just because a file exists"
+        );
+        for s in ["Jalan", "Batas Desa", "roads (1)"] {
+            assert!(!is_explicit_path_arg(s), "expected layer name: {s}");
+        }
+        let abs = std::env::current_dir().unwrap().join("Cargo.toml");
+        assert!(is_explicit_path_arg(&abs.to_string_lossy()));
     }
 
     #[test]

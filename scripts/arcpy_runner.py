@@ -1006,26 +1006,37 @@ def _maybe_absolutize_gp_arg(arg, base_cwd=None):
     s = arg.strip()
     if not s or os.path.isabs(s) or s.startswith(("http://", "https://", "in_memory\\", "in_memory/", "memory\\", "memory/")):
         return arg
-    # Do not corrupt expressions, SQL clauses, or dates like "!POP! / !AREA!", "NAME = 'A/B'", "1/1/2020"
-    if any(ch in s for ch in ("!", "=", "'", '"', ";", "(", ")", "<", ">", "+", "*")):
+    # Never touch expressions or SQL ("!POP! / !AREA!", "NAME = 'A/B'", "[POP]/[AREA]").
+    # Parentheses and '+' are allowed: they occur in real file names ("roads (1).shp").
+    if any(ch in s for ch in ("!", "=", "'", '"', ";", "<", ">", "*", "[", "]")):
         return arg
-    if "/" in s and "\\" not in s:
-        parts = s.split("/")
-        if len(parts) >= 2 and all(p.isdigit() for p in parts):
-            return arg
     root = base_cwd or os.getcwd()
     cand = os.path.normpath(os.path.join(root, s))
     ext = os.path.splitext(s)[1].lower()
     has_sep = ("\\" in s) or ("/" in s)
-    if (
-        s.startswith(("./", ".\\", "../", "..\\"))
-        or ext in _GP_PATH_EXTS
-        or ".gdb\\" in s.lower()
-        or ".gdb/" in s.lower()
-        or (has_sep and not s.startswith("-"))
-    ):
+    lower = s.lower()
+    # 1. Real paths first (N2): a known GIS extension, a .gdb dataset, or an existing
+    #    file/folder. A bare word with neither separator nor extension ("data", ".") is a
+    #    field or keyword even if a file of that name happens to exist (L2).
+    if ext in _GP_PATH_EXTS or ".gdb\\" in lower or ".gdb/" in lower:
         return cand
-    return arg
+    if (has_sep or ext) and os.path.exists(cand):
+        return cand
+    # 2. Not-yet-existing outputs: an explicit ./ or ../ prefix, or a separator path that
+    #    has no spaces, is not a date ("1/1/2020", "12/25/2020 10:30:00") and either uses
+    #    backslashes or points into an existing folder ("hasil/klip"), so that keywords
+    #    such as "POP/AREA" or "ALL/NONE" stay as they are.
+    if s.startswith(("./", ".\\", "../", "..\\")):
+        return cand
+    if not has_sep or s.startswith("-") or any(ch.isspace() for ch in s) or "(" in s or ")" in s or "+" in s:
+        return arg
+    if "\\" not in s:
+        parts = s.split("/")
+        if all(p.isdigit() for p in parts):
+            return arg
+        if not os.path.isdir(os.path.dirname(cand)):
+            return arg
+    return cand
 
 
 def cmd_gp_run(payload):

@@ -99,7 +99,7 @@ fn enrich_payload<T: Serialize>(payload: &T) -> Result<Value> {
                 }
             }
             if let Some(layer_val) = obj.get("layer").and_then(|v| v.as_str()) {
-                if crate::gis::is_path_like_arg(layer_val) {
+                if crate::gis::is_explicit_path_arg(layer_val) {
                     crate::gis::validate_within_workspace_root(Path::new(layer_val.trim()))?;
                 }
             }

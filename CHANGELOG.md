@@ -14,6 +14,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Add-In / Pro Bridge Version Warning**: The ArcMap add-in and ArcGIS Pro bridge report their geokit version (`bridge_version`) on `ping`. `geokit live ping` and `geokit doctor` warn when it differs from the binary, or when an add-in older than 2.19 does not report it, and tell you to reinstall (`geokit live install-addin` / `install-pro-bridge`) and restart ArcMap/Pro. `live ping` JSON and `doctor --json` gain `bridge_version` and `bridge_version_mismatch`. `doctor` pings with a 3 s timeout.
 
+### Fixed
+- **`gp run` Path Heuristic Narrowed (N2)**: The runners' `_maybe_absolutize_gp_arg()` now resolves real paths first: a known GIS extension, a `.gdb` dataset, or an existing file/folder, including names with spaces, `(` or `+` (`roads (1).shp`, `a+b.shp`). A not-yet-existing output without an extension is resolved only with an explicit `./` / `../` prefix, with backslashes (`outputs\roads_buf`), or when it points into an existing folder (`hasil/klip_desa`). Keywords and values with `/` (`POP/AREA`, `ALL/NONE`, `12/25/2020 10:30:00`) are passed through unchanged. The Rust confinement check still covers everything the runners resolve.
+- **TOC Layer Names No Longer Treated as Paths (N5)**: With `GEOKIT_WORKSPACE_ROOT` set, a `layer` value is checked against the root only when it is an explicit path: absolute, with `..` or a separator, or with a GIS extension. A layer name such as `Jalan` is no longer refused just because a file of that name exists in the current folder.
+
+### Changed / Behaviour Notes
+- With `GEOKIT_WORKSPACE_ROOT` set, inputs are confined as well as outputs (N4): reading from a shared data folder outside the root is refused. Since the M3 residual fix above, this now holds for every native writer, so the "not yet confined on the plain CLI" list in the 2.18.1 notes no longer applies.
+
 ## [2.18.1] - 2026-12-02
 
 ### Security (Verification Follow-up M1, M3, L6)
