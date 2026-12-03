@@ -1260,6 +1260,7 @@ def _ensure_local_token():
     """
     import binascii
     import errno
+    import time
 
     env_tok = os.environ.get("GEOKIT_AUTH_TOKEN", "").strip()
     if env_tok:
@@ -1267,6 +1268,13 @@ def _ensure_local_token():
     home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
     tok_dir = os.path.join(home, ".geokit")
     tok_path = os.path.join(tok_dir, "token")
+    try:
+        # A 0-byte file left by a writer that died between create and write would
+        # lock everyone out; once it is clearly stale, remove it and start over.
+        if os.path.getsize(tok_path) == 0 and time.time() - os.path.getmtime(tok_path) > 10:
+            os.remove(tok_path)
+    except OSError:
+        pass
     if not os.path.isfile(tok_path):
         try:
             if not os.path.isdir(tok_dir):
@@ -1289,7 +1297,12 @@ def _ensure_local_token():
 
 
 def _restrict_to_current_user(path):
-    """Windows: drop inherited ACEs and grant only the current user (POSIX uses mode 0600)."""
+    """Windows: grant the current user, then drop inherited ACEs (POSIX uses mode 0600).
+
+    The grant runs first and inheritance is only removed if it succeeded, so a failed
+    grant can never leave the owner without access; if the file still ends up
+    unreadable, its default ACL is restored.
+    """
     if os.name != "nt":
         return
     import subprocess
@@ -1299,16 +1312,27 @@ def _restrict_to_current_user(path):
         return
     domain = os.environ.get("USERDOMAIN", "")
     principal = (domain + "\\" + user) if domain else user
-    try:
+    icacls = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
+
+    def _icacls(*args):
         with open(os.devnull, "w") as devnull:
-            subprocess.call(
-                ["icacls", path, "/inheritance:r", "/grant:r", principal + ":F"],
+            return subprocess.call(
+                [icacls, path] + list(args),
                 stdout=devnull,
                 stderr=devnull,
                 creationflags=0x08000000,  # CREATE_NO_WINDOW: no console flash inside ArcMap/Pro
             )
+
+    try:
+        if _icacls("/grant:r", principal + ":F") == 0:
+            _icacls("/inheritance:r")
+        with open(path, "r") as fh:
+            fh.read()
     except Exception:
-        pass
+        try:
+            _icacls("/reset")
+        except Exception:
+            pass
 
 
 def _verify_local_token(req_token):
@@ -1317,8 +1341,9 @@ def _verify_local_token(req_token):
         return False
     if not isinstance(req_token, basestring):
         return False
-    a = str(req_token)
-    b = str(expected)
+    # No str(): it raises UnicodeEncodeError on non-ASCII unicode in Py2; ord() works on both.
+    a = req_token
+    b = expected
     if len(a) != len(b):
         return False
     diff = 0

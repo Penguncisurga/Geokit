@@ -1044,6 +1044,20 @@ def check_s3_fail_closed_local_token():
                 assert verify("cli-written-token") is True
                 assert verify(tok) is False
 
+                # Non-ASCII tokens are rejected, not raised.
+                assert verify("töken") is False, f"{rel}: non-ASCII token must be rejected"
+
+                # A stale 0-byte file (writer died between create and write) is replaced.
+                open(tok_path, "w").close()
+                os.utime(tok_path, (0, 0))
+                fresh = ensure()
+                assert re.fullmatch(r"[0-9a-f]{64}", fresh), f"{rel}: stale empty token file not recovered"
+                # ...but a fresh empty file (writer still busy) is left alone.
+                open(tok_path, "w").close()
+                assert ensure() == "" and verify("") is False
+                with open(tok_path, "w") as fh:
+                    fh.write("cli-written-token\n")
+
                 # GEOKIT_AUTH_TOKEN still takes precedence.
                 os.environ["GEOKIT_AUTH_TOKEN"] = "env-token"
                 assert verify("env-token") is True and verify("cli-written-token") is False
