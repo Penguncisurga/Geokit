@@ -548,6 +548,31 @@ def _handle_request(req):
                 elif req.get("size"):
                     sym.renderer.symbol.size = float(req["size"])
             lyr.symbology = sym
+        elif lyr.isRasterLayer:
+            if mode != "unique":
+                return {"ok": False, "error": (
+                    "The Pro bridge styles raster layers with mode 'unique' only (class rasters); "
+                    "'%s' is not supported for rasters yet." % mode)}
+            sym.updateColorizer("RasterUniqueValueColorizer")
+            sym.colorizer.field = field or "Value"
+            items = [it for grp in sym.colorizer.groups for it in grp.items]
+            order = [c.strip() for c in str(req.get("classes") or "").split(",") if c.strip()]
+
+            def _rank(it):
+                label = str(it.values[0]) if it.values else str(it.label)
+                key = label[:-2] if label.endswith(".0") else label
+                if key in order:
+                    return (0, order.index(key), 0.0)
+                try:
+                    return (1, 0, float(label))
+                except ValueError:
+                    return (2, 0, 0.0)
+
+            items.sort(key=_rank)
+            cols = _sample_palette(preset, len(items), custom_colors, labels=[it.label for it in items])
+            for i, it in enumerate(items):
+                it.color = {"RGB": cols[i]}
+            lyr.symbology = sym
 
         if transparency is not None:
             lyr.transparency = int(transparency)
