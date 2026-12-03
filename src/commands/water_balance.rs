@@ -279,9 +279,69 @@ pub fn dependable_flow(flows: &[f64], exceed_pct: f64) -> Option<f64> {
     Some(q[lo - 1] + (q[lo] - q[lo - 1]) * frac)
 }
 
+/// Evapotranspiration the soil could not supply, per month (mm).
+///
+/// The catalog's Mock formulas take Ea from Ep and the exposed surface only; when a dry month
+/// empties the soil (SM clipped at 0), Ea is not reduced. The water balance of the whole record
+/// then misses exactly this amount: P = Ea + dSM + dV + TRO - unmet. Returns the months where
+/// it happens and their unmet Ea.
+pub fn mock_unmet_ea(rows: &[MockRow], sm_init: f64) -> Vec<(String, f64)> {
+    let mut sm_prev = sm_init;
+    let mut out = Vec::new();
+    for r in rows {
+        let short = -(sm_prev + (r.p_mm - r.ea_mm));
+        if short > 1e-9 {
+            out.push((r.month.clone(), short));
+        }
+        sm_prev = r.sm_mm;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mock_unmet_ea_accounts_for_the_record_balance() {
+        // Dry season that empties a small soil store: Ea is not limited by the catalog formulas.
+        let p = MockParams {
+            m_pct: 0.0,
+            smc: 50.0,
+            infiltration: 0.4,
+            recession: 0.6,
+            sm_init: 50.0,
+            v_init: 20.0,
+        };
+        let months = vec![
+            month("Jun", 30.0, 10.0, Some(2.0), 120.0),
+            month("Jul", 31.0, 5.0, Some(1.0), 130.0),
+            month("Agu", 31.0, 200.0, Some(15.0), 110.0),
+        ];
+        let rows = simulate_mock(&months, &p, 10.0).unwrap();
+        let unmet = mock_unmet_ea(&rows, p.sm_init);
+        // Jun: 50 + (10 - 120) = -60 -> 60 mm unmet; Jul: 0 + (5 - 130) -> 125 mm unmet.
+        assert_eq!(unmet.len(), 2);
+        close(unmet[0].1, 60.0, 1e-9, "Jun unmet");
+        close(unmet[1].1, 125.0, 1e-9, "Jul unmet");
+        let total_unmet: f64 = unmet.iter().map(|u| u.1).sum();
+        let sum = |f: fn(&MockRow) -> f64| rows.iter().map(f).sum::<f64>();
+        let d_sm = rows.last().unwrap().sm_mm - p.sm_init;
+        let d_v = rows.last().unwrap().v_mm - p.v_init;
+        close(
+            sum(|r| r.p_mm),
+            sum(|r| r.ea_mm) + d_sm + d_v + sum(|r| r.tro_mm) - total_unmet,
+            1e-9,
+            "record balance",
+        );
+        // The catalog golden test never empties the soil.
+        let golden = vec![
+            month("Jan", 31.0, 300.0, Some(18.0), 120.0),
+            month("Jul", 31.0, 40.0, Some(4.0), 150.0),
+        ];
+        let g = simulate_mock(&golden, &golden_mock_params(), 100.0).unwrap();
+        assert!(mock_unmet_ea(&g, 200.0).is_empty());
+    }
 
     fn close(a: f64, b: f64, tol: f64, what: &str) {
         assert!(

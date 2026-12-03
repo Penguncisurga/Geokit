@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::water_balance::{
-    dependable_flow, parse_monthly_csv, simulate_mock, simulate_tm, Columns, MockParams, MockRow,
-    TmParams, TmRow,
+    dependable_flow, mock_unmet_ea, parse_monthly_csv, simulate_mock, simulate_tm, Columns,
+    MockParams, MockRow, TmParams, TmRow,
 };
 
 pub const CATALOG_ID: &str =
@@ -76,6 +76,23 @@ fn mock_payload(cfg: &WaterBalanceRun, rows: &[MockRow], area: f64) -> Value {
     let sum = |f: fn(&MockRow) -> f64| round(rows.iter().map(f).sum::<f64>(), 3);
     let qs: Vec<f64> = rows.iter().map(|r| r.q_m3s).collect();
     let q_mean = qs.iter().sum::<f64>() / qs.len() as f64;
+    let unmet = mock_unmet_ea(rows, cfg.mock.sm_init);
+    let unmet_total: f64 = unmet.iter().map(|u| u.1).sum();
+    let mut notes = vec![
+        "m, SMC, i and k are catchment parameters: calibrate them against observed discharge when available (Mock 1973).".to_string(),
+        "Q = TRO * A_km2 * 1000 / (days * 86400).".to_string(),
+        DEPENDABLE_FLOW_NOTE.to_string(),
+    ];
+    if !unmet.is_empty() {
+        let months: Vec<&str> = unmet.iter().map(|u| u.0.as_str()).collect();
+        notes.push(format!(
+            "Soil moisture ran out in {} month(s) ({}): the Mock formulas do not limit Ea by the water available, so {:.3} mm of Ea had no water to come from. Over the record P = Ea + dSM + dV + TRO - {:.3} mm.",
+            unmet.len(),
+            months.join(", "),
+            unmet_total,
+            unmet_total
+        ));
+    }
     json!({
         "tool": "geokit hydro water-balance",
         "version": env!("CARGO_PKG_VERSION"),
@@ -94,12 +111,9 @@ fn mock_payload(cfg: &WaterBalanceRun, rows: &[MockRow], area: f64) -> Value {
             "q_mean_m3s": round(q_mean, 4),
             "q80_m3s": dependable_flow(&qs, 80.0).map(|v| round(v, 4)),
             "q90_m3s": dependable_flow(&qs, 90.0).map(|v| round(v, 4)),
+            "ea_unmet_mm": round(unmet_total, 3),
         },
-        "provenance": provenance(cfg, MOCK_SOURCE, &[
-            "m, SMC, i and k are catchment parameters: calibrate them against observed discharge when available (Mock 1973).",
-            "Q = TRO * A_km2 * 1000 / (days * 86400).",
-            DEPENDABLE_FLOW_NOTE,
-        ]),
+        "provenance": provenance(cfg, MOCK_SOURCE, notes),
         "months": rows,
     })
 }
@@ -117,15 +131,15 @@ fn tm_payload(cfg: &WaterBalanceRun, rows: &[TmRow]) -> Value {
             "total_p_mm": sum(|r| r.p_mm), "total_pe_mm": sum(|r| r.pe_mm), "total_ae_mm": sum(|r| r.ae_mm),
             "total_def_mm": sum(|r| r.def_mm), "total_sur_mm": sum(|r| r.sur_mm),
         },
-        "provenance": provenance(cfg, TM_SOURCE, &[
-            "No discharge is computed: the Thornthwaite-Mather bookkeeping in the catalog ends at the surplus (SUR) and has no routing to river flow.",
+        "provenance": provenance(cfg, TM_SOURCE, vec![
+            "No discharge is computed: the Thornthwaite-Mather bookkeeping in the catalog ends at the surplus (SUR) and has no routing to river flow.".to_string(),
         ]),
         "months": rows,
     })
 }
 
-fn provenance(cfg: &WaterBalanceRun, source: &str, notes: &[&str]) -> Value {
-    let mut all: Vec<String> = notes.iter().map(|s| s.to_string()).collect();
+fn provenance(cfg: &WaterBalanceRun, source: &str, notes: Vec<String>) -> Value {
+    let mut all = notes;
     if !cfg.defaulted.is_empty() {
         all.push(format!(
             "Left at GeoKit starting values (not calibrated): {}.",
