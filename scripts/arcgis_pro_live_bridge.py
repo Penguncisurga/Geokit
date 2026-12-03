@@ -621,7 +621,8 @@ def _handle_request(req):
             os.makedirs(parent, exist_ok=True)
         layouts = aprx.listLayouts()
         av = aprx.activeView
-        if isinstance(av, arcpy.mp.MapView):
+        # MapView is not exported as arcpy.mp.MapView (it lives in arcpy._mp): check by name.
+        if type(av).__name__ == "MapView":
             # MapView exports need an explicit pixel size (Layout exports do not).
             width = int(req.get("width") or 1920 * dpi / 96)
             height = int(req.get("height") or 1080 * dpi / 96)
