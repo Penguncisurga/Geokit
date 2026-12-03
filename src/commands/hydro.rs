@@ -1,5 +1,5 @@
 use anyhow::{bail, Result};
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -7,6 +7,26 @@ use crate::config::GeokitConfig;
 use crate::engine::{
     abs_string, resolve_backend, run_arcmap_job, run_arcpy_job, EngineBackend, ResolvedBackend,
 };
+
+use super::water_balance::{Columns, MockParams, TmParams};
+use super::water_balance_report::{self as wb_report, Method, WaterBalanceRun};
+
+/// Water-balance method for `hydro water-balance`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum WaterBalanceMethod {
+    /// F.J. Mock (1973): soil moisture + groundwater storage -> discharge (m3/s), Q80/Q90
+    Mock,
+    /// Thornthwaite-Mather (1957): APWL soil-moisture bookkeeping -> surplus and deficit
+    Thornthwaite,
+}
+
+// GeoKit starting values for uncalibrated runs (spec v3.0 §1; catalog `water_balance_mock_tm.toml`).
+const DEFAULT_M_PCT: f64 = 30.0;
+const DEFAULT_SMC_MM: f64 = 200.0;
+const DEFAULT_INFILTRATION: f64 = 0.4;
+const DEFAULT_RECESSION: f64 = 0.6;
+const DEFAULT_V_INIT_MM: f64 = 100.0;
+const DEFAULT_WHC_MM: f64 = 150.0;
 
 #[derive(Debug, Subcommand)]
 pub enum HydroCommand {
@@ -55,6 +75,59 @@ pub enum HydroCommand {
         #[arg(long)]
         table: Option<PathBuf>,
         /// Print machine-readable JSON summary to stdout
+        #[arg(long)]
+        json: bool,
+    },
+    /// Monthly catchment water balance and river discharge from a CSV (F.J. Mock or Thornthwaite-Mather), no ArcGIS needed
+    WaterBalance {
+        /// Monthly CSV (',' or ';' separated; UTF-8 BOM ok) with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock) and optional DAYS_IN_MONTH
+        input: PathBuf,
+        /// Method: mock (discharge, Q80/Q90) or thornthwaite (surplus/deficit only)
+        #[arg(long, value_enum)]
+        method: WaterBalanceMethod,
+        /// Catchment area in km2 (required for mock)
+        #[arg(long)]
+        area_km2: Option<f64>,
+        /// Mock: exposed surface m in percent, 0-100 (default 30)
+        #[arg(long)]
+        m_pct: Option<f64>,
+        /// Mock: soil moisture capacity SMC in mm (default 200)
+        #[arg(long)]
+        smc: Option<f64>,
+        /// Mock: infiltration coefficient i, 0-1 (default 0.4)
+        #[arg(long)]
+        infiltration: Option<f64>,
+        /// Mock: groundwater recession factor k, 0-1 (default 0.6)
+        #[arg(long)]
+        recession: Option<f64>,
+        /// Mock: initial soil moisture in mm (default = SMC)
+        #[arg(long)]
+        sm_init: Option<f64>,
+        /// Mock: initial groundwater storage in mm (default 100)
+        #[arg(long)]
+        v_init: Option<f64>,
+        /// Thornthwaite: water holding capacity WHC in mm (default 150)
+        #[arg(long)]
+        whc: Option<f64>,
+        /// Thornthwaite: initial soil moisture storage in mm (default = WHC)
+        #[arg(long)]
+        st_init: Option<f64>,
+        /// Month label column (falls back to DATE)
+        #[arg(long, default_value = "MONTH")]
+        col_month: String,
+        /// Monthly rainfall column (mm)
+        #[arg(long, default_value = "P_MM")]
+        col_rain: String,
+        /// Monthly potential evapotranspiration column (mm)
+        #[arg(long, default_value = "PET_MM")]
+        col_pet: String,
+        /// Rain days column (required for mock)
+        #[arg(long, default_value = "RAIN_DAYS")]
+        col_days: String,
+        /// Report output: .csv, .md or .json file, or a folder (writes water_balance.csv/.md/.json)
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Print the full result as JSON to stdout
         #[arg(long)]
         json: bool,
     },
@@ -111,9 +184,14 @@ pub fn run(
     cfg: &GeokitConfig,
     backend: EngineBackend,
 ) -> Result<()> {
+    let cmd = match cmd {
+        HydroCommand::WaterBalance { .. } => return run_water_balance(cmd),
+        other => other,
+    };
     let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
 
     let payload = match cmd {
+        HydroCommand::WaterBalance { .. } => unreachable!("handled above"),
         HydroCommand::Delineate {
             dem,
             out,
@@ -200,6 +278,93 @@ pub fn run(
     } else {
         run_arcpy_job(override_propy, &payload)
     }
+}
+
+/// Fills unset parameters with GeoKit's starting values and records which were defaulted.
+fn run_water_balance(cmd: HydroCommand) -> Result<()> {
+    let HydroCommand::WaterBalance {
+        input,
+        method,
+        area_km2,
+        m_pct,
+        smc,
+        infiltration,
+        recession,
+        sm_init,
+        v_init,
+        whc,
+        st_init,
+        col_month,
+        col_rain,
+        col_pet,
+        col_days,
+        out,
+        json,
+    } = cmd
+    else {
+        unreachable!("run_water_balance only takes HydroCommand::WaterBalance");
+    };
+    let mut defaulted = Vec::new();
+    let mut pick = |v: Option<f64>, dflt: f64, name: &'static str| {
+        v.unwrap_or_else(|| {
+            defaulted.push(name);
+            dflt
+        })
+    };
+    let method = match method {
+        WaterBalanceMethod::Mock => Method::Mock,
+        WaterBalanceMethod::Thornthwaite => Method::Thornthwaite,
+    };
+    let (mock, tm) = if method == Method::Mock {
+        let smc = pick(smc, DEFAULT_SMC_MM, "SMC (200 mm)");
+        let mock = MockParams {
+            m_pct: pick(m_pct, DEFAULT_M_PCT, "m (30%)"),
+            smc,
+            infiltration: pick(infiltration, DEFAULT_INFILTRATION, "i (0.4)"),
+            recession: pick(recession, DEFAULT_RECESSION, "k (0.6)"),
+            sm_init: pick(sm_init, smc, "SM_init (= SMC)"),
+            v_init: pick(v_init, DEFAULT_V_INIT_MM, "V_init (100 mm)"),
+        };
+        (
+            mock,
+            TmParams {
+                whc: DEFAULT_WHC_MM,
+                st_init: DEFAULT_WHC_MM,
+            },
+        )
+    } else {
+        let whc = pick(whc, DEFAULT_WHC_MM, "WHC (150 mm)");
+        let tm = TmParams {
+            whc,
+            st_init: pick(st_init, whc, "ST_init (= WHC)"),
+        };
+        let mock = MockParams {
+            m_pct: DEFAULT_M_PCT,
+            smc: DEFAULT_SMC_MM,
+            infiltration: DEFAULT_INFILTRATION,
+            recession: DEFAULT_RECESSION,
+            sm_init: DEFAULT_SMC_MM,
+            v_init: DEFAULT_V_INIT_MM,
+        };
+        (mock, tm)
+    };
+    wb_report::run(&WaterBalanceRun {
+        input,
+        method,
+        area_km2,
+        mock,
+        tm,
+        defaulted,
+        cols: Columns {
+            month: col_month,
+            rain: col_rain,
+            pet: col_pet,
+            days: col_days,
+        },
+        out,
+        json,
+        overwrite: crate::engine::overwrite_enabled(),
+    })
 }
 
 #[cfg(test)]

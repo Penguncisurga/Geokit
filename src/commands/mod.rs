@@ -27,4 +27,7 @@ pub mod survey;
 pub mod toolbox;
 pub mod topo;
 pub mod update;
+pub mod water_balance;
+pub mod water_balance_csv;
+pub mod water_balance_report;
 pub mod webmap;
