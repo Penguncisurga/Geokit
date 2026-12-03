@@ -1455,6 +1455,9 @@ fn build_clean_geojson_geometry(geom: &SimpleGeom) -> Option<Value> {
 }
 
 fn run_eudr_check(opts: EudrOptions) -> Result<()> {
+    if let Some(o) = &opts.out {
+        crate::gis::validate_within_workspace_root(o)?;
+    }
     if !opts.input.is_file() {
         bail!(
             "Input plantation file does not exist: {}",

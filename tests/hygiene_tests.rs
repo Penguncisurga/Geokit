@@ -3968,3 +3968,143 @@ fn test_live_ping_and_doctor_warn_on_bridge_version_mismatch() {
     assert_eq!(v["bridges"]["bridge_version"], serde_json::Value::Null);
     assert_eq!(v["bridges"]["bridge_version_mismatch"], true);
 }
+
+#[test]
+fn test_native_writers_respect_workspace_root_m3_residual() {
+    let root = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    let r = |name: &str| root.path().join(name).to_string_lossy().to_string();
+    let o = |name: &str| outside.path().join(name).to_string_lossy().to_string();
+    fs::write(
+        root.path().join("in.geojson"),
+        r#"{"type":"FeatureCollection","features":[]}"#,
+    )
+    .unwrap();
+
+    let cases: Vec<(&str, Vec<String>, String)> = vec![
+        (
+            "toolbox create",
+            vec![
+                "toolbox".into(),
+                "create".into(),
+                "T".into(),
+                "--out".into(),
+                o("t.pyt"),
+            ],
+            o("t.pyt"),
+        ),
+        (
+            "model ahp --out",
+            vec![
+                "model".into(),
+                "ahp".into(),
+                "--criteria".into(),
+                "A,B".into(),
+                "--pairs".into(),
+                "A:B=2".into(),
+                "--out".into(),
+                o("ahp.md"),
+            ],
+            o("ahp.md"),
+        ),
+        (
+            "gp export-table",
+            vec![
+                "gp".into(),
+                "export-table".into(),
+                r("in.geojson"),
+                "--out".into(),
+                o("t.csv"),
+            ],
+            o("t.csv"),
+        ),
+        (
+            "gp summary --out",
+            vec![
+                "gp".into(),
+                "summary".into(),
+                r("in.geojson"),
+                "--group-by".into(),
+                "K".into(),
+                "--out".into(),
+                o("s.md"),
+            ],
+            o("s.md"),
+        ),
+        (
+            "raster georef --report",
+            vec![
+                "--engine".into(),
+                "gdal".into(),
+                "raster".into(),
+                "georef".into(),
+                r("scan.tif"),
+                "--gcp".into(),
+                r("scan.points"),
+                "--epsg".into(),
+                "32749".into(),
+                "--out".into(),
+                r("geo.tif"),
+                "--report".into(),
+                o("rmse.json"),
+            ],
+            o("rmse.json"),
+        ),
+        (
+            "agri eudr-check --out <dir>",
+            vec![
+                "agri".into(),
+                "eudr-check".into(),
+                r("in.geojson"),
+                "--out".into(),
+                o("eudr"),
+            ],
+            o("eudr"),
+        ),
+        (
+            "init",
+            vec!["init".into(), outside.path().to_string_lossy().to_string()],
+            o("geokit.toml"),
+        ),
+    ];
+    for (label, args, target) in cases {
+        let out = geokit_bin()
+            .args(&args)
+            .env("GEOKIT_WORKSPACE_ROOT", root.path())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{label}: must be refused");
+        assert!(
+            err.contains("outside GEOKIT_WORKSPACE_ROOT"),
+            "{label}: {err}"
+        );
+        assert!(
+            !std::path::Path::new(&target).exists(),
+            "{label}: wrote {target}"
+        );
+    }
+
+    // organize outside the root stays refused (validate_safe_workspace_dir; the new
+    // move_path / move_bundle_atomic checks are defense in depth behind it).
+    let messy = outside.path().join("messy");
+    fs::create_dir_all(&messy).unwrap();
+    fs::write(
+        messy.join("roads.geojson"),
+        r#"{"type":"FeatureCollection","features":[]}"#,
+    )
+    .unwrap();
+    let out = geokit_bin()
+        .args(["organize", messy.to_str().unwrap()])
+        .env("GEOKIT_WORKSPACE_ROOT", root.path())
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "organize outside root must be refused"
+    );
+    assert!(
+        messy.join("roads.geojson").exists(),
+        "organize moved a file outside the root"
+    );
+}

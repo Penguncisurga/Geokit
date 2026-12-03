@@ -115,6 +115,8 @@ pub fn collect_raster_bundle(raster_path: &Path) -> Vec<PathBuf> {
 
 /// Moves a file or directory across directories (handles cross-volume fallback for files).
 pub fn move_path(src: &Path, dst: &Path) -> Result<()> {
+    super::validate_within_workspace_root(src)?;
+    super::validate_within_workspace_root(dst)?;
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create directory {}", parent.display()))?;
@@ -138,6 +140,11 @@ pub fn move_path(src: &Path, dst: &Path) -> Result<()> {
 /// Moves an entire shapefile/raster sidecar bundle transactionally: if any file move fails
 /// mid-bundle, all previously moved files in the bundle are rolled back to their original paths.
 pub fn move_bundle_atomic(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
+    // Refuse the whole bundle up front rather than half-moving it.
+    for (src, dst) in moves {
+        super::validate_within_workspace_root(src)?;
+        super::validate_within_workspace_root(dst)?;
+    }
     let mut completed: Vec<(&Path, &Path)> = Vec::with_capacity(moves.len());
     for (src, dst) in moves {
         if let Err(err) = move_path(src, dst) {

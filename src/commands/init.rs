@@ -11,6 +11,7 @@ pub fn run(path: &Path, force: bool) -> Result<()> {
     }
 
     let target = path.join(CONFIG_FILE_NAME);
+    crate::gis::validate_within_workspace_root(&target)?;
     if target.exists() && !force {
         bail!(
             "{} already exists. Use `--force` to overwrite.",
