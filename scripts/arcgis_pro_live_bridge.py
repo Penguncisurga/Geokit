@@ -263,6 +263,43 @@ def _ensure_group(m, path):
     return parent
 
 
+def _shape_type(lyr):
+    """Geometry type of a feature layer ("Polyline", "Polygon", "Point", ...); "" if unknown."""
+    try:
+        return str(getattr(arcpy.Describe(lyr), "shapeType", "") or "")
+    except Exception:
+        return ""
+
+
+def _class_order(req):
+    """Class names from `classes`, in the order the colors are given."""
+    return [c.strip() for c in str(req.get("classes") or "").split(",") if c.strip()]
+
+
+def _feature_class_rank(item, order):
+    """Sort key for unique-value items: `classes` order first, then hazard rank, then label."""
+    value = item.values[0] if getattr(item, "values", None) else item.label
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else item.label
+    key = str(value)
+    key = key[:-2] if key.endswith(".0") else key
+    if key in order:
+        return (0, order.index(key), "")
+    return (1, HAZARD_RANK.get(str(item.label).lower(), 999), str(item.label))
+
+
+def _style_class_symbol(symbol, rgb, shape, req):
+    """Color one class symbol. On a line symbol `outlineWidth` is the stroke width itself
+    (0 would hide the line), so lines get `width` as their size; points get `size`."""
+    symbol.color = {"RGB": rgb}
+    if shape == "Polyline":
+        symbol.size = float(req.get("width") or 1.4)
+        return
+    if shape in ("Point", "Multipoint"):
+        symbol.size = float(req.get("size") or 7.0)
+    symbol.outlineWidth = float(req.get("outline_width") or 0.0)
+
+
 def _find_layer_exact(m, name):
     """Exact name or long name match only: moving layers must never pick a near-miss."""
     target = (name or "").strip().lower()
@@ -525,20 +562,21 @@ def _handle_request(req):
                     sym.renderer.classificationMethod = "Quantile"
                 sym.renderer.breakCount = int(req.get("classes_count") or 5)
                 cols = _sample_palette(preset, len(sym.renderer.classBreaks), custom_colors)
+                shape = _shape_type(lyr)
                 for i, brk in enumerate(sym.renderer.classBreaks):
-                    brk.symbol.color = {"RGB": cols[i]}
-                    brk.symbol.outlineWidth = float(req.get("outline_width") or 0.0)
+                    _style_class_symbol(brk.symbol, cols[i], shape, req)
             else:
                 sym.updateRenderer("UniqueValueRenderer")
                 sym.renderer.fields = [field]
                 items = []
                 for grp in sym.renderer.groups:
                     items.extend(grp.items)
-                items.sort(key=lambda it: (HAZARD_RANK.get(str(it.label).lower(), 999), str(it.label)))
+                order = _class_order(req)
+                items.sort(key=lambda it: _feature_class_rank(it, order))
                 cols = _sample_palette(preset, len(items), custom_colors, labels=[it.label for it in items])
+                shape = _shape_type(lyr)
                 for i, it in enumerate(items):
-                    it.symbol.color = {"RGB": cols[i]}
-                    it.symbol.outlineWidth = float(req.get("outline_width") or 0.0)
+                    _style_class_symbol(it.symbol, cols[i], shape, req)
             lyr.symbology = sym
         elif lyr.isFeatureLayer:
             sym.updateRenderer("SimpleRenderer")
