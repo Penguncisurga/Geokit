@@ -1001,7 +1001,94 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
     Ok(())
 }
 
-fn append_mcp_audit_log(tool: &str, read_only: bool, is_error: bool, duration_ms: u128) {
+/// ArcPy tool requested through `geokit_gp {action:"run"}` or `geokit_live {action:"run-gp"}`.
+fn requested_gp_tool<'a>(name: &str, args: &'a Value) -> Option<&'a str> {
+    match (name, str_arg(args, "action")) {
+        ("geokit_gp", Some("run")) | ("geokit_live", Some("run-gp")) => str_arg(args, "tool"),
+        _ => None,
+    }
+}
+
+/// Set by the MCP server on every geokit child it spawns, and inherited by grandchildren
+/// (e.g. `pipeline run` steps), so `gp run` / `live run-gp` can enforce S5 themselves.
+pub(crate) const MCP_CHILD_ENV: &str = "GEOKIT_MCP_CHILD";
+
+pub(crate) fn running_under_mcp() -> bool {
+    std::env::var(MCP_CHILD_ENV).is_ok_and(|v| v == "1")
+}
+
+/// A plain ArcPy tool name (`Buffer_analysis`). Anything else is refused for agents:
+/// the runners strip whitespace/control chars before `getattr`, so a padded name could
+/// otherwise slip past the deny-list.
+fn is_plain_gp_tool_name(tool: &str) -> bool {
+    let mut chars = tool.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Audit S5: ArcPy tools that delete data, rewrite it, or run arbitrary Python/SQL.
+/// Matches the base name before the toolbox suffix (`_management`), ignoring case.
+fn is_dangerous_gp_tool(tool: &str) -> bool {
+    let base = tool
+        .split('_')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    [
+        "delete",
+        "remove",
+        "truncate",
+        "calculatefield",
+        "calculatevalue",
+    ]
+    .iter()
+    .any(|p| base.starts_with(p))
+        || base == "importtoolbox"
+        || (base.starts_with("execute") && base.contains("sql"))
+}
+
+fn mcp_allow_run_gp() -> bool {
+    std::env::var("GEOKIT_MCP_ALLOW_RUN_GP")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+/// S5 gate for an ArcPy tool requested by an agent: Err(refusal) if it must not run.
+pub(crate) fn check_gp_tool_for_agent(tool: &str) -> Result<(), String> {
+    if mcp_allow_run_gp() {
+        return Ok(());
+    }
+    if !is_plain_gp_tool_name(tool) {
+        return Err(format!(
+            "Blocked ArcPy tool name {tool:?} over MCP: only plain tool names such as \
+             Buffer_analysis are accepted from agents (audit S5). To allow it anyway, set \
+             GEOKIT_MCP_ALLOW_RUN_GP=1 in the MCP server environment."
+        ));
+    }
+    if is_dangerous_gp_tool(tool) {
+        return Err(dangerous_gp_refusal(tool));
+    }
+    Ok(())
+}
+
+fn dangerous_gp_refusal(tool: &str) -> String {
+    format!(
+        "Blocked ArcPy tool '{tool}' over MCP: tools that delete or rewrite data or run \
+         arbitrary Python/SQL (Delete*, Remove*, Truncate*, ImportToolbox, CalculateField, \
+         CalculateValue, Execute*SQL) are off by default for agents (audit S5). Safer \
+         alternative: geokit_gp action=\"calc-field\" (safe math expressions), or run \
+         `geokit gp run {tool} ...` yourself in a terminal. To allow it over MCP, set \
+         GEOKIT_MCP_ALLOW_RUN_GP=1 in the MCP server environment."
+    )
+}
+
+fn append_mcp_audit_log(
+    tool: &str,
+    gp_tool: Option<&str>,
+    read_only: bool,
+    is_error: bool,
+    duration_ms: u128,
+) {
     let Some(home) = crate::engine::geokit_home_dir() else {
         return;
     };
@@ -1014,13 +1101,16 @@ fn append_mcp_audit_log(tool: &str, read_only: bool, is_error: bool, duration_ms
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let entry = json!({
+    let mut entry = json!({
         "ts_unix": ts,
         "tool": tool,
         "read_only": read_only,
         "is_error": is_error,
         "duration_ms": duration_ms,
     });
+    if let Some(t) = gp_tool {
+        entry["gp_tool"] = json!(t);
+    }
     if let Ok(mut fh) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1033,19 +1123,33 @@ fn append_mcp_audit_log(tool: &str, read_only: bool, is_error: bool, duration_ms
 fn execute_tool(name: &str, args: &Value) -> (String, bool) {
     let started = std::time::Instant::now();
     let read_only = is_readonly_mcp_call(name, args);
+    let gp_tool = requested_gp_tool(name, args);
+    let audit = |is_error: bool| {
+        append_mcp_audit_log(
+            name,
+            gp_tool,
+            read_only,
+            is_error,
+            started.elapsed().as_millis(),
+        )
+    };
     if mcp_readonly_enabled() && !read_only {
         let msg =
             format!("Blocked mutating MCP tool '{name}' because GEOKIT_MCP_READONLY is enabled.");
-        append_mcp_audit_log(name, read_only, true, started.elapsed().as_millis());
+        audit(true);
+        return (msg, true);
+    }
+    if let Some(Err(msg)) = gp_tool.map(check_gp_tool_for_agent) {
+        audit(true);
         return (msg, true);
     }
     if let Err(msg) = validate_mcp_workspace_paths(name, args) {
-        append_mcp_audit_log(name, read_only, true, started.elapsed().as_millis());
+        audit(true);
         return (msg, true);
     }
 
     let (text, is_error) = execute_tool_inner(name, args);
-    append_mcp_audit_log(name, read_only, is_error, started.elapsed().as_millis());
+    audit(is_error);
     (text, is_error)
 }
 
@@ -2334,6 +2438,7 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
     match Command::new(exe)
         .args(&cli_args)
         .env("NO_COLOR", "1")
+        .env(MCP_CHILD_ENV, "1")
         .output()
     {
         Ok(output) => {
@@ -2358,5 +2463,58 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             (combined, !output.status.success())
         }
         Err(e) => (format!("Failed to run geokit: {e}"), true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_dangerous_gp_tool, is_plain_gp_tool_name};
+
+    #[test]
+    fn test_gp_tool_name_must_be_plain_s5() {
+        for t in ["Buffer_analysis", "Slope_sa", "delete"] {
+            assert!(is_plain_gp_tool_name(t), "{t:?} is a plain name");
+        }
+        for t in [
+            "",
+            " Delete_management",
+            "Delete_management ",
+            "\u{1f}Delete_management",
+            "management.Delete",
+            "arcpy.Delete_management",
+            "_Delete",
+            "1Delete",
+            "Dеlete", // Cyrillic 'е'
+        ] {
+            assert!(!is_plain_gp_tool_name(t), "{t:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn test_dangerous_gp_tool_deny_list_s5() {
+        for t in [
+            "Delete_management",
+            "DeleteFeatures",
+            "delete",
+            "RemoveJoin_management",
+            "TruncateTable",
+            "ImportToolbox",
+            "CalculateField_management",
+            "CalculateValue_management",
+            "ExecuteSQL",
+        ] {
+            assert!(is_dangerous_gp_tool(t), "{t} must be blocked");
+        }
+        for t in [
+            "Buffer_analysis",
+            "CalculateGeometryAttributes_management",
+            "Dissolve",
+            "Slope_sa",
+            "Execute",
+            "Select_analysis",
+            "",
+        ] {
+            assert!(!is_dangerous_gp_tool(t), "{t} must not be blocked");
+        }
     }
 }

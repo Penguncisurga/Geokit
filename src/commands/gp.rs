@@ -564,6 +564,12 @@ pub fn run(
     cfg: &GeokitConfig,
     backend: EngineBackend,
 ) -> Result<()> {
+    // S5: also enforced here so a `pipeline run` step started by MCP cannot bypass it.
+    if let GpCommand::Run { tool, .. } = &cmd {
+        if crate::commands::mcp::running_under_mcp() {
+            crate::commands::mcp::check_gp_tool_for_agent(tool).map_err(anyhow::Error::msg)?;
+        }
+    }
     // Layer-1 Preflight checks (fast native validation before spawning Python/GDAL!)
     match &cmd {
         GpCommand::Project { input, out, .. }

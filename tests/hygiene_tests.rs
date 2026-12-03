@@ -3693,3 +3693,197 @@ fn assert_organize_refuses_folder_target(target: &str) {
         "escape folder must not be created"
     );
 }
+
+/// Sends MCP `tools/call` requests to a fresh `geokit mcp` and returns (isError, text) per call.
+/// The child runs inside `home` (an empty temp dir), so if a gate ever regresses, a
+/// tool that slips through can only touch that dir: ArcGIS may be installed locally.
+fn mcp_calls(
+    home: &std::path::Path,
+    envs: &[(&str, &str)],
+    calls: &[serde_json::Value],
+) -> Vec<(bool, String)> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut cmd = geokit_bin();
+    cmd.arg("mcp")
+        .current_dir(home)
+        .env("USERPROFILE", home)
+        .env("HOME", home)
+        .env_remove("GEOKIT_MCP_ALLOW_RUN_GP")
+        .env_remove("GEOKIT_MCP_READONLY")
+        .env_remove("GEOKIT_WORKSPACE_ROOT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let reqs: Vec<String> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, args)| {
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": args
+            })
+            .to_string()
+        })
+        .collect();
+    let writer = std::thread::spawn(move || {
+        for r in reqs {
+            writeln!(stdin, "{r}").unwrap();
+        }
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            (
+                v["result"]["isError"].as_bool().unwrap_or(false),
+                v["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn test_mcp_blocks_dangerous_gp_run_and_allows_opt_in_s5() {
+    use serde_json::json;
+
+    let home = tempdir().unwrap();
+    let ws = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    let outside_shp = outside.path().join("x.shp").to_string_lossy().to_string();
+    let gp = |tool: &str, args: &[&str]| json!({"name": "geokit_gp", "arguments": {"action": "run", "tool": tool, "args": args}});
+    let live = |tool: &str| json!({"name": "geokit_live", "arguments": {"action": "run-gp", "tool": tool, "args": []}});
+
+    // Default: dangerous tools are refused before anything runs, with a way out.
+    // Confined to the empty `home` dir: a regression could only touch that dir.
+    let home_root = [("GEOKIT_WORKSPACE_ROOT", home.path().to_str().unwrap())];
+    let blocked = [
+        gp("Delete_management", &["a.shp"]),
+        live("ImportToolbox"),
+        gp("CalculateField_management", &["a.shp", "F", "x"]),
+        gp("TruncateTable", &["t"]),
+        gp("RemoveJoin_management", &["lyr"]),
+        live("ExecuteSQL"),
+        gp("calculatevalue", &["1"]),
+    ];
+    for (i, (is_err, text)) in mcp_calls(home.path(), &home_root, &blocked)
+        .iter()
+        .enumerate()
+    {
+        assert!(*is_err, "call {i} should be refused: {text}");
+        assert!(
+            text.contains("GEOKIT_MCP_ALLOW_RUN_GP=1") && text.contains("calc-field"),
+            "call {i}: refusal must explain the alternative and the opt-in: {text}"
+        );
+    }
+
+    // Names the runners would still normalise (control chars they strip, module paths)
+    // are refused outright, so the deny-list cannot be dodged by spelling (review HIGH 1).
+    let odd = [
+        gp("\u{1f}Delete_management", &["a.shp"]),
+        gp("Delete_management ", &["a.shp"]),
+        live("management.Delete"),
+    ];
+    for (i, (is_err, text)) in mcp_calls(home.path(), &home_root, &odd).iter().enumerate() {
+        assert!(*is_err, "odd name {i} should be refused: {text}");
+        assert!(
+            text.contains("GEOKIT_MCP_ALLOW_RUN_GP=1"),
+            "odd name {i}: {text}"
+        );
+    }
+
+    // A pipeline step cannot smuggle a denied tool past the gate (review HIGH 2).
+    fs::write(
+        home.path().join("p.toml"),
+        r#"[[steps]]
+name = "rm"
+args = ["gp", "run", "Delete_management", "a.shp"]
+continue_on_error = true
+
+[[steps]]
+name = "live"
+args = ["live", "run-gp", "ImportToolbox"]
+"#,
+    )
+    .unwrap();
+    let res = mcp_calls(
+        home.path(),
+        &home_root,
+        &[json!({"name": "geokit_pipeline", "arguments": {"action": "run", "file": "p.toml"}})],
+    );
+    assert!(
+        res[0].0,
+        "pipeline with a denied step must fail: {:?}",
+        res[0]
+    );
+    assert!(
+        res[0].1.contains("GEOKIT_MCP_ALLOW_RUN_GP=1") && !res[0].1.contains("completed ->"),
+        "pipeline steps must be refused, not run: {:?}",
+        res[0]
+    );
+
+    // Every refused call is audited with the requested ArcPy tool.
+    let log = fs::read_to_string(home.path().join(".geokit/logs/mcp_audit.jsonl")).unwrap();
+    assert!(log.contains(r#""gp_tool":"Delete_management""#), "{log}");
+    assert!(log.contains(r#""gp_tool":"ImportToolbox""#), "{log}");
+
+    // A harmless tool passes the gate (stopped here by workspace confinement instead,
+    // so nothing actually runs).
+    let ws_env = [("GEOKIT_WORKSPACE_ROOT", ws.path().to_str().unwrap())];
+    let res = mcp_calls(
+        home.path(),
+        &ws_env,
+        &[gp(
+            "Buffer_analysis",
+            &[&outside_shp, "out.shp", "10 Meters"],
+        )],
+    );
+    assert!(
+        res[0].0 && !res[0].1.contains("GEOKIT_MCP_ALLOW_RUN_GP"),
+        "{:?}",
+        res[0]
+    );
+
+    // Opt-in skips the deny-list but READONLY and workspace confinement still apply.
+    let res = mcp_calls(
+        home.path(),
+        &[
+            ("GEOKIT_MCP_ALLOW_RUN_GP", "1"),
+            ("GEOKIT_MCP_READONLY", "1"),
+            home_root[0],
+        ],
+        &[gp("Delete_management", &["a.shp"])],
+    );
+    assert!(
+        res[0].0 && res[0].1.contains("GEOKIT_MCP_READONLY"),
+        "{:?}",
+        res[0]
+    );
+    assert!(
+        !res[0].1.contains("GEOKIT_MCP_ALLOW_RUN_GP"),
+        "{:?}",
+        res[0]
+    );
+    let res = mcp_calls(
+        home.path(),
+        &[("GEOKIT_MCP_ALLOW_RUN_GP", "true"), ws_env[0]],
+        &[gp("Delete_management", &[&outside_shp])],
+    );
+    assert!(
+        res[0].0 && !res[0].1.contains("GEOKIT_MCP_ALLOW_RUN_GP"),
+        "{:?}",
+        res[0]
+    );
+}

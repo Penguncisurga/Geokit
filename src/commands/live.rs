@@ -816,6 +816,12 @@ fn resolve_live_add_targets(raw: &Path) -> Result<Vec<PathBuf>> {
 }
 
 pub fn run(cmd: LiveCommand) -> Result<()> {
+    // S5: also enforced here so a `pipeline run` step started by MCP cannot bypass it.
+    if let LiveCommand::RunGp { tool, .. } = &cmd {
+        if crate::commands::mcp::running_under_mcp() {
+            crate::commands::mcp::check_gp_tool_for_agent(tool).map_err(anyhow::Error::msg)?;
+        }
+    }
     let resp = match cmd {
         LiveCommand::InstallAddin { version } => return install_addin(version.as_deref()),
         LiveCommand::InstallProBridge { out } => return install_pro_bridge(out.as_deref()),
