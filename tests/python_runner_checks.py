@@ -1440,6 +1440,89 @@ def check_pro_unique_style_line_width_and_class_order():
     print("[OK] Pro bridge unique/graduated styles: line width, polygon outline, classes order")
 
 
+def check_pro_toolbox_start_reloads_bridge():
+    """`Start GeoKit Live Bridge` must run the bridge file now on disk: after
+    `install-pro-bridge`, a Stop -> Start in the same ArcGIS Pro session kept the old code.
+    The old server is stopped before the reload, so its port is free again."""
+    import tempfile
+    import types
+
+    src = open(os.path.join(ROOT, "src", "commands", "live.rs"), "r", encoding="utf-8").read()
+    start = src.index('let pyt_content = r#"') + len('let pyt_content = r#"')
+    pyt_src = src[start:src.index('"#;', start)]
+
+    bridge_v = """
+VERSION = {v}
+EVENTS = __import__("sys").modules["gk_events"]
+_SERVER = None
+def start_bridge(port=9877):
+    global _SERVER
+    _SERVER = ("v{v}", port)
+    EVENTS.append(("start", VERSION, port))
+def stop_bridge():
+    global _SERVER
+    if _SERVER is not None:
+        EVENTS.append(("stop", VERSION))
+    _SERVER = None
+"""
+
+    class _Param:
+        def __init__(self, value=None, **_kw):
+            self.value = value
+
+    events = []
+    stub_arcpy = types.ModuleType("arcpy")
+    stub_arcpy.Parameter = _Param
+    saved = {k: sys.modules.get(k) for k in ("arcpy", "geokit_pro_bridge", "gk_events")}
+    sys.modules["arcpy"] = stub_arcpy
+    sys.modules["gk_events"] = events
+    sys.modules.pop("geokit_pro_bridge", None)
+    with tempfile.TemporaryDirectory() as tmp:
+        bridge_path = os.path.join(tmp, "geokit_pro_bridge.py")
+        pyt_path = os.path.join(tmp, "GeoKit_Live_Bridge.pyt")
+        with open(pyt_path, "w", encoding="utf-8") as f:
+            f.write(pyt_src)
+        old_path = list(sys.path)
+        try:
+            def write_bridge(v):
+                with open(bridge_path, "w", encoding="utf-8") as f:
+                    f.write(bridge_v.format(v=v))
+                # A new mtime and no stale bytecode, as after a real reinstall.
+                os.utime(bridge_path, (1_000_000 + v, 1_000_000 + v))
+                cache = os.path.join(tmp, "__pycache__")
+                if os.path.isdir(cache):
+                    for name in os.listdir(cache):
+                        os.remove(os.path.join(cache, name))
+
+            ns = {"__file__": pyt_path, "__name__": "gk_pyt"}
+            exec(compile(pyt_src, pyt_path, "exec"), ns)
+            msgs = types.SimpleNamespace(addMessage=lambda _m: None)
+
+            write_bridge(1)
+            ns["StartGeoKitBridge"]().execute([_Param(9878)], msgs)
+            assert events == [("start", 1, 9878)], events
+
+            write_bridge(2)  # install-pro-bridge while Pro keeps running
+            ns["StopGeoKitBridge"]().execute([], msgs)
+            ns["StartGeoKitBridge"]().execute([_Param(9878)], msgs)
+            assert events[1:] == [("stop", 1), ("start", 2, 9878)], \
+                "Start did not load the reinstalled bridge: %s" % events
+
+            # Start while running: the old server is stopped before the new code starts.
+            write_bridge(3)
+            ns["StartGeoKitBridge"]().execute([_Param(None)], msgs)
+            assert events[3:] == [("stop", 2), ("start", 3, 9877)], events
+            assert sys.modules["geokit_pro_bridge"].VERSION == 3
+        finally:
+            sys.path[:] = old_path
+            for k, v in saved.items():
+                if v is not None:
+                    sys.modules[k] = v
+                else:
+                    sys.modules.pop(k, None)
+    print("[OK] Pro toolbox Start reloads the installed bridge and frees the old port first")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -1459,4 +1542,5 @@ if __name__ == "__main__":
     check_n2_gp_arg_absolutize_rules()
     check_pro_layer_fields_off_main_thread()
     check_pro_unique_style_line_width_and_class_order()
+    check_pro_toolbox_start_reloads_bridge()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

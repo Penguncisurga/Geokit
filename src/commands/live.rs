@@ -639,17 +639,28 @@ fn install_pro_bridge(out: Option<&Path>) -> Result<()> {
 
     let pyt_path = target_dir.join("GeoKit_Live_Bridge.pyt");
     let pyt_content = r#"# -*- coding: utf-8 -*-
+import importlib
 import os
 import sys
 import arcpy
 
 
-def _load_bridge():
+def _load_bridge(fresh=False):
+    """The bridge module; with fresh=True, the file now on disk (after `geokit live
+    install-pro-bridge`). The running server belongs to the loaded code, so it is
+    stopped before the reload to free its port."""
     folder = os.path.dirname(os.path.abspath(__file__))
     if folder not in sys.path:
         sys.path.insert(0, folder)
-    import geokit_pro_bridge
-    return geokit_pro_bridge
+    loaded = sys.modules.get("geokit_pro_bridge")
+    if loaded is None:
+        import geokit_pro_bridge
+        return geokit_pro_bridge
+    if fresh:
+        loaded.stop_bridge()
+        importlib.invalidate_caches()
+        return importlib.reload(loaded)
+    return loaded
 
 
 class Toolbox(object):
@@ -678,7 +689,7 @@ class StartGeoKitBridge(object):
 
     def execute(self, parameters, messages):
         port = int(parameters[0].value or 9877)
-        bridge = _load_bridge()
+        bridge = _load_bridge(fresh=True)
         bridge.start_bridge(port=port)
         messages.addMessage(f"[geokit] ArcGIS Pro Live-UI Bridge listening on 127.0.0.1:{port}")
         messages.addMessage("Test from terminal/AI: geokit live ping")

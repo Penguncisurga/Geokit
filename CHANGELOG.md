@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - **Category and Graduated Styles Draw Lines Again in ArcGIS Pro**: `geokit live style --mode unique` (and `graduated`) on a polyline layer in ArcGIS Pro drew nothing, because the bridge set every class symbol's outline width to 0, which on a line symbol is the line width itself. Lines now get `--width` (default 1.4 pt), points get `--size`, and polygons keep `--outline-width`. The class order given in `--classes` now decides which `--colors` each class gets, as it already did for rasters and in ArcMap; before, classes were sorted by name, so colors could land on the wrong class. Layer manifests (`live add-manifest`) with these styles are fixed too. **Reinstall the Pro bridge** (`geokit live install-pro-bridge`) and restart it in ArcGIS Pro to get the fix.
+- **`Start GeoKit Live Bridge` Loads a Reinstalled Bridge**: After `geokit live install-pro-bridge`, running Stop and then Start from the GeoKit toolbox in the same ArcGIS Pro session kept running the old bridge code. Start now stops the running bridge, reloads the bridge file from disk, and starts it again, so a reinstall takes effect without restarting Pro. Running Start while the bridge is already running restarts it. After installing this version once, refresh the toolbox in the Catalog pane (or restart Pro) so Pro picks up the new toolbox.
 
 ## [2.19.1] - 2026-12-04
 
