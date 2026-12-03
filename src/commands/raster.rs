@@ -784,6 +784,9 @@ pub fn run(
             out,
             report,
         } => {
+            if let Some(r) = report.as_deref() {
+                crate::gis::validate_within_workspace_root(r)?;
+            }
             if !input.is_file() {
                 bail!("Input raster file does not exist: {}", input.display());
             }

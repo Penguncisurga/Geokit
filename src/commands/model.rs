@@ -668,6 +668,9 @@ pub fn run(cmd: ModelCommand) -> Result<()> {
             strict,
             json: json_out,
         } => {
+            if let Some(o) = out.as_deref() {
+                crate::gis::validate_within_workspace_root(o)?;
+            }
             let parsed_criteria: Option<Vec<String>> = criteria.as_deref().map(|s| {
                 s.split(',')
                     .map(|x| x.trim().to_string())

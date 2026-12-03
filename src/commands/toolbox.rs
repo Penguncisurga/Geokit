@@ -294,6 +294,7 @@ pub fn run(cmd: ToolboxCommand) -> Result<()> {
                 out.with_extension("pyt")
             };
 
+            crate::gis::validate_within_workspace_root(&dst)?;
             if dst.exists() && !force {
                 bail!(
                     "{} already exists. Use `--force` to overwrite.",

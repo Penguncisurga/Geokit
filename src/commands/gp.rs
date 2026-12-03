@@ -1493,6 +1493,7 @@ fn csv_escape_cell(s: &str) -> String {
 }
 
 fn run_native_export_table(input: &Path, out: &Path) -> Result<()> {
+    crate::gis::validate_within_workspace_root(out)?;
     use colored::Colorize;
     use serde_json::Value;
 
@@ -1590,6 +1591,9 @@ fn run_native_summary(
     use serde_json::{json, Map, Value};
     use std::collections::BTreeMap;
 
+    if let Some(o) = out {
+        crate::gis::validate_within_workspace_root(o)?;
+    }
     if !input.is_file() {
         bail!("Input dataset does not exist: {}", input.display());
     }
