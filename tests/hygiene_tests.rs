@@ -4309,3 +4309,55 @@ fn test_live_add_manifest_sends_tree_bottom_up_with_top_inserts() {
     assert_eq!(reqs[8]["mode"], "unique");
     assert_eq!(reqs[8]["field"], "Value");
 }
+
+#[test]
+fn test_mcp_toc_layer_names_pass_root_gate_but_add_layer_paths_do_not_r2() {
+    use serde_json::json;
+    // cwd (`home`) is outside the workspace root, as for an MCP server started from a client.
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let (port, rx) = spawn_recording_bridge(json!({"ok": true, "name": "Layer"}), 1);
+    let port_s = port.to_string();
+    let envs = [
+        ("GEOKIT_WORKSPACE_ROOT", root.path().to_str().unwrap()),
+        ("GEOKIT_LIVE_PORT", port_s.as_str()),
+    ];
+    // Never created: `map` refuses a missing .aprx before ArcPy could start.
+    let aprx = root.path().join("peta.aprx");
+    let outside_shp = home.path().join("jalan.shp");
+    let group_layer = r"Grup\Layer";
+    let res = mcp_calls(
+        home.path(),
+        &envs,
+        &[
+            json!({"name": "geokit_live",
+                   "arguments": {"action": "layer-info", "layer": group_layer}}),
+            json!({"name": "geokit_map_links",
+                   "arguments": {"action": "style", "input": aprx, "layer": group_layer,
+                                 "field": "KELAS"}}),
+            json!({"name": "geokit_map_links",
+                   "arguments": {"action": "add-layer", "input": aprx, "layer": outside_shp}}),
+            // Relative, without a separator: resolved against the cwd, so outside the root too.
+            json!({"name": "geokit_map_links",
+                   "arguments": {"action": "add-layer", "input": aprx, "layer": "jalan.shp"}}),
+        ],
+    );
+    assert_eq!(res.len(), 4, "{res:?}");
+    for (i, (_, text)) in res[..2].iter().enumerate() {
+        assert!(
+            !text.contains("GEOKIT_WORKSPACE_ROOT"),
+            "TOC layer name #{i} was refused by the root gate: {text}"
+        );
+    }
+    let req = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("layer-info reached the bridge");
+    assert_eq!(req["action"], "layer_info");
+    assert_eq!(req["layer"], group_layer);
+    for (i, (is_error, text)) in res[2..].iter().enumerate() {
+        assert!(
+            *is_error && text.contains("outside GEOKIT_WORKSPACE_ROOT"),
+            "add-layer path #{i} outside the root must be refused: {text}"
+        );
+    }
+}

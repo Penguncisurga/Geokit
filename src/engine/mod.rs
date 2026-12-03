@@ -51,6 +51,14 @@ pub fn quiet_enabled() -> bool {
             .unwrap_or(false)
 }
 
+/// Whether a payload's `layer` must be confined to `GEOKIT_WORKSPACE_ROOT` (audit R2). For
+/// `map_style` it is a layer name matched inside the .aprx, never opened as a file, so a group
+/// name such as `Grup\Layer` must not be refused. Other payloads (`map_add_layer` sends an
+/// absolute dataset path) are confined whenever the value is an explicit path.
+fn payload_layer_is_path(action: Option<&str>, layer: &str) -> bool {
+    action != Some("map_style") && crate::gis::is_explicit_path_arg(layer)
+}
+
 fn enrich_payload<T: Serialize>(payload: &T) -> Result<Value> {
     let mut val = serde_json::to_value(payload)?;
     if let Some(obj) = val.as_object_mut() {
@@ -98,8 +106,9 @@ fn enrich_payload<T: Serialize>(payload: &T) -> Result<Value> {
                     }
                 }
             }
+            let action = obj.get("action").and_then(|v| v.as_str());
             if let Some(layer_val) = obj.get("layer").and_then(|v| v.as_str()) {
-                if crate::gis::is_explicit_path_arg(layer_val) {
+                if payload_layer_is_path(action, layer_val) {
                     crate::gis::validate_within_workspace_root(Path::new(layer_val.trim()))?;
                 }
             }
@@ -936,6 +945,23 @@ pub fn run_arcmap_job<T: Serialize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_style_layer_is_a_toc_name_not_a_path_r2() {
+        // `map style` matches `layer` against layer names in the .aprx: never a file.
+        assert!(!payload_layer_is_path(Some("map_style"), r"Grup\Layer"));
+        assert!(!payload_layer_is_path(
+            Some("map_style"),
+            "02 Turunan/Indeks"
+        ));
+        // `map add-layer` sends the absolute dataset path: still confined.
+        assert!(payload_layer_is_path(
+            Some("map_add_layer"),
+            r"D:\luar\jalan.shp"
+        ));
+        assert!(payload_layer_is_path(None, r"..\jalan.shp"));
+        assert!(!payload_layer_is_path(Some("map_add_layer"), "Jalan"));
+    }
 
     #[test]
     fn test_local_token_is_random_hex_s3() {

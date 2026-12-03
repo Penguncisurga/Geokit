@@ -955,12 +955,14 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
             }
         }
     }
-    // Validate `layer` when it looks like a filesystem path (e.g. map add-layer or live add)
-    if let Some(lyr) = str_arg(args, "layer") {
-        if lyr.contains('\\') || lyr.contains('/') || lyr.contains("..") {
-            if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(lyr)) {
-                return Err(e.to_string());
-            }
+    // `layer` is a TOC layer name for geokit_live and `map style` (`Grup\Layer` is a group
+    // path in the Contents pane, not a file: audit R2); everywhere else, e.g. `map add-layer`,
+    // it is a dataset path, confined even without a separator (`jalan.shp` resolves to the cwd).
+    let layer_is_toc_name = tool_name == "geokit_live"
+        || (tool_name == "geokit_map_links" && str_arg(args, "action") == Some("style"));
+    if let Some(lyr) = str_arg(args, "layer").filter(|_| !layer_is_toc_name) {
+        if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(lyr)) {
+            return Err(e.to_string());
         }
     }
     // Validate comma-separated path strings (e.g. `rasters`, or `inputs` in weighted-sum "a.tif:0.5,b.tif:0.5")
