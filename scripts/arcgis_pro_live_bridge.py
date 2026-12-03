@@ -219,7 +219,7 @@ def _find_layer(m, name):
     partial = None
     for lyr in m.listLayers():
         ln = (lyr.name or "").lower()
-        if ln == target:
+        if ln == target or (lyr.longName or "").lower() == target:
             exact = lyr
             break
         if target in ln and partial is None:
@@ -264,12 +264,12 @@ def _find_layer_exact(m, name):
     return None
 
 
-def _move_into_group(m, lyr, grp):
+def _move_into_group(m, lyr, grp, position="BOTTOM"):
     """addLayerToGroup adds a copy, so remove the original afterwards."""
     if lyr.longName == grp.longName or grp.longName.lower().startswith(lyr.longName.lower() + "\\"):
         raise ValueError("Cannot move group '%s' into itself." % lyr.longName)
     name = lyr.name
-    m.addLayerToGroup(grp, lyr, "BOTTOM")
+    m.addLayerToGroup(grp, lyr, position)
     m.removeLayer(lyr)
     for sub in grp.listLayers():
         if sub.name == name and (sub.longName or "").lower() == (grp.longName + "\\" + name).lower():
@@ -364,12 +364,20 @@ def _handle_request(req):
         else:
             lyr = m.addDataFromPath(path)
         if grp is not None:
-            lyr = _move_into_group(m, lyr, grp)
+            pos = "TOP" if (req.get("position") or "").lower() == "top" else "BOTTOM"
+            lyr = _move_into_group(m, lyr, grp, pos)
+        if (req.get("name") or "").strip():
+            lyr.name = req["name"].strip()
+        if req.get("visible") is not None:
+            lyr.visible = bool(req["visible"])
+        if grp is not None:
             return {"ok": True, "added": lyr.name, "group": grp.longName, "path": path}
         return {"ok": True, "added": lyr.name, "path": path}
 
     if action == "group_layers":
         grp = _ensure_group(m, req.get("group", ""))
+        if req.get("visible") is not None:
+            grp.visible = bool(req["visible"])
         moved, missing = [], []
         for name in req.get("layers") or []:
             lyr = _find_layer_exact(m, name)

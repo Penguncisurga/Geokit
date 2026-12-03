@@ -57,6 +57,14 @@ pub enum LiveCommand {
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
+    /// Load a whole layer tree (groups, order, names, visibility, styles) from a .json/.toml manifest
+    AddManifest {
+        /// Manifest file; items are listed top to bottom as in the Contents pane, and relative
+        /// paths start from the manifest's folder (or its `base_dir`)
+        manifest: PathBuf,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
     /// Create a group layer (nest with `/`) and optionally move existing layers into it
     Group {
         /// Group path, e.g. "05 Hasil" or "02 Turunan/Indeks Satelit"
@@ -385,7 +393,7 @@ pub enum LiveCommand {
     },
 }
 
-fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
+pub(crate) fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
     send_live_request_with_timeout(port, payload, None)
 }
 
@@ -784,7 +792,7 @@ fn is_live_addable_file(path: &Path) -> bool {
 /// - Supports `.gdb\feature_class` virtual paths
 /// - Auto-completes missing `.shp`/`.tif`/`.lyr` extensions when omitted
 /// - Scans directories recursively for addable GIS layers (`.shp`, `.tif`, `.lyr`, etc.)
-fn resolve_live_add_targets(raw: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn resolve_live_add_targets(raw: &Path) -> Result<Vec<PathBuf>> {
     let path = normalize_explorer_path(raw);
     if path != raw {
         eprintln!(
@@ -930,6 +938,9 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
                     "errors": errors,
                 })
             }
+        }
+        LiveCommand::AddManifest { manifest, port } => {
+            crate::commands::live_manifest::run(&manifest, port)?
         }
         LiveCommand::Group {
             group,

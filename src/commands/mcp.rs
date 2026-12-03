@@ -453,7 +453,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_live",
-            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge).",
+            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, add-manifest layer trees, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -472,6 +472,7 @@ fn tool_definitions() -> Value {
                             "rename",
                             "order",
                             "group",
+                            "add-manifest",
                             "layout",
                             "labels",
                             "zoom",
@@ -487,7 +488,7 @@ fn tool_definitions() -> Value {
                             "install-pro-bridge"
                         ]
                     },
-                    "path": { "type": "string", "description": "Dataset path or folder (for add)" },
+                    "path": { "type": "string", "description": "Dataset path or folder (for add), or the .json/.toml layer-tree manifest (for add-manifest)" },
                     "group": { "type": "string", "description": "Group layer path, nested with '/' e.g. '02 Turunan/Indeks Satelit' (for group; for add puts the new layer in it). Created if missing in ArcGIS Pro; ArcMap needs it to exist" },
                     "layers": { "type": "array", "items": { "type": "string" }, "description": "Exact TOC layer names to move into the group (for group)" },
                     "layer": { "type": "string", "description": "Layer name in ArcMap TOC" },

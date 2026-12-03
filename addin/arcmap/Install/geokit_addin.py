@@ -249,12 +249,17 @@ def _handle_command_on_ui_thread(req):
                 arcpy.env.addOutputsToMap = prev_add
         else:
             lyr = arcpy.mapping.Layer(path)
+        if (req.get("name") or "").strip():
+            lyr.name = req["name"].strip()
+        if req.get("visible") is not None:
+            lyr.visible = bool(req["visible"])
         group_path = (req.get("group") or "").strip()
         if group_path:
             grp = _find_group_layer(mxd, df, group_path)
             if grp is None:
                 return {"ok": False, "error": _NO_GROUP_HINT % group_path}
-            arcpy.mapping.AddLayerToGroup(df, grp, lyr, "BOTTOM")
+            gpos = "TOP" if (req.get("position") or "").lower() == "top" else "BOTTOM"
+            arcpy.mapping.AddLayerToGroup(df, grp, lyr, gpos)
             _force_refresh()
             return {"ok": True, "added": lyr.name, "group": grp.longName, "path": path}
         pos = (req.get("position") or "TOP").upper()
@@ -267,6 +272,8 @@ def _handle_command_on_ui_thread(req):
         grp = _find_group_layer(mxd, df, group_path)
         if grp is None:
             return {"ok": False, "error": _NO_GROUP_HINT % group_path}
+        if req.get("visible") is not None:
+            grp.visible = bool(req["visible"])
         moved, missing = [], []
         for name in req.get("layers") or []:
             lyr = _find_layer_exact(mxd, df, name)

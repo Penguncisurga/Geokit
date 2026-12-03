@@ -4221,3 +4221,91 @@ fn test_live_add_into_group_and_group_layers_requests() {
     assert_eq!(req["action"], "add_layer");
     assert_eq!(req["group"], "02 Turunan");
 }
+
+#[test]
+fn test_live_add_manifest_sends_tree_bottom_up_with_top_inserts() {
+    let home = tempdir().unwrap();
+    let data = home.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    for f in ["a.tif", "b.tif", "c.tif", "d.tif"] {
+        std::fs::write(data.join(f), b"x").unwrap();
+    }
+    let manifest = home.path().join("peta.json");
+    std::fs::write(
+        &manifest,
+        serde_json::json!({
+            "layers": [
+                { "group": "05 Hasil", "visible": true, "layers": [
+                    { "path": "data/a.tif", "name": "A", "style": { "mode": "unique", "field": "Value" } },
+                    { "path": "data/b.tif" }
+                ]},
+                { "group": "00 Batas", "layers": [
+                    { "group": "Sub", "layers": [ { "path": "data/c.tif" } ] }
+                ]},
+                { "path": "data/d.tif", "visible": false }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let (port, rx) = spawn_recording_bridge(serde_json::json!({"ok": true}), 9);
+    let out = geokit_bin()
+        .args(["live", "add-manifest"])
+        .arg(&manifest)
+        .args(["--port", &port.to_string()])
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let reqs: Vec<serde_json::Value> = (0..9)
+        .map(|_| {
+            rx.recv_timeout(std::time::Duration::from_secs(10))
+                .expect("request")
+        })
+        .collect();
+    let summary: Vec<String> = reqs
+        .iter()
+        .map(|r| {
+            let path = r["path"].as_str().map(|p| {
+                std::path::Path::new(p)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            });
+            format!(
+                "{} {} {}",
+                r["action"].as_str().unwrap(),
+                r["group"].as_str().or(r["layer"].as_str()).unwrap_or("-"),
+                path.unwrap_or_else(|| "-".into())
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            "add_layer - d.tif",
+            "order_layer d.tif -",
+            "group_layers 00 Batas -",
+            "group_layers 00 Batas/Sub -",
+            "add_layer 00 Batas/Sub c.tif",
+            "group_layers 05 Hasil -",
+            "add_layer 05 Hasil b.tif",
+            "add_layer 05 Hasil a.tif",
+            r"style_layer 05 Hasil\A -",
+        ]
+    );
+    // Inserts into groups go to the top, so bottom-up processing keeps the file order.
+    assert_eq!(reqs[4]["position"], "top");
+    assert_eq!(reqs[0]["visible"], false);
+    assert_eq!(reqs[5]["visible"], true);
+    assert_eq!(reqs[7]["name"], "A");
+    assert_eq!(reqs[8]["mode"], "unique");
+    assert_eq!(reqs[8]["field"], "Value");
+}

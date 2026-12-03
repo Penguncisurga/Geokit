@@ -12,6 +12,7 @@ pub mod hydro;
 pub mod init;
 pub mod layout;
 pub mod live;
+pub mod live_manifest;
 pub mod map;
 pub mod mcp;
 pub mod model;
