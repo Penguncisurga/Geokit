@@ -956,10 +956,13 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         }
     }
     // `layer` is a TOC layer name for geokit_live and `map style` (`Grup\Layer` is a group
-    // path in the Contents pane, not a file: audit R2); everywhere else, e.g. `map add-layer`,
-    // it is a dataset path, confined even without a separator (`jalan.shp` resolves to the cwd).
-    let layer_is_toc_name = tool_name == "geokit_live"
-        || (tool_name == "geokit_map_links" && str_arg(args, "action") == Some("style"));
+    // path in the Contents pane, not a file: audit R2). Everywhere else it is a dataset path,
+    // confined even without a separator (`jalan.shp` resolves to the cwd): `map add-layer`, and
+    // `live add` / `add-manifest`, whose positional file arg the dispatch fills from `layer`.
+    let action = str_arg(args, "action");
+    let layer_is_toc_name = (tool_name == "geokit_live"
+        && !matches!(action, Some("add" | "add-manifest")))
+        || (tool_name == "geokit_map_links" && action == Some("style"));
     if let Some(lyr) = str_arg(args, "layer").filter(|_| !layer_is_toc_name) {
         if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(lyr)) {
             return Err(e.to_string());

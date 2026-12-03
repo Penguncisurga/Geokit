@@ -792,7 +792,19 @@ fn is_live_addable_file(path: &Path) -> bool {
 /// - Supports `.gdb\feature_class` virtual paths
 /// - Auto-completes missing `.shp`/`.tif`/`.lyr` extensions when omitted
 /// - Scans directories recursively for addable GIS layers (`.shp`, `.tif`, `.lyr`, etc.)
+///
+/// With `GEOKIT_WORKSPACE_ROOT` set, the path and every layer found are confined to the root,
+/// whoever passed them (CLI, an MCP child, or a manifest item).
 pub(crate) fn resolve_live_add_targets(raw: &Path) -> Result<Vec<PathBuf>> {
+    crate::gis::validate_within_workspace_root(&normalize_explorer_path(raw))?;
+    let targets = resolve_live_add_targets_unchecked(raw)?;
+    for t in &targets {
+        crate::gis::validate_within_workspace_root(t)?;
+    }
+    Ok(targets)
+}
+
+fn resolve_live_add_targets_unchecked(raw: &Path) -> Result<Vec<PathBuf>> {
     let path = normalize_explorer_path(raw);
     if path != raw {
         eprintln!(
@@ -1148,10 +1160,17 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
                 "north_style": north_style,
             }),
         )?,
-        LiveCommand::RunGp { tool, args, port } => send_live_request(
-            port,
-            &json!({ "action": "run_gp", "tool": tool, "args": args, "add_to_map": true }),
-        )?,
+        LiveCommand::RunGp { tool, args, port } => {
+            // Same confinement as `gp run` gets in the engine's enrich_payload: the MCP gate only
+            // sees its `args` array, while `layer`/`pattern` also land here positionally.
+            for a in args.iter().filter(|a| crate::gis::is_path_like_arg(a)) {
+                crate::gis::validate_within_workspace_root(Path::new(a.trim()))?;
+            }
+            send_live_request(
+                port,
+                &json!({ "action": "run_gp", "tool": tool, "args": args, "add_to_map": true }),
+            )?
+        }
         LiveCommand::Atlas {
             layer,
             field,

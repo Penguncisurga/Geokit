@@ -4361,3 +4361,149 @@ fn test_mcp_toc_layer_names_pass_root_gate_but_add_layer_paths_do_not_r2() {
         );
     }
 }
+
+#[test]
+fn test_mcp_live_add_paths_stay_inside_root_r2_followup() {
+    use serde_json::json;
+    // cwd (`home`) is outside the root. Every bridge request goes to the recording mock on
+    // GEOKIT_LIVE_PORT, never to a real ArcMap/Pro, and is checked afterwards.
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let outside_shp = home.path().join("luar.shp");
+    fs::write(&outside_shp, b"x").unwrap();
+    let inside_shp = root.path().join("dalam.shp");
+    fs::write(&inside_shp, b"x").unwrap();
+    let outside_manifest = home.path().join("luar.json");
+    fs::write(
+        &outside_manifest,
+        json!({ "layers": [{ "path": outside_shp }] }).to_string(),
+    )
+    .unwrap();
+    // A manifest inside the root whose items point outside it: absolute, and `..` relative.
+    let home_name = home.path().file_name().unwrap().to_str().unwrap();
+    let sneaky_manifest = root.path().join("peta.json");
+    fs::write(
+        &sneaky_manifest,
+        json!({ "layers": [
+            { "path": outside_shp },
+            { "path": format!("../{home_name}/luar.shp") },
+        ] })
+        .to_string(),
+    )
+    .unwrap();
+
+    let (port, rx) = spawn_recording_bridge(json!({"ok": true, "added": "x"}), 16);
+    let port_s = port.to_string();
+    let envs = [
+        ("GEOKIT_WORKSPACE_ROOT", root.path().to_str().unwrap()),
+        ("GEOKIT_LIVE_PORT", port_s.as_str()),
+    ];
+    let live =
+        |arguments: serde_json::Value| json!({"name": "geokit_live", "arguments": arguments});
+    let group_layer = r"Grup\Layer";
+    let res = mcp_calls(
+        home.path(),
+        &envs,
+        &[
+            // 0-3: paths outside the root, smuggled in as the positional arg
+            live(json!({"action": "add", "layer": outside_shp})),
+            live(json!({"action": "add-manifest", "layer": outside_manifest})),
+            live(json!({"action": "add", "pattern": outside_shp})),
+            // 3: a manifest inside the root whose items point outside it
+            live(json!({"action": "add-manifest", "path": sneaky_manifest})),
+            // 4: control, a dataset inside the root still loads
+            live(json!({"action": "add", "path": inside_shp})),
+            // 5-7: TOC layer names inside a group still pass the gate
+            live(json!({"action": "layer-info", "layer": group_layer})),
+            live(json!({"action": "style", "layer": group_layer})),
+            live(json!({"action": "visible", "layer": group_layer, "show": false})),
+        ],
+    );
+    assert_eq!(res.len(), 8, "{res:?}");
+    for (i, (is_error, text)) in res[..4].iter().enumerate() {
+        assert!(
+            *is_error && text.contains("outside GEOKIT_WORKSPACE_ROOT"),
+            "call #{i}: a path outside the root must be refused: {text}"
+        );
+    }
+    for (i, (is_error, text)) in res[4..].iter().enumerate() {
+        assert!(
+            !*is_error && !text.contains("GEOKIT_WORKSPACE_ROOT"),
+            "call #{}: must pass the root gate: {text}",
+            i + 4
+        );
+    }
+    let reqs: Vec<serde_json::Value> = rx.try_iter().collect();
+    let outside = home.path().to_string_lossy().to_ascii_lowercase();
+    for r in &reqs {
+        let path = r["path"].as_str().unwrap_or_default().to_ascii_lowercase();
+        assert!(
+            !path.starts_with(&outside),
+            "the bridge was asked to load data outside the root: {r}"
+        );
+    }
+    let actions: Vec<&str> = reqs.iter().filter_map(|r| r["action"].as_str()).collect();
+    assert_eq!(
+        actions,
+        ["add_layer", "layer_info", "style_layer", "set_visibility"],
+        "{reqs:?}"
+    );
+}
+
+#[test]
+fn test_mcp_live_run_gp_args_cannot_be_smuggled_past_root_r2_followup() {
+    use serde_json::json;
+    // The dispatch passes `layer` and `pattern` positionally before `tool` / `args`, so for
+    // run-gp they become the tool name or GP arguments that the MCP `args` check never sees.
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let outside_shp = home.path().join("luar.shp");
+    let inside_out = root.path().join("buf.shp");
+    let (port, rx) = spawn_recording_bridge(json!({"ok": true}), 4);
+    let port_s = port.to_string();
+    let envs = [
+        ("GEOKIT_WORKSPACE_ROOT", root.path().to_str().unwrap()),
+        ("GEOKIT_LIVE_PORT", port_s.as_str()),
+    ];
+    let run_gp = |extra: serde_json::Value| {
+        let mut a = json!({"action": "run-gp"});
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"name": "geokit_live", "arguments": a})
+    };
+    let res = mcp_calls(
+        home.path(),
+        &envs,
+        &[
+            run_gp(json!({"layer": "Buffer_analysis", "pattern": outside_shp,
+                          "args": [inside_out, "10 Meters"]})),
+            run_gp(json!({"layer": "Buffer_analysis",
+                          "args": [outside_shp, inside_out, "10 Meters"]})),
+            // S5 still applies to a tool name smuggled in through `layer`.
+            run_gp(json!({"layer": "Delete_management", "args": [inside_out]})),
+            // control: everything inside the root
+            run_gp(json!({"tool": "Buffer_analysis", "args": [inside_out, "10 Meters"]})),
+        ],
+    );
+    assert_eq!(res.len(), 4, "{res:?}");
+    for (i, (is_error, text)) in res[..2].iter().enumerate() {
+        assert!(
+            *is_error && text.contains("outside GEOKIT_WORKSPACE_ROOT"),
+            "call #{i}: a GP arg outside the root must be refused: {text}"
+        );
+    }
+    assert!(
+        res[2].0 && res[2].1.contains("Blocked ArcPy tool"),
+        "{:?}",
+        res[2]
+    );
+    assert!(!res[3].0, "control must run: {:?}", res[3]);
+    let reqs: Vec<serde_json::Value> = rx.try_iter().collect();
+    assert_eq!(
+        reqs.len(),
+        1,
+        "only the control may reach the bridge: {reqs:?}"
+    );
+    assert_eq!(reqs[0]["tool"], "Buffer_analysis");
+}

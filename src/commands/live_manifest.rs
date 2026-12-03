@@ -232,6 +232,8 @@ impl Loader<'_> {
 }
 
 pub(crate) fn run(file: &Path, port: u16) -> Result<Value> {
+    // Item paths are confined too, in resolve_live_add_targets.
+    crate::gis::validate_within_workspace_root(file)?;
     let manifest = parse_manifest(file)?;
     let manifest_dir = file
         .canonicalize()
