@@ -9,6 +9,27 @@ use crate::gis::bundle::{
 use crate::gis::scanner::{is_gdb_dir, scan_directory};
 use crate::gis::{validate_safe_workspace_dir, GisCategory};
 
+/// Returns `true` if `stem` matches a Windows reserved DOS device name per Microsoft Learn
+/// "Naming Files, Paths, and Namespaces"
+/// (https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file):
+/// CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9, and the superscript variants COM¹/²/³, LPT¹/²/³.
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    if let Some(rest) = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"))
+    {
+        let mut chars = rest.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next()) {
+            return matches!(ch, '1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}');
+        }
+    }
+    false
+}
+
 fn validate_relative_folder_name(name: &str) -> Result<()> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -24,16 +45,63 @@ fn validate_relative_folder_name(name: &str) -> Result<()> {
             name
         );
     }
+    let mut has_normal = false;
     for comp in p.components() {
         match comp {
-            Component::Normal(_) => {}
-            Component::CurDir => {}
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {
+                bail!(
+                    "Invalid [folders] target '{}' in geokit.toml: current-directory '.' segments are not allowed.",
+                    name
+                );
+            }
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 bail!(
                     "Invalid [folders] target '{}' in geokit.toml: path traversal outside target folder is not allowed.",
                     name
                 );
             }
+        }
+    }
+    if !has_normal {
+        bail!(
+            "Invalid [folders] target '{}' in geokit.toml: folder name must contain at least one path segment.",
+            name
+        );
+    }
+    // Inspect raw segments (before outer trim too, since `run()` joins `folders.name_for(cat)`
+    // verbatim) because `Path::components()` normalizes away trailing `/.` and does not reject
+    // Windows-forbidden trailing spaces/periods or DOS device names.
+    for seg in name.replace('\\', "/").split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." {
+            bail!(
+                "Invalid [folders] target '{}' in geokit.toml: current-directory '.' segments are not allowed.",
+                name
+            );
+        }
+        // Per Microsoft Learn, Win32 treats a reserved name followed by any extension or trailing
+        // spaces/periods as the device itself, and forbids trailing spaces or periods in names.
+        let stem = seg
+            .trim_end_matches([' ', '.'])
+            .split('.')
+            .next()
+            .unwrap_or("");
+        if is_windows_reserved_device_name(stem) {
+            bail!(
+                "Invalid [folders] target '{}' in geokit.toml: Windows reserved device name '{}' is not allowed.",
+                name,
+                seg
+            );
+        }
+        if seg.ends_with(' ') || seg.ends_with('.') {
+            bail!(
+                "Invalid [folders] target '{}' in geokit.toml: folder segment '{}' cannot end with a space or period on Windows.",
+                name,
+                seg
+            );
         }
     }
     Ok(())
