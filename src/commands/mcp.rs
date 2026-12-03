@@ -1009,12 +1009,27 @@ fn requested_gp_tool<'a>(name: &str, args: &'a Value) -> Option<&'a str> {
     }
 }
 
+/// Set by the MCP server on every geokit child it spawns, and inherited by grandchildren
+/// (e.g. `pipeline run` steps), so `gp run` / `live run-gp` can enforce S5 themselves.
+pub(crate) const MCP_CHILD_ENV: &str = "GEOKIT_MCP_CHILD";
+
+pub(crate) fn running_under_mcp() -> bool {
+    std::env::var(MCP_CHILD_ENV).is_ok_and(|v| v == "1")
+}
+
+/// A plain ArcPy tool name (`Buffer_analysis`). Anything else is refused for agents:
+/// the runners strip whitespace/control chars before `getattr`, so a padded name could
+/// otherwise slip past the deny-list.
+fn is_plain_gp_tool_name(tool: &str) -> bool {
+    let mut chars = tool.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Audit S5: ArcPy tools that delete data, rewrite it, or run arbitrary Python/SQL.
-/// Matches the base name, ignoring case, a module prefix (`management.`) and the
-/// toolbox suffix (`_management`).
+/// Matches the base name before the toolbox suffix (`_management`), ignoring case.
 fn is_dangerous_gp_tool(tool: &str) -> bool {
-    let base = tool.trim().rsplit('.').next().unwrap_or_default();
-    let base = base
+    let base = tool
         .split('_')
         .next()
         .unwrap_or_default()
@@ -1036,6 +1051,24 @@ fn mcp_allow_run_gp() -> bool {
     std::env::var("GEOKIT_MCP_ALLOW_RUN_GP")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
+}
+
+/// S5 gate for an ArcPy tool requested by an agent: Err(refusal) if it must not run.
+pub(crate) fn check_gp_tool_for_agent(tool: &str) -> Result<(), String> {
+    if mcp_allow_run_gp() {
+        return Ok(());
+    }
+    if !is_plain_gp_tool_name(tool) {
+        return Err(format!(
+            "Blocked ArcPy tool name {tool:?} over MCP: only plain tool names such as \
+             Buffer_analysis are accepted from agents (audit S5). To allow it anyway, set \
+             GEOKIT_MCP_ALLOW_RUN_GP=1 in the MCP server environment."
+        ));
+    }
+    if is_dangerous_gp_tool(tool) {
+        return Err(dangerous_gp_refusal(tool));
+    }
+    Ok(())
 }
 
 fn dangerous_gp_refusal(tool: &str) -> String {
@@ -1106,9 +1139,9 @@ fn execute_tool(name: &str, args: &Value) -> (String, bool) {
         audit(true);
         return (msg, true);
     }
-    if let Some(tool) = gp_tool.filter(|t| is_dangerous_gp_tool(t) && !mcp_allow_run_gp()) {
+    if let Some(Err(msg)) = gp_tool.map(check_gp_tool_for_agent) {
         audit(true);
-        return (dangerous_gp_refusal(tool), true);
+        return (msg, true);
     }
     if let Err(msg) = validate_mcp_workspace_paths(name, args) {
         audit(true);
@@ -2405,6 +2438,7 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
     match Command::new(exe)
         .args(&cli_args)
         .env("NO_COLOR", "1")
+        .env(MCP_CHILD_ENV, "1")
         .output()
     {
         Ok(output) => {
@@ -2434,21 +2468,40 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_dangerous_gp_tool;
+    use super::{is_dangerous_gp_tool, is_plain_gp_tool_name};
+
+    #[test]
+    fn test_gp_tool_name_must_be_plain_s5() {
+        for t in ["Buffer_analysis", "Slope_sa", "delete"] {
+            assert!(is_plain_gp_tool_name(t), "{t:?} is a plain name");
+        }
+        for t in [
+            "",
+            " Delete_management",
+            "Delete_management ",
+            "\u{1f}Delete_management",
+            "management.Delete",
+            "arcpy.Delete_management",
+            "_Delete",
+            "1Delete",
+            "Dеlete", // Cyrillic 'е'
+        ] {
+            assert!(!is_plain_gp_tool_name(t), "{t:?} must be refused");
+        }
+    }
 
     #[test]
     fn test_dangerous_gp_tool_deny_list_s5() {
         for t in [
             "Delete_management",
             "DeleteFeatures",
-            "arcpy.management.DeleteField",
+            "delete",
             "RemoveJoin_management",
             "TruncateTable",
             "ImportToolbox",
             "CalculateField_management",
             "CalculateValue_management",
             "ExecuteSQL",
-            " delete ",
         ] {
             assert!(is_dangerous_gp_tool(t), "{t} must be blocked");
         }

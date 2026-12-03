@@ -3773,7 +3773,7 @@ fn test_mcp_blocks_dangerous_gp_run_and_allows_opt_in_s5() {
         gp("Delete_management", &["a.shp"]),
         live("ImportToolbox"),
         gp("CalculateField_management", &["a.shp", "F", "x"]),
-        gp("management.TruncateTable", &["t"]),
+        gp("TruncateTable", &["t"]),
         gp("RemoveJoin_management", &["lyr"]),
         live("ExecuteSQL"),
         gp("calculatevalue", &["1"]),
@@ -3788,6 +3788,51 @@ fn test_mcp_blocks_dangerous_gp_run_and_allows_opt_in_s5() {
             "call {i}: refusal must explain the alternative and the opt-in: {text}"
         );
     }
+
+    // Names the runners would still normalise (control chars they strip, module paths)
+    // are refused outright, so the deny-list cannot be dodged by spelling (review HIGH 1).
+    let odd = [
+        gp("\u{1f}Delete_management", &["a.shp"]),
+        gp("Delete_management ", &["a.shp"]),
+        live("management.Delete"),
+    ];
+    for (i, (is_err, text)) in mcp_calls(home.path(), &home_root, &odd).iter().enumerate() {
+        assert!(*is_err, "odd name {i} should be refused: {text}");
+        assert!(
+            text.contains("GEOKIT_MCP_ALLOW_RUN_GP=1"),
+            "odd name {i}: {text}"
+        );
+    }
+
+    // A pipeline step cannot smuggle a denied tool past the gate (review HIGH 2).
+    fs::write(
+        home.path().join("p.toml"),
+        r#"[[steps]]
+name = "rm"
+args = ["gp", "run", "Delete_management", "a.shp"]
+continue_on_error = true
+
+[[steps]]
+name = "live"
+args = ["live", "run-gp", "ImportToolbox"]
+"#,
+    )
+    .unwrap();
+    let res = mcp_calls(
+        home.path(),
+        &home_root,
+        &[json!({"name": "geokit_pipeline", "arguments": {"action": "run", "file": "p.toml"}})],
+    );
+    assert!(
+        res[0].0,
+        "pipeline with a denied step must fail: {:?}",
+        res[0]
+    );
+    assert!(
+        res[0].1.contains("GEOKIT_MCP_ALLOW_RUN_GP=1") && !res[0].1.contains("completed ->"),
+        "pipeline steps must be refused, not run: {:?}",
+        res[0]
+    );
 
     // Every refused call is audited with the requested ArcPy tool.
     let log = fs::read_to_string(home.path().join(".geokit/logs/mcp_audit.jsonl")).unwrap();
