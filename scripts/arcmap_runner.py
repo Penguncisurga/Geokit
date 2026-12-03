@@ -3787,23 +3787,99 @@ def _run_payload_captured(payload):
     return code, _safe_u(buf_out.getvalue()), _safe_u(buf_err.getvalue())
 
 
-def _verify_local_token(req_token):
-    expected = os.environ.get("GEOKIT_AUTH_TOKEN", "").strip()
-    if not expected:
-        home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
-        tok_path = os.path.join(home, ".geokit", "token")
-        if os.path.isfile(tok_path):
+def _ensure_local_token():
+    """Return the local auth token, creating ~/.geokit/token if it is missing (audit S3).
+
+    GEOKIT_AUTH_TOKEN wins. Otherwise the server creates the token itself from the OS
+    CSPRNG (O_EXCL, so a token written by the CLI or another server is never replaced)
+    and restricts it to the current user. Returns "" if no token can be obtained.
+    """
+    import binascii
+    import errno
+    import time
+
+    env_tok = os.environ.get("GEOKIT_AUTH_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    tok_dir = os.path.join(home, ".geokit")
+    tok_path = os.path.join(tok_dir, "token")
+    try:
+        # A 0-byte file left by a writer that died between create and write would
+        # lock everyone out; once it is clearly stale, remove it and start over.
+        if os.path.getsize(tok_path) == 0 and time.time() - os.path.getmtime(tok_path) > 10:
+            os.remove(tok_path)
+    except OSError:
+        pass
+    if not os.path.isfile(tok_path):
+        try:
+            if not os.path.isdir(tok_dir):
+                os.makedirs(tok_dir)
+            fd = os.open(tok_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except OSError as exc:
+            if exc.errno != errno.EEXIST:
+                return ""
+        else:
             try:
-                with open(tok_path, "r") as fh:
-                    expected = fh.read().strip()
-            except Exception:
-                expected = ""
+                os.write(fd, (binascii.hexlify(os.urandom(32)).decode("ascii") + "\n").encode("ascii"))
+            finally:
+                os.close(fd)
+            _restrict_to_current_user(tok_path)
+    try:
+        with open(tok_path, "r") as fh:
+            return fh.read().strip()
+    except (IOError, OSError):
+        return ""
+
+
+def _restrict_to_current_user(path):
+    """Windows: grant the current user, then drop inherited ACEs (POSIX uses mode 0600).
+
+    The grant runs first and inheritance is only removed if it succeeded, so a failed
+    grant can never leave the owner without access; if the file still ends up
+    unreadable, its default ACL is restored.
+    """
+    if os.name != "nt":
+        return
+    import subprocess
+
+    user = os.environ.get("USERNAME", "")
+    if not user:
+        return
+    domain = os.environ.get("USERDOMAIN", "")
+    principal = (domain + "\\" + user) if domain else user
+    icacls = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
+
+    def _icacls(*args):
+        with open(os.devnull, "w") as devnull:
+            return subprocess.call(
+                [icacls, path] + list(args),
+                stdout=devnull,
+                stderr=devnull,
+                creationflags=0x08000000,  # CREATE_NO_WINDOW: no console flash inside ArcMap/Pro
+            )
+
+    try:
+        if _icacls("/grant:r", principal + ":F") == 0:
+            _icacls("/inheritance:r")
+        with open(path, "r") as fh:
+            fh.read()
+    except Exception:
+        try:
+            _icacls("/reset")
+        except Exception:
+            pass
+
+
+def _verify_local_token(req_token):
+    expected = _ensure_local_token()
     if not expected:
-        return True
+        return False
     if not isinstance(req_token, basestring):
         return False
-    a = str(req_token)
-    b = str(expected)
+    # No str(): it raises UnicodeEncodeError on non-ASCII unicode in Py2; ord() works on both.
+    a = req_token
+    b = expected
     if len(a) != len(b):
         return False
     diff = 0
@@ -3816,6 +3892,7 @@ def _serve_daemon(port, idle_minutes=30):
     import socket
     import time
 
+    _ensure_local_token()  # S3: token exists before the first client connects
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", int(port)))

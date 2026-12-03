@@ -180,25 +180,94 @@ pub fn geokit_home_dir() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".geokit"))
 }
 
-fn generate_hex_token_64() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    use std::time::UNIX_EPOCH;
+/// 64 lowercase hex chars from the OS CSPRNG (audit S3/S11; replaces the old SipHash mix).
+fn generate_hex_token_64() -> Option<String> {
+    let mut buf = [0u8; 32];
+    getrandom::fill(&mut buf).ok()?;
+    Some(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
 
-    let mut out = String::with_capacity(64);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id() as u64;
-    for i in 0..4u64 {
-        let mut h = RandomState::new().build_hasher();
-        h.write_u128(nanos.wrapping_add(i as u128));
-        h.write_u64(pid.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(i));
-        let v = h.finish();
-        out.push_str(&format!("{v:016x}"));
+fn read_token(tok_path: &Path) -> Option<String> {
+    let t = std::fs::read_to_string(tok_path).ok()?;
+    let t = t.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// Windows: grant the current user, then drop inherited ACEs (Unix uses mode 0600).
+/// Inheritance is only removed after the grant succeeded, and the default ACL is
+/// restored if the file still ends up unreadable, so the owner is never locked out.
+#[cfg(windows)]
+fn restrict_to_current_user(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(user) = env::var("USERNAME") else {
+        return;
+    };
+    let principal = match env::var("USERDOMAIN") {
+        Ok(domain) if !domain.is_empty() => format!(r"{domain}\{user}"),
+        _ => user,
+    };
+    let system_root = env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let icacls = Path::new(&system_root).join("System32").join("icacls.exe");
+    let run = |args: &[&str]| {
+        Command::new(&icacls)
+            .arg(path)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    if run(&["/grant:r", &format!("{principal}:F")]) {
+        run(&["/inheritance:r"]);
     }
-    out
+    if std::fs::read(path).is_err() {
+        run(&["/reset"]);
+    }
+}
+
+#[cfg(not(windows))]
+fn restrict_to_current_user(_path: &Path) {}
+
+/// Reads `tok_path`, or creates it atomically with a fresh token. An existing token
+/// (written by an ArcMap/Pro server or another CLI process) is never overwritten.
+fn get_or_create_token_at(tok_path: &Path) -> Option<String> {
+    if let Some(t) = read_token(tok_path) {
+        return Some(t);
+    }
+    // A 0-byte file left by a writer that died between create and write would lock
+    // everyone out; once it is clearly stale, remove it and start over.
+    if let Ok(meta) = std::fs::metadata(tok_path) {
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(10));
+        if meta.len() == 0 && stale {
+            let _ = std::fs::remove_file(tok_path);
+        }
+    }
+    std::fs::create_dir_all(tok_path.parent()?).ok()?;
+    let tok = generate_hex_token_64()?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    match opts.open(tok_path) {
+        Ok(mut f) => {
+            f.write_all(format!("{tok}\n").as_bytes()).ok()?;
+            drop(f);
+            restrict_to_current_user(tok_path);
+            Some(tok)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_token(tok_path),
+        Err(_) => None,
+    }
 }
 
 /// Returns the per-user localhost auth token (`GEOKIT_AUTH_TOKEN` or `~/.geokit/token`),
@@ -210,27 +279,7 @@ pub fn get_or_create_local_token() -> Option<String> {
             return Some(t.to_string());
         }
     }
-    let dir = geokit_home_dir()?;
-    let tok_path = dir.join("token");
-    if let Ok(existing) = std::fs::read_to_string(&tok_path) {
-        let t = existing.trim();
-        if !t.is_empty() {
-            return Some(t.to_string());
-        }
-    }
-    if std::fs::create_dir_all(&dir).is_err() {
-        return None;
-    }
-    let tok = generate_hex_token_64();
-    if std::fs::write(&tok_path, format!("{tok}\n")).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600));
-        }
-        return Some(tok);
-    }
-    None
+    get_or_create_token_at(&geokit_home_dir()?.join("token"))
 }
 
 /// Translates common cryptic ArcPy / ArcMap / GDAL error codes into actionable hints.
@@ -887,6 +936,50 @@ pub fn run_arcmap_job<T: Serialize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_local_token_is_random_hex_s3() {
+        let a = generate_hex_token_64().expect("OS CSPRNG available");
+        let b = generate_hex_token_64().expect("OS CSPRNG available");
+        for t in [&a, &b] {
+            assert_eq!(t.len(), 64, "token must be 64 chars: {t}");
+            assert!(t
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        }
+        assert_ne!(a, b, "two tokens must differ");
+    }
+
+    #[test]
+    fn test_local_token_file_is_created_once_and_never_overwritten_s3() {
+        let home = tempfile::tempdir().unwrap();
+        let tok_path = home.path().join(".geokit").join("token");
+
+        let first = get_or_create_token_at(&tok_path).expect("token created");
+        assert_eq!(first.len(), 64);
+        assert_eq!(std::fs::read_to_string(&tok_path).unwrap().trim(), first);
+        assert_eq!(
+            get_or_create_token_at(&tok_path).as_deref(),
+            Some(first.as_str())
+        );
+
+        // A stale 0-byte file (writer died mid-way) is replaced; a fresh one is left alone.
+        let empty = std::fs::File::create(&tok_path).unwrap();
+        assert_eq!(get_or_create_token_at(&tok_path), None);
+        empty
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        drop(empty);
+        let recovered = get_or_create_token_at(&tok_path).expect("stale empty file recovered");
+        assert_eq!(recovered.len(), 64);
+
+        // A token written by an ArcMap/Pro server (or an older CLI) is reused as-is.
+        std::fs::write(&tok_path, "server-written-token\n").unwrap();
+        assert_eq!(
+            get_or_create_token_at(&tok_path).as_deref(),
+            Some("server-written-token")
+        );
+    }
 
     #[test]
     fn test_translate_arcpy_hint_matches_common_codes() {
