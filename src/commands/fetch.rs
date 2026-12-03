@@ -361,9 +361,21 @@ fn osm_layer_filter(layer: &str) -> Result<(&'static str, &'static str, bool)> {
 /// Wait before each round over all Overpass endpoints (first round immediately).
 const OVERPASS_BACKOFF_SECS: [u64; 3] = [0, 15, 30];
 
+/// A usable Overpass reply: JSON with an `elements` array and no error `remark`. A query
+/// that times out or runs out of memory still answers 200 with JSON, an empty or truncated
+/// `elements` and a `remark` such as "runtime error: Query timed out ..." (R5).
 fn overpass_reply_is_json(raw: &str) -> bool {
     serde_json::from_str::<Value>(raw)
-        .map(|v| v.get("elements").is_some_and(Value::is_array))
+        .map(|v| {
+            let has_elements = v.get("elements").is_some_and(Value::is_array);
+            let error_remark = v.get("remark").and_then(Value::as_str).is_some_and(|r| {
+                let r = r.to_ascii_lowercase();
+                ["runtime error", "timed out", "out of memory"]
+                    .iter()
+                    .any(|m| r.contains(m))
+            });
+            has_elements && !error_remark
+        })
         .unwrap_or(false)
 }
 
@@ -509,7 +521,7 @@ pub fn run(cmd: FetchCommand) -> Result<()> {
                             }
                             Ok(txt) => {
                                 let snippet: String = txt.chars().take(120).collect();
-                                last_err = format!("{ep} returned a non-JSON reply: {snippet}");
+                                last_err = format!("{ep} returned an unusable reply (error page or error remark): {snippet}");
                             }
                             Err(e) => last_err = e.to_string(),
                         }
@@ -833,5 +845,19 @@ mod tests {
         ));
         assert!(!overpass_reply_is_json("# 502 Gateway Timeout"));
         assert!(!overpass_reply_is_json(r#"{"remark":"no elements key"}"#));
+        // R5: a timed-out / out-of-memory query answers 200 with valid JSON, an empty (or
+        // truncated) `elements` array and an error `remark`; it must not count as data.
+        for remark in [
+            r#"runtime error: Query timed out in \"recurse\" at line 1 after 121 seconds."#,
+            "runtime error: Query run out of memory using about 2048 MB of RAM.",
+            "Query Timed Out",
+        ] {
+            let raw = format!(r#"{{"version":0.6,"remark":"{remark}","elements":[]}}"#);
+            assert!(!overpass_reply_is_json(&raw), "accepted: {raw}");
+        }
+        // A harmless remark does not make a good reply bad.
+        assert!(overpass_reply_is_json(
+            r#"{"version":0.6,"remark":"note: data from 2026-12-03","elements":[]}"#
+        ));
     }
 }
