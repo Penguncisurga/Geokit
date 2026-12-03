@@ -1972,7 +1972,7 @@ fn run_eudr_check(opts: EudrOptions) -> Result<()> {
 
         let mut table = Table::new();
         table
-            .load_preset(UTF8_FULL)
+            .load_style(UTF8_FULL)
             .set_content_arrangement(ContentArrangement::Dynamic)
             .set_header(vec![
                 "Plot ID",
@@ -2372,7 +2372,7 @@ fn run_population(opts: PopulationOptions) -> Result<()> {
 
         let mut table = Table::new();
         table
-            .load_preset(UTF8_FULL)
+            .load_style(UTF8_FULL)
             .set_content_arrangement(ContentArrangement::Dynamic)
             .set_header(vec![
                 "Block/Plot",
@@ -2944,7 +2944,7 @@ fn run_slope_guide(
         );
         let mut table = Table::new();
         table
-            .load_preset(UTF8_FULL)
+            .load_style(UTF8_FULL)
             .set_content_arrangement(ContentArrangement::Dynamic)
             .set_header(vec![
                 "Class",

@@ -856,7 +856,7 @@ fn run_matrix(
         macro_f1
     );
     let mut tbl = Table::new();
-    tbl.load_preset(UTF8_FULL);
+    tbl.load_style(UTF8_FULL);
     tbl.set_header(vec![
         "Class", "Ref", "Pred", "Correct", "PA (%)", "UA (%)", "F1 (%)",
     ]);
