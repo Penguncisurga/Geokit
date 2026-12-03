@@ -950,7 +950,38 @@ def check_p1_data_safety_runners():
                 assert not added_fields and not mutated, (
                     f"{rel}: calc-field mutated dataset despite mid-cursor error: added={added_fields}, mutated={mutated}"
                 )
-    print("[OK] P1 Data Safety runner guards verified (DS-1, DS-2, DS-3, DS-5, DS-6 on Pro + ArcMap)")
+
+    # L4: arcmap_runner._norm_path must decode non-UTF-8 byte paths with
+    # sys.getfilesystemencoding() (or "mbcs") before falling back to "latin-1",
+    # and must reject lossy U+FFFD replacement so distinct byte paths never collide.
+    arcmap_src = open(os.path.join(ROOT, "scripts/arcmap_runner.py"), "r", encoding="utf-8").read()
+    ns_start = arcmap_src.index("def _norm_path(")
+    ns_end = arcmap_src.index("\ndef ", ns_start + 1)
+    norm_src = arcmap_src[ns_start:ns_end]
+
+    def _load_norm_path(fs_enc):
+        fake_sys = types.SimpleNamespace(getfilesystemencoding=lambda: fs_enc)
+        ns = {"os": os, "sys": fake_sys, "unicode": str, "bytes": bytes}
+        exec(norm_src, ns)
+        return ns["_norm_path"]
+
+    # 1) CP1252 ANSI bytes (\x96 = U+2013 en-dash) must match JSON unicode when fs_enc is cp1252
+    norm_cp1252 = _load_norm_path("cp1252")
+    assert norm_cp1252(b"peta_\x96_2026.shp") == norm_cp1252("peta_\u2013_2026.shp"), (
+        "L4: _norm_path must decode non-UTF-8 ANSI bytes via sys.getfilesystemencoding() before latin-1"
+    )
+    # 2) Valid UTF-8 bytes still decode via UTF-8 first
+    assert norm_cp1252("peta_\u2013_2026.shp".encode("utf-8")) == norm_cp1252("peta_\u2013_2026.shp")
+    # 3) Unknown/unavailable fs encoding (e.g. non-Windows) falls back cleanly to latin-1
+    norm_unknown = _load_norm_path("nonexistent-codec-l4")
+    assert norm_unknown(b"peta_\x96.shp") != norm_unknown(b"peta_\x97.shp")
+    # 4) Even under real system fs encoding (including Windows ACP=65001 lossy mbcs),
+    #    two distinct invalid-UTF-8 byte paths must never collapse onto U+FFFD
+    norm_real = _load_norm_path(sys.getfilesystemencoding())
+    assert norm_real(b"peta_\x96.shp") != norm_real(b"peta_\x97.shp")
+    assert "\ufffd" not in norm_real(b"peta_\x96.shp")
+
+    print("[OK] P1 Data Safety runner guards verified (DS-1, DS-2, DS-3, DS-5, DS-6 on Pro + ArcMap; L4 _norm_path)")
 
 
 def check_m2_batch_continues_after_safe_mode_conflict():

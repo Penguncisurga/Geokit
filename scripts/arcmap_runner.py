@@ -45,7 +45,17 @@ def _norm_path(p):
         try:
             up = p.decode("utf-8")
         except Exception:
-            up = p.decode("latin-1", "replace")
+            fs_enc = sys.getfilesystemencoding() or "mbcs"
+            try:
+                cand = p.decode(fs_enc)
+                # On Windows 10/11 with UTF-8 Beta (ACP=65001), Py2.7 mbcs decodes
+                # invalid bytes silently into U+FFFD instead of raising; reject lossy
+                # output so distinct byte paths never collapse onto the same normalized key.
+                if u"\ufffd" in cand:
+                    raise ValueError("lossy filesystem decode")
+                up = cand
+            except Exception:
+                up = p.decode("latin-1", "replace")
     else:
         up = unicode(p)
     try:
