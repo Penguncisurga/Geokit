@@ -48,6 +48,9 @@ def _safe_release(*ptrs):
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("GEOKIT_LIVE_PORT", "9877"))
+# geokit version this bridge ships with; `geokit live ping` / `doctor` warn on mismatch.
+# Keep equal to Cargo.toml and addin/arcmap/config.xml (tests/python_runner_checks.py).
+BRIDGE_VERSION = "2.18.1"
 LOG_PATH = os.path.join(tempfile.gettempdir(), "geokit_arcmap_bridge.log")
 
 _CMD_QUEUE = Queue.Queue()
@@ -129,6 +132,7 @@ def _handle_command_on_ui_thread(req):
             "ok": True,
             "app": "ArcMap",
             "version": arcpy.GetInstallInfo().get("Version", "10.x"),
+            "bridge_version": BRIDGE_VERSION,
             "mxd": mxd.filePath or "(Unsaved Map)",
             "active_data_frame": df.name,
             "data_frames": dfs,

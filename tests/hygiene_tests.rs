@@ -3887,3 +3887,84 @@ args = ["live", "run-gp", "ImportToolbox"]
         res[0]
     );
 }
+
+/// Mock ArcMap/Pro live bridge: answers every JSON line with `resp` until `conns`
+/// connections were accepted (bare TCP probes without a request are ignored).
+fn spawn_mock_bridge(resp: serde_json::Value, conns: usize) -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(conns).flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut s = stream;
+            let _ = s.write_all(format!("{resp}\n").as_bytes());
+        }
+    });
+    port
+}
+
+#[test]
+fn test_live_ping_and_doctor_warn_on_bridge_version_mismatch() {
+    let home = tempdir().unwrap();
+    let cli = env!("CARGO_PKG_VERSION");
+    let ping = |port: u16| {
+        geokit_bin()
+            .args(["live", "ping", "--port", &port.to_string()])
+            .env("USERPROFILE", home.path())
+            .env("HOME", home.path())
+            .output()
+            .unwrap()
+    };
+
+    // Add-in from before 2.19 (no bridge_version): JSON flags it, stderr says what to do.
+    let old = spawn_mock_bridge(serde_json::json!({"ok": true, "app": "ArcMap"}), 1);
+    let out = ping(old);
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON on stdout");
+    assert_eq!(v["bridge_version"], serde_json::Value::Null);
+    assert_eq!(v["bridge_version_mismatch"], true);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("[WARN]") && err.contains("install-addin") && err.contains("RESTART"),
+        "{err}"
+    );
+
+    // A different version is a mismatch too.
+    let other = spawn_mock_bridge(
+        serde_json::json!({"ok": true, "app": "ArcGIS Pro", "bridge_version": "0.0.1"}),
+        1,
+    );
+    let v: serde_json::Value = serde_json::from_slice(&ping(other).stdout).unwrap();
+    assert_eq!(v["bridge_version"], "0.0.1");
+    assert_eq!(v["bridge_version_mismatch"], true);
+
+    // Matching version: no warning.
+    let same = spawn_mock_bridge(
+        serde_json::json!({"ok": true, "app": "ArcMap", "bridge_version": cli}),
+        1,
+    );
+    let out = ping(same);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["bridge_version_mismatch"], false);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("[WARN]"));
+
+    // doctor --json reports it for a running bridge (probe + ping = 2 connections).
+    let old = spawn_mock_bridge(serde_json::json!({"ok": true, "app": "ArcMap"}), 2);
+    let out = geokit_bin()
+        .args(["doctor", "--json"])
+        .env("GEOKIT_LIVE_PORT", old.to_string())
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["bridges"]["live_bridge_running"], true);
+    assert_eq!(v["bridges"]["bridge_version"], serde_json::Value::Null);
+    assert_eq!(v["bridges"]["bridge_version_mismatch"], true);
+}
