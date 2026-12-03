@@ -204,6 +204,7 @@ geokit map fix-links ./04_Projects/peta_das.aprx --find "D:\OldData" --replace "
 | `geokit hydro delineate <dem.tif> --out <dir> [--threshold 1000] [--pour-point <outlet.shp>]` | Automated DAS pipeline: `Fill` → `FlowDirection` → `FlowAccumulation` → `Streams (.shp)` → `Watershed (.shp)`. |
 | `geokit hydro basin <dem.tif> --out <dir>` | Automatically delineate all drainage basins from a DEM into a polygon shapefile. |
 | `geokit hydro water-balance <monthly.csv> --method mock\|thornthwaite [--area-km2 <km2>] [--out <dir\|.csv\|.md\|.json>]` | Monthly catchment water balance from rainfall/PET: F.J. Mock (1973) discharge with Q80/Q90, or Thornthwaite–Mather (1957) surplus/deficit (**100% native Rust, zero ArcGIS needed**). |
+| `geokit coastal shoreline --baseline <base.shp> --shorelines "g2000.shp:2000-07-15:5,g2020.shp:2020-08-01:3" --spacing-m 50 --length-m 1000 --out <dir>` | DSAS-style shoreline change on projected (UTM / TM-3) data: transects cast from a baseline, SCE/NSM/EPR (+EPRunc, ECI), LRR (LSE, LCI, R²) and WLR per transect, classed `Akresi` / `Stabil` / `Abrasi`. Writes `transects_stats.shp` + `.geojson`, `intersections.geojson` and a CSV/Markdown summary (**100% native Rust**). Use `--shorelines-dir <dir> --date-field DATE [--unc-field UNC]` for one file per date. |
 
 **Examples:**
 
@@ -255,7 +256,7 @@ tabular = "05_Tabular"
 
 ### 6. Built-in MCP Server (`geokit mcp`) & ArcMap 10.x Support
 
-`geokit` ships with a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdio` exposing **25 GIS tools** (including `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, `geokit_model`, `geokit_db`, and `geokit_agri`) and **3 built-in GIS SOP Playbook Prompts** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — see [AGENT_GUIDE.md](AGENT_GUIDE.md)), allowing AI assistants (Antigravity, Claude Desktop, Cursor, VS Code) to run end-to-end GIS workflows natively. Supports read-only mode (`GEOKIT_MCP_READONLY=1`) and workspace confinement (`GEOKIT_WORKSPACE_ROOT`). ArcPy tools that delete or rewrite data or run arbitrary Python/SQL (`Delete*`, `Remove*`, `Truncate*`, `ImportToolbox`, `CalculateField`, `CalculateValue`, `Execute*SQL`) are blocked for `gp run` / `live run-gp` over MCP unless `GEOKIT_MCP_ALLOW_RUN_GP=1`; the CLI is unaffected.
+`geokit` ships with a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdio` exposing **26 GIS tools** (including `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, `geokit_model`, `geokit_db`, and `geokit_agri`) and **3 built-in GIS SOP Playbook Prompts** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — see [AGENT_GUIDE.md](AGENT_GUIDE.md)), allowing AI assistants (Antigravity, Claude Desktop, Cursor, VS Code) to run end-to-end GIS workflows natively. Supports read-only mode (`GEOKIT_MCP_READONLY=1`) and workspace confinement (`GEOKIT_WORKSPACE_ROOT`). ArcPy tools that delete or rewrite data or run arbitrary Python/SQL (`Delete*`, `Remove*`, `Truncate*`, `ImportToolbox`, `CalculateField`, `CalculateValue`, `Execute*SQL`) are blocked for `gp run` / `live run-gp` over MCP unless `GEOKIT_MCP_ALLOW_RUN_GP=1`; the CLI is unaffected.
 
 Add to your MCP client configuration:
 

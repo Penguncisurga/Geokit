@@ -431,6 +431,30 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "geokit_coastal",
+            "description": "Coastal analysis, 100% native Rust (no ArcGIS). action shoreline: multi-date shoreline change after USGS DSAS - transects cast perpendicular to an onshore baseline, crossings with 2+ dated shorelines, and per-transect SCE, NSM, EPR (+uncertainty), LRR/LCI/LR2, WLR/WCI/WR2 with an Abrasi/Stabil/Akresi class. Inputs must be polylines in a projected CRS in metres (.shp with .prj, or .geojson with a UTM/TM-3 crs). Writes transects_stats.shp/.geojson, intersections.geojson and shoreline_summary.csv/.md to out.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["shoreline"] },
+                    "baseline": { "type": "string", "description": "Onshore baseline polyline path (.shp/.geojson)" },
+                    "shorelines": { "type": "string", "description": "Dated shorelines 'file:YYYY-MM-DD[:uncertainty_m],...' (or use shorelines_dir)" },
+                    "shorelines_dir": { "type": "string", "description": "Folder of shoreline files whose lines carry a date attribute (date_field)" },
+                    "date_field": { "type": "string", "description": "Date attribute for shorelines_dir (default DATE)" },
+                    "unc_field": { "type": "string", "description": "Optional uncertainty attribute (m) for shorelines_dir" },
+                    "spacing_m": { "type": "number", "description": "Transect spacing along the baseline (m)" },
+                    "length_m": { "type": "number", "description": "Transect length (m)" },
+                    "cast_side": { "type": "string", "enum": ["right", "left", "both"], "description": "Side of the baseline (vertex order) to cast to (default right)" },
+                    "intersect_rule": { "type": "string", "enum": ["closest", "farthest"], "description": "Crossing to use when a shoreline crosses a transect twice (default closest)" },
+                    "confidence": { "type": "number", "description": "Confidence level in percent (default 95)" },
+                    "default_unc_m": { "type": "number", "description": "Uncertainty (m) for shorelines without one (default 10)" },
+                    "out": { "type": "string", "description": "Output folder" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
+                },
+                "required": ["action", "baseline", "spacing_m", "length_m", "out"]
+            }
+        },
+        {
             "name": "geokit_hydro",
             "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed). delineate/basin/flood-inundation need dem and out; water-balance needs input and method (out optional, read-only without it).",
             "inputSchema": {
@@ -928,6 +952,8 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
     let path_keys = [
         "path",
         "input",
+        "baseline",
+        "shorelines_dir",
         "t1",
         "t2",
         "out",
@@ -1615,6 +1641,44 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(out) = str_arg(args, "out") {
                 cli_args.extend(["--out".into(), out.into()]);
+            }
+        }
+        "geokit_coastal" => {
+            let (Some(action), Some(baseline), Some(out)) = (
+                str_arg(args, "action"),
+                str_arg(args, "baseline"),
+                str_arg(args, "out"),
+            ) else {
+                return (
+                    "Missing required arguments: action, baseline, out".into(),
+                    true,
+                );
+            };
+            cli_args.extend([
+                "coastal".into(),
+                action.into(),
+                "--baseline".into(),
+                baseline.into(),
+                "--out".into(),
+                out.into(),
+                "--json".into(),
+            ]);
+            for key in ["spacing_m", "length_m", "confidence", "default_unc_m"] {
+                if let Some(v) = args.get(key).and_then(|v| v.as_f64()) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.to_string()]);
+                }
+            }
+            for key in [
+                "shorelines",
+                "shorelines_dir",
+                "date_field",
+                "unc_field",
+                "cast_side",
+                "intersect_rule",
+            ] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
             }
         }
         "geokit_hydro" => {
