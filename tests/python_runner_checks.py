@@ -996,6 +996,67 @@ def check_m2_batch_continues_after_safe_mode_conflict():
     print("[OK] M2 batch continues after a Safe Mode conflict (buffer, flatten-2d on Pro + ArcMap)")
 
 
+def check_s3_fail_closed_local_token():
+    """S3: bridge/daemon auth must fail closed and the server must create the token itself."""
+    import tempfile
+
+    servers = (
+        ("addin/arcmap/Install/geokit_addin.py", "def _serve_client(", "def start_bridge("),
+        ("scripts/arcgis_pro_live_bridge.py", "def _client_worker(", "def start_bridge("),
+        ("scripts/arcpy_runner.py", "def _serve_daemon(", "def _serve_daemon("),
+        ("scripts/arcmap_runner.py", "def _serve_daemon(", "def _serve_daemon("),
+    )
+    saved = {k: os.environ.get(k) for k in ("GEOKIT_AUTH_TOKEN", "USERPROFILE", "HOME")}
+    try:
+        for rel, end_marker, start_fn in servers:
+            src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+            s = src.index("def _ensure_local_token(")
+            e = src.index(end_marker, s)
+            ns = {"os": os, "basestring": str}
+            exec(src[s:e], ns)
+            ensure, verify = ns["_ensure_local_token"], ns["_verify_local_token"]
+
+            # The server start function must create the token before accepting connections.
+            st = src.index(start_fn)
+            body = src[st : src.index(".bind(", st)]
+            assert "_ensure_local_token()" in body, f"{rel}: {start_fn.strip()} must call _ensure_local_token() before bind"
+
+            with tempfile.TemporaryDirectory() as home:
+                os.environ.pop("GEOKIT_AUTH_TOKEN", None)
+                os.environ["USERPROFILE"] = home
+                os.environ["HOME"] = home
+                tok_path = os.path.join(home, ".geokit", "token")
+
+                # No token anywhere yet: missing/empty/wrong tokens are rejected (fail closed).
+                for bad in (None, "", "x" * 64, 123):
+                    assert verify(bad) is False, f"{rel}: _verify_local_token({bad!r}) must be False"
+                assert os.path.isfile(tok_path), f"{rel}: server did not create ~/.geokit/token"
+
+                tok = open(tok_path, "r").read().strip()
+                assert re.fullmatch(r"[0-9a-f]{64}", tok), f"{rel}: token is not 64 hex chars: {tok!r}"
+                assert ensure() == tok, f"{rel}: _ensure_local_token() changed an existing token"
+                assert verify(tok) is True, f"{rel}: the correct token was rejected"
+
+                # An existing token (e.g. written by the CLI) is reused, never overwritten.
+                with open(tok_path, "w") as fh:
+                    fh.write("cli-written-token\n")
+                assert ensure() == "cli-written-token", f"{rel}: existing token was not reused"
+                assert verify("cli-written-token") is True
+                assert verify(tok) is False
+
+                # GEOKIT_AUTH_TOKEN still takes precedence.
+                os.environ["GEOKIT_AUTH_TOKEN"] = "env-token"
+                assert verify("env-token") is True and verify("cli-written-token") is False
+                os.environ.pop("GEOKIT_AUTH_TOKEN", None)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    print("[OK] S3 fail-closed local token auth (ArcMap add-in, Pro bridge, arcpy + arcmap daemons)")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -1009,4 +1070,5 @@ if __name__ == "__main__":
     check_no_non_ascii_prints_and_piped_cp1252()
     check_p1_data_safety_runners()
     check_m2_batch_continues_after_safe_mode_conflict()
+    check_s3_fail_closed_local_token()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

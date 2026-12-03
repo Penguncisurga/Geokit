@@ -773,21 +773,72 @@ def _handle_request(req):
     return {"ok": False, "error": f"Unsupported action in ArcGIS Pro Live Bridge: {action}"}
 
 
+def _ensure_local_token():
+    """Return the local auth token, creating ~/.geokit/token if it is missing (audit S3).
+
+    GEOKIT_AUTH_TOKEN wins. Otherwise the server creates the token itself from the OS
+    CSPRNG (O_EXCL, so a token written by the CLI or another server is never replaced)
+    and restricts it to the current user. Returns "" if no token can be obtained.
+    """
+    import binascii
+    import errno
+
+    env_tok = os.environ.get("GEOKIT_AUTH_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    tok_dir = os.path.join(home, ".geokit")
+    tok_path = os.path.join(tok_dir, "token")
+    if not os.path.isfile(tok_path):
+        try:
+            if not os.path.isdir(tok_dir):
+                os.makedirs(tok_dir)
+            fd = os.open(tok_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except OSError as exc:
+            if exc.errno != errno.EEXIST:
+                return ""
+        else:
+            try:
+                os.write(fd, (binascii.hexlify(os.urandom(32)).decode("ascii") + "\n").encode("ascii"))
+            finally:
+                os.close(fd)
+            _restrict_to_current_user(tok_path)
+    try:
+        with open(tok_path, "r") as fh:
+            return fh.read().strip()
+    except (IOError, OSError):
+        return ""
+
+
+def _restrict_to_current_user(path):
+    """Windows: drop inherited ACEs and grant only the current user (POSIX uses mode 0600)."""
+    if os.name != "nt":
+        return
+    import subprocess
+
+    user = os.environ.get("USERNAME", "")
+    if not user:
+        return
+    domain = os.environ.get("USERDOMAIN", "")
+    principal = (domain + "\\" + user) if domain else user
+    try:
+        with open(os.devnull, "w") as devnull:
+            subprocess.call(
+                ["icacls", path, "/inheritance:r", "/grant:r", principal + ":F"],
+                stdout=devnull,
+                stderr=devnull,
+                creationflags=0x08000000,  # CREATE_NO_WINDOW: no console flash inside ArcMap/Pro
+            )
+    except Exception:
+        pass
+
+
 def _verify_local_token(req_token):
     import hmac
 
-    expected = os.environ.get("GEOKIT_AUTH_TOKEN", "").strip()
+    expected = _ensure_local_token()
     if not expected:
-        home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
-        tok_path = os.path.join(home, ".geokit", "token")
-        if os.path.isfile(tok_path):
-            try:
-                with open(tok_path, "r", encoding="utf-8") as fh:
-                    expected = fh.read().strip()
-            except Exception:
-                expected = ""
-    if not expected:
-        return True
+        return False
     if not isinstance(req_token, str):
         return False
     return hmac.compare_digest(req_token, expected)
@@ -838,6 +889,7 @@ def start_bridge(port=PORT):
     if _SERVER is not None:
         print(f"[GeoKit Pro Bridge] Already listening on {HOST}:{port}")
         return
+    _ensure_local_token()  # S3: token exists before the first client connects
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((HOST, port))

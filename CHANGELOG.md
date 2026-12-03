@@ -4,6 +4,11 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- **Bridge & Daemon Auth Fails Closed (S3, S11)**: The ArcMap add-in, ArcGIS Pro bridge and both ArcPy daemons now reject every request without a valid token. Previously they accepted all requests when no `~/.geokit/token` existed yet. Each server creates the token itself at start-up when it is missing. The token comes from the OS CSPRNG, the file is created atomically (an existing token is never replaced), and access is restricted to the current user (Windows ACL / mode `0600`). The CLI now generates tokens from the OS CSPRNG too, replacing the SipHash-based generator. No new setup steps: the CLI and the servers read the same file. **Reinstall the ArcMap add-in / Pro bridge and restart ArcMap/Pro** to get the fix.
+
 ## [2.18.1] - 2026-12-02
 
 ### Security (Verification Follow-up M1, M3, L6)
