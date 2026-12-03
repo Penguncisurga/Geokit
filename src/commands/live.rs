@@ -462,8 +462,8 @@ fn send_live_request_with_timeout(
         let err = resp
             .get("error")
             .and_then(|e| e.as_str())
-            .unwrap_or("Unknown ArcMap bridge error");
-        bail!("ArcMap Live Bridge error: {err}");
+            .unwrap_or("Unknown live bridge error");
+        bail!("Live Bridge error (ArcMap add-in / Pro bridge): {err}");
     }
     Ok(resp)
 }

@@ -28,6 +28,7 @@ BRIDGE_VERSION = "2.18.1"
 
 _SERVER = None
 _SERVER_THREAD = None
+_APRX = None  # project handle captured on Pro's main thread (see _current_project)
 
 PALETTES = {
     "hazard": [
@@ -186,8 +187,23 @@ def _sample_palette(preset, n, custom_colors=None, labels=None):
     return out
 
 
+def _current_project():
+    # ArcGISProject("CURRENT") raises OSError('CURRENT') on any thread other than Pro's
+    # main/Python thread, and every request runs on a socket worker thread. A project object
+    # created on the main thread in start_bridge() does work from the workers, so reuse it.
+    try:
+        return arcpy.mp.ArcGISProject("CURRENT")
+    except OSError:
+        if _APRX is None:
+            raise RuntimeError(
+                "GeoKit Pro Bridge has no project handle; restart it from ArcGIS Pro "
+                "(toolbox `Start GeoKit Live Bridge` or the Python window)."
+            )
+        return _APRX
+
+
 def _get_aprx_and_map():
-    aprx = arcpy.mp.ArcGISProject("CURRENT")
+    aprx = _current_project()
     m = aprx.activeMap
     if m is None:
         maps = aprx.listMaps()
@@ -914,10 +930,11 @@ def _serve_loop(srv):
 
 
 def start_bridge(port=PORT):
-    global _SERVER, _SERVER_THREAD
+    global _SERVER, _SERVER_THREAD, _APRX
     if _SERVER is not None:
         print(f"[GeoKit Pro Bridge] Already listening on {HOST}:{port}")
         return
+    _APRX = arcpy.mp.ArcGISProject("CURRENT")  # must run on Pro's main thread
     _ensure_local_token()  # S3: token exists before the first client connects
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
