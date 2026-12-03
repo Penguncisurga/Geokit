@@ -3731,30 +3731,24 @@ def _safe_u(val):
         return u""
 
 
+class GeoJSONStagingError(Exception):
+    """A GeoJSON input that cannot be used; the message is shown to the user as is."""
+
+
 def _stage_geojson_payload(payload):
-    """Converts any .geojson input/AOI/overlay paths in payload to temp .shp via JSONToFeatures
-    so ArcMap GP tools never fail with ERROR 000732 on GeoJSON files."""
-    import shutil
-    import tempfile
-
+    """Refuses GeoJSON inputs: ArcMap 10.x JSONToFeatures reads only Esri JSON, so a .geojson
+    either fails ("Parameters are not valid" / ERROR 001558) or would be staged wrongly (audit P0-4).
+    Returns (payload, cleanup) unchanged when no GeoJSON input is present."""
     keys = ("input", "aoi", "overlay", "mask", "extent", "near", "zones", "points")
-    staged_dir = None
-    updated = dict(payload)
     for k in keys:
-        val = updated.get(k)
+        val = payload.get(k)
         if isinstance(val, basestring) and val.lower().endswith(".geojson") and os.path.isfile(val):
-            if staged_dir is None:
-                staged_dir = tempfile.mkdtemp(prefix="gk_gj_")
-            stem = re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(os.path.basename(val))[0])[:24] or "layer"
-            dst_shp = os.path.join(staged_dir, "%s_%s.shp" % (k, stem))
-            arcpy.JSONToFeatures_conversion(val, dst_shp)
-            updated[k] = dst_shp
-
-    def _cleanup():
-        if staged_dir and os.path.isdir(staged_dir):
-            shutil.rmtree(staged_dir, ignore_errors=True)
-
-    return updated, _cleanup
+            raise GeoJSONStagingError(
+                "GeoJSON input '%s' is not supported by the ArcMap engine (ArcMap 10.x cannot read "
+                "GeoJSON). Run with --engine arcgis or --engine gdal, or convert it to .shp first."
+                % os.path.basename(val)
+            )
+    return payload, lambda: None
 
 
 def _run_payload_captured(payload):
@@ -3791,6 +3785,9 @@ def _run_payload_captured(payload):
         code = int(handler(eff_payload) or 0)
         if code == 0:
             _write_provenance(action, payload, "arcmap", time.time() - started)
+    except GeoJSONStagingError as exc:
+        code = 1
+        buf_err.write(u"ERROR: %s\n" % _safe_u(str(exc)))
     except SystemExit as se:
         code = int(se.code) if isinstance(se.code, int) else 1
     except Exception:
@@ -4065,7 +4062,11 @@ def main():
             sys.stderr.write(chk_err + "\n")
             sys.exit(1)
     t0 = time.time()
-    eff_payload, cleanup_gj = _stage_geojson_payload(payload)
+    try:
+        eff_payload, cleanup_gj = _stage_geojson_payload(payload)
+    except GeoJSONStagingError as exc:
+        sys.stderr.write("ERROR: %s\n" % exc)
+        sys.exit(1)
     try:
         code = handler(eff_payload)
     finally:
