@@ -227,6 +227,14 @@ def _find_layer(m, name):
     return exact or partial
 
 
+def _layer_fields(lyr):
+    """Fields of a feature layer. Requests run on worker threads, where
+    arcpy.ListFields(<Layer>) raises OSError('"name" does not exist'); the data source works."""
+    if lyr.supports("DATASOURCE") and lyr.dataSource:
+        return arcpy.ListFields(lyr.dataSource)
+    return arcpy.ListFields(lyr)
+
+
 def _group_parts(path):
     return [p.strip() for p in re.split(r"[\\/]", path or "") if p.strip()]
 
@@ -346,7 +354,7 @@ def _handle_request(req):
             info["shape_type"] = getattr(desc, "shapeType", "Unknown")
             fields = [
                 {"name": f.name, "type": f.type}
-                for f in arcpy.ListFields(lyr)
+                for f in _layer_fields(lyr)
                 if f.type not in ("Geometry", "OID", "Blob", "Raster")
             ]
             info["fields"] = fields
@@ -698,7 +706,7 @@ def _handle_request(req):
         if not lyr.isFeatureLayer:
             return {"ok": False, "error": f"Atlas index layer must be a feature layer: {lyr.name}"}
 
-        fields = [f for f in arcpy.ListFields(lyr) if f.type not in ("Geometry", "Blob", "Raster")]
+        fields = [f for f in _layer_fields(lyr) if f.type not in ("Geometry", "Blob", "Raster")]
         matched = next((f for f in fields if f.name.lower() == field_req.lower()), None)
         if matched is None:
             avail = ", ".join(f.name for f in fields[:20])
