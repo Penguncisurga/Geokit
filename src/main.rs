@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use commands::accuracy::AccuracyCommand;
 use commands::agri::AgriCommand;
+use commands::coastal::CoastalCommand;
 use commands::daemon::DaemonCommand;
 use commands::db::DbCommand;
 use commands::fetch::FetchCommand;
@@ -143,6 +144,11 @@ enum Commands {
     Hydro {
         #[command(subcommand)]
         command: HydroCommand,
+    },
+    /// Coastal analysis: multi-date shoreline change rates after USGS DSAS (100% native Rust, projected CRS in metres)
+    Coastal {
+        #[command(subcommand)]
+        command: CoastalCommand,
     },
     /// Generate ModelBuilder-ready ArcGIS Python Toolboxes (.pyt)
     Toolbox {
@@ -342,6 +348,7 @@ fn real_main() -> Result<()> {
         Commands::Hydro { command } => {
             commands::hydro::run(command, effective_propy, &cfg, effective_engine)
         }
+        Commands::Coastal { command } => commands::coastal::run(command),
         Commands::Toolbox { command } => commands::toolbox::run(command),
         Commands::Pipeline { command } => {
             commands::pipeline::run(command, effective_propy, &cfg, effective_engine)

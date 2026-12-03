@@ -3,6 +3,7 @@ pub mod gcp;
 pub mod scanner;
 pub mod sensors;
 pub mod shp;
+pub mod shp_projected;
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
