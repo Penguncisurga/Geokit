@@ -3965,28 +3965,99 @@ def _write_provenance(action, payload, engine_name, elapsed_sec):
         pass
 
 
+class GeoJSONStagingError(Exception):
+    """A GeoJSON input that cannot be staged safely; the message is shown to the user as is."""
+
+
+# GeoJSON geometry type -> JSONToFeatures geometry_type. JSONToFeatures defaults to POLYGON and
+# silently drops every other type, so a point/line GeoJSON became an empty class (audit P0-4).
+_GEOJSON_GEOMETRY_TYPES = {
+    "Point": "POINT",
+    "MultiPoint": "MULTIPOINT",
+    "LineString": "POLYLINE",
+    "MultiLineString": "POLYLINE",
+    "Polygon": "POLYGON",
+    "MultiPolygon": "POLYGON",
+}
+
+
+def _geojson_geometry_type(path):
+    """Return (JSONToFeatures geometry_type, number of features with a geometry) for a GeoJSON file."""
+    name = os.path.basename(path)
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise GeoJSONStagingError(f"Cannot read GeoJSON '{name}': {exc}") from exc
+    kind = data.get("type") if isinstance(data, dict) else None
+    if kind == "FeatureCollection":
+        features = data.get("features") or []
+    elif kind == "Feature":
+        features = [data]
+    else:
+        raise GeoJSONStagingError(
+            f"GeoJSON '{name}' must be a FeatureCollection or a Feature (found type: {kind!r})."
+        )
+    found = {}
+    count = 0
+    for feat in features:
+        geom = feat.get("geometry") if isinstance(feat, dict) else None
+        if not geom:
+            continue
+        gtype = geom.get("type")
+        if gtype not in _GEOJSON_GEOMETRY_TYPES:
+            raise GeoJSONStagingError(
+                f"GeoJSON '{name}' has unsupported geometry type {gtype!r}; "
+                "use Point, LineString, Polygon or their Multi* forms."
+            )
+        found.setdefault(_GEOJSON_GEOMETRY_TYPES[gtype], set()).add(gtype)
+        count += 1
+    if len(found) > 1:
+        seen = ", ".join(sorted(t for types in found.values() for t in types))
+        raise GeoJSONStagingError(
+            f"GeoJSON '{name}' mixes geometry types ({seen}); ArcGIS needs one type per layer. "
+            "Split it by geometry type, or run with --engine gdal."
+        )
+    return (next(iter(found)) if found else "POLYGON"), count
+
+
 def _stage_geojson_payload(payload):
     """Converts any .geojson input/AOI/overlay paths in payload to temp .shp via JSONToFeatures
-    so ArcGIS GP tools never fail with ERROR 000732 on GeoJSON files."""
+    so ArcGIS GP tools never fail with ERROR 000732 on GeoJSON files.
+
+    Raises GeoJSONStagingError (after removing anything already staged) when a file cannot be
+    staged without losing features."""
     import shutil
     import tempfile
 
     keys = ("input", "aoi", "overlay", "mask", "extent", "near", "zones", "points")
     staged_dir = None
     updated = dict(payload)
-    for k in keys:
-        val = updated.get(k)
-        if isinstance(val, str) and val.lower().endswith(".geojson") and os.path.isfile(val):
-            if staged_dir is None:
-                staged_dir = tempfile.mkdtemp(prefix="gk_gj_")
-            stem = re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(os.path.basename(val))[0])[:24] or "layer"
-            dst_shp = os.path.join(staged_dir, f"{k}_{stem}.shp")
-            arcpy.conversion.JSONToFeatures(val, dst_shp)
-            updated[k] = dst_shp
 
     def _cleanup():
         if staged_dir and os.path.isdir(staged_dir):
             shutil.rmtree(staged_dir, ignore_errors=True)
+
+    try:
+        for k in keys:
+            val = updated.get(k)
+            if isinstance(val, str) and val.lower().endswith(".geojson") and os.path.isfile(val):
+                geometry_type, expected = _geojson_geometry_type(val)
+                if staged_dir is None:
+                    staged_dir = tempfile.mkdtemp(prefix="gk_gj_")
+                stem = re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(os.path.basename(val))[0])[:24] or "layer"
+                dst_shp = os.path.join(staged_dir, f"{k}_{stem}.shp")
+                arcpy.conversion.JSONToFeatures(val, dst_shp, geometry_type)
+                staged = int(arcpy.management.GetCount(dst_shp)[0])
+                if staged != expected:
+                    raise GeoJSONStagingError(
+                        f"GeoJSON '{os.path.basename(val)}' staged {staged} of {expected} features "
+                        f"as {geometry_type}; refusing to continue with incomplete data."
+                    )
+                updated[k] = dst_shp
+    except Exception:
+        _cleanup()
+        raise
 
     return updated, _cleanup
 
@@ -4027,6 +4098,9 @@ def _run_payload_captured(payload):
             _write_provenance(action, payload, "arcgis", time.time() - started)
     except SystemExit as se:
         code = int(se.code) if isinstance(se.code, int) else 1
+    except GeoJSONStagingError as exc:
+        code = 1
+        buf_err.write(f"ERROR: {exc}\n")
     except Exception:
         code = 1
         traceback.print_exc(file=buf_err)
@@ -4294,7 +4368,11 @@ def main():
             sys.stderr.write(chk_err + "\n")
             sys.exit(1)
     t0 = time.time()
-    eff_payload, cleanup_gj = _stage_geojson_payload(payload)
+    try:
+        eff_payload, cleanup_gj = _stage_geojson_payload(payload)
+    except GeoJSONStagingError as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        sys.exit(1)
     try:
         code = handler(eff_payload)
     finally:

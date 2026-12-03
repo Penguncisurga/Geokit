@@ -11,6 +11,7 @@ Verifies:
 
 import ast
 import contextlib
+import json
 import math
 import os
 import py_compile
@@ -427,6 +428,7 @@ def check_pyflakes_and_runner_stubs():
         stub_mgmt = types.SimpleNamespace(
             CopyFeatures=lambda src, dst: open(dst, "wb").write(b"SHP"),
             CreateFileGDB=lambda parent, name: os.makedirs(os.path.join(parent, name), exist_ok=True),
+            GetCount=lambda _p: _Res("1"),
         )
 
         stub_arcpy = types.ModuleType("arcpy")
@@ -434,7 +436,7 @@ def check_pyflakes_and_runner_stubs():
         stub_arcpy.da = stub_da
         stub_arcpy.management = stub_mgmt
         stub_arcpy.conversion = types.SimpleNamespace(
-            JSONToFeatures=lambda src, dst: open(dst, "wb").write(b"SHP")
+            JSONToFeatures=lambda src, dst, *_gt: open(dst, "wb").write(b"SHP")
         )
         stub_arcpy.JSONToFeatures_conversion = stub_arcpy.conversion.JSONToFeatures
         stub_arcpy.env = types.SimpleNamespace(
@@ -524,14 +526,21 @@ def check_pyflakes_and_runner_stubs():
             })
             assert rc == 0 and os.path.exists(exp_out) and os.path.exists(exp_html), f"{rel} exposure failed"
 
-            # 4. _stage_geojson_payload (P0-4) converts .geojson inputs to temp .shp and cleans up
-            gj_in = os.path.join(tmp, "sample.geojson")
-            open(gj_in, "w", encoding="utf-8").write('{"type":"FeatureCollection","features":[]}')
-            staged, cleanup = mod._stage_geojson_payload({"input": gj_in, "aoi": gj_in})
-            assert staged["input"].endswith(".shp") and os.path.exists(staged["input"]), f"{rel} did not stage GeoJSON"
-            assert staged["aoi"].endswith(".shp") and os.path.exists(staged["aoi"])
-            cleanup()
-            assert not os.path.exists(staged["input"]), f"{rel} failed to clean up staged GeoJSON temp dir"
+            # 4. _stage_geojson_payload (P0-4): Pro converts .geojson inputs to temp .shp and cleans
+            #    up; ArcMap 10.x cannot read GeoJSON and refuses it (details: check_p0_4_geojson_staging)
+            gj_in = _write_geojson(os.path.join(tmp, "sample.geojson"), [{"type": "Point", "coordinates": [0, 0]}])
+            if "arcmap" in rel:
+                try:
+                    mod._stage_geojson_payload({"input": gj_in, "aoi": gj_in})
+                    raise AssertionError(f"{rel} did not refuse GeoJSON")
+                except mod.GeoJSONStagingError:
+                    pass
+            else:
+                staged, cleanup = mod._stage_geojson_payload({"input": gj_in, "aoi": gj_in})
+                assert staged["input"].endswith(".shp") and os.path.exists(staged["input"]), f"{rel} did not stage GeoJSON"
+                assert staged["aoi"].endswith(".shp") and os.path.exists(staged["aoi"])
+                cleanup()
+                assert not os.path.exists(staged["input"]), f"{rel} failed to clean up staged GeoJSON temp dir"
 
             # 5. cmd_gp_run (P0-6) must NOT corrupt expressions/SQL/dates containing '/' while still resolving real relative paths
             captured_args = []
@@ -796,6 +805,143 @@ def _stub_runner(rel_path, scratch_dir):
                 sys.modules[k] = old
             else:
                 sys.modules.pop(k, None)
+
+
+def _write_geojson(path, geometries, bom=False):
+    feats = [{"type": "Feature", "properties": {"ID": i}, "geometry": g} for i, g in enumerate(geometries)]
+    text = json.dumps({"type": "FeatureCollection", "features": feats})
+    with open(path, "w", encoding="utf-8-sig" if bom else "utf-8") as f:
+        f.write(text)
+    return path
+
+
+def check_p0_4_geojson_staging():
+    """P0-4 live follow-up (v2.19.0 closing test, 2026-12-03).
+
+    Pro: arcpy.conversion.JSONToFeatures defaults geometry_type to POLYGON, so a point or
+    line GeoJSON was staged as an empty polygon class and `gp clip` reported OK with 0
+    features. The runner must pass the GeoJSON's own geometry type, refuse mixed types, and
+    refuse a staged class whose feature count differs from the file.
+    ArcMap 10.7.1: JSONToFeatures_conversion does not read GeoJSON at all, so the ArcMap
+    runner must refuse GeoJSON with a clear message instead of an ArcPy error.
+    """
+    import tempfile
+    import types
+
+    pt = {"type": "Point", "coordinates": [110.42, -7.0]}
+    mpt = {"type": "MultiPoint", "coordinates": [[110.42, -7.0], [110.43, -7.0]]}
+    line = {"type": "LineString", "coordinates": [[110.4, -7.0], [110.5, -7.0]]}
+    mline = {"type": "MultiLineString", "coordinates": [[[110.4, -7.0], [110.5, -7.0]]]}
+    poly = {"type": "Polygon", "coordinates": [[[110.4, -7.02], [110.45, -7.02], [110.45, -6.98], [110.4, -7.02]]]}
+    mpoly = {"type": "MultiPolygon", "coordinates": [poly["coordinates"]]}
+
+    # --- ArcGIS Pro runner -------------------------------------------------------------
+    with tempfile.TemporaryDirectory() as tmp:
+        with _stub_runner("scripts/arcpy_runner.py", tmp) as mod:
+            calls = []
+            _expected = [0]  # feature count the stubbed GetCount reports for a staged class
+
+            def _json_to_features(src, dst, geometry_type="POLYGON"):
+                calls.append((src, geometry_type))
+                open(dst, "wb").write(b"SHP")
+
+            mod.arcpy.conversion = types.SimpleNamespace(JSONToFeatures=_json_to_features)
+            mod.arcpy.management.GetCount = lambda _p: [str(_expected[0])]
+
+            cases = [
+                ([pt, pt], "POINT"),
+                ([mpt], "MULTIPOINT"),
+                ([line, mline], "POLYLINE"),
+                ([poly, mpoly], "POLYGON"),
+            ]
+            for geoms, want in cases:
+                gj = _write_geojson(os.path.join(tmp, "in_%s.geojson" % want.lower()), geoms)
+                calls.clear()
+                _expected[0] = len(geoms)
+                staged, cleanup = mod._stage_geojson_payload({"input": gj, "dem": "x.tif"})
+                assert calls == [(gj, want)], "P0-4 Pro: %s staged with %r, want %s" % (want, calls, want)
+                assert staged["input"].endswith(".shp") and os.path.exists(staged["input"])
+                assert staged["dem"] == "x.tif", "P0-4 Pro: non-GeoJSON keys must stay unchanged"
+                cleanup()
+                assert not os.path.exists(staged["input"]), "P0-4 Pro: staged temp dir not cleaned up"
+
+            # A UTF-8 BOM (Excel/Notepad exports) must not break type detection.
+            gj_bom = _write_geojson(os.path.join(tmp, "bom.geojson"), [pt], bom=True)
+            calls.clear()
+            _expected[0] = 1
+            _staged, cleanup = mod._stage_geojson_payload({"aoi": gj_bom})
+            assert calls == [(gj_bom, "POINT")], "P0-4 Pro: BOM GeoJSON not detected as POINT: %r" % calls
+            cleanup()
+
+            # Mixed geometry types: refused before ArcPy runs, with a clear message.
+            gj_mixed = _write_geojson(os.path.join(tmp, "mixed.geojson"), [pt, poly])
+            calls.clear()
+            try:
+                mod._stage_geojson_payload({"input": gj_mixed})
+                raise AssertionError("P0-4 Pro: mixed Point/Polygon GeoJSON was not refused")
+            except mod.GeoJSONStagingError as exc:
+                msg = str(exc)
+                assert "mixed.geojson" in msg and "Point" in msg and "Polygon" in msg, msg
+            assert calls == [], "P0-4 Pro: JSONToFeatures ran on a mixed GeoJSON"
+
+            # Staged count differs from the file (the silent-empty-output bug): refused.
+            gj_pts = _write_geojson(os.path.join(tmp, "pts.geojson"), [pt, pt])
+            _expected[0] = 0
+            try:
+                mod._stage_geojson_payload({"input": gj_pts})
+                raise AssertionError("P0-4 Pro: staged 0 of 2 features was not refused")
+            except mod.GeoJSONStagingError as exc:
+                assert "0" in str(exc) and "2" in str(exc), str(exc)
+
+            # A failure on the second key must remove the first key's staged files too.
+            before = set(os.listdir(tempfile.gettempdir()))
+            _expected[0] = 2
+            try:
+                mod._stage_geojson_payload({"input": gj_pts, "aoi": gj_mixed})
+                raise AssertionError("P0-4 Pro: mixed AOI was not refused")
+            except mod.GeoJSONStagingError:
+                pass
+            leaked = [d for d in set(os.listdir(tempfile.gettempdir())) - before if d.startswith("gk_gj_")]
+            assert not leaked, "P0-4 Pro: staged temp dir leaked after a failure: %r" % leaked
+
+            # The daemon path reports the message, exit 1, no traceback.
+            action = next(iter(mod.HANDLERS))
+            code, _out, err = mod._run_payload_captured({"action": action, "input": gj_mixed})
+            assert code == 1, "P0-4 Pro: daemon path exit %r for a refused GeoJSON" % code
+            assert "mixed.geojson" in err and "Traceback" not in err, err
+
+    # --- ArcMap 10.x runner ------------------------------------------------------------
+    with tempfile.TemporaryDirectory() as tmp:
+        with _stub_runner("scripts/arcmap_runner.py", tmp) as mod:
+            ran = []
+            mod.arcpy.JSONToFeatures_conversion = lambda *a: ran.append(a)
+            gj = _write_geojson(os.path.join(tmp, "pts.geojson"), [pt])
+            same, cleanup = mod._stage_geojson_payload({"input": "a.shp", "aoi": "b.shp"})
+            assert same == {"input": "a.shp", "aoi": "b.shp"}, "P0-4 ArcMap: non-GeoJSON payload changed"
+            cleanup()
+            try:
+                mod._stage_geojson_payload({"input": "a.shp", "aoi": gj})
+                raise AssertionError("P0-4 ArcMap: GeoJSON was not refused")
+            except mod.GeoJSONStagingError as exc:
+                msg = str(exc)
+                assert "pts.geojson" in msg and "--engine arcgis" in msg and "--engine gdal" in msg, msg
+            assert ran == [], "P0-4 ArcMap: JSONToFeatures_conversion ran on GeoJSON"
+            action = next(iter(mod.HANDLERS))
+            # _run_payload_captured imports Py2's StringIO; give it io.StringIO under Py3.
+            import io
+            import types
+            prev_sio = sys.modules.get("StringIO")
+            sys.modules["StringIO"] = types.SimpleNamespace(StringIO=io.StringIO)
+            try:
+                code, _out, err = mod._run_payload_captured({"action": action, "input": gj})
+            finally:
+                if prev_sio is None:
+                    sys.modules.pop("StringIO", None)
+                else:
+                    sys.modules["StringIO"] = prev_sio
+            assert code == 1 and "--engine arcgis" in err and "Traceback" not in err, (code, err)
+
+    print("[OK] P0-4 GeoJSON staging: Pro geometry_type + count check, ArcMap refuses GeoJSON clearly")
 
 
 def check_p1_data_safety_runners():
@@ -1225,6 +1371,7 @@ if __name__ == "__main__":
     check_pyflakes_and_runner_stubs()
     check_live_protocol_parity()
     check_no_non_ascii_prints_and_piped_cp1252()
+    check_p0_4_geojson_staging()
     check_p1_data_safety_runners()
     check_m2_batch_continues_after_safe_mode_conflict()
     check_s3_fail_closed_local_token()
