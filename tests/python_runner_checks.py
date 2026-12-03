@@ -1071,6 +1071,101 @@ def check_s3_fail_closed_local_token():
     print("[OK] S3 fail-closed local token auth (ArcMap add-in, Pro bridge, arcpy + arcmap daemons)")
 
 
+def check_n2_gp_arg_absolutize_rules():
+    """N2: real files with spaces/()/+ are absolutized; expressions, dates and keywords are not."""
+    import tempfile
+
+    for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py"):
+        src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+        s = src.index("_GP_PATH_EXTS =")
+        e = src.index("def cmd_gp_run(", s)
+        ns = {"os": os, "basestring": str}
+        exec(src[s:e], ns)
+        absol = ns["_maybe_absolutize_gp_arg"]
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "sub (1)"))
+            open(os.path.join(tmp, "sub (1)", "f.xyz"), "w").close()
+            os.makedirs(os.path.join(tmp, "hasil"))
+            open(os.path.join(tmp, "data"), "w").close()
+
+            def under(p):
+                return os.path.normcase(os.path.normpath(os.path.join(tmp, p)))
+
+            for arg in ("roads (1).shp", "a+b.shp", os.path.join("sub (1)", "f.xyz"),
+                        "outputs\\roads_buf", "hasil/klip_desa", "./out", "proyek.gdb\\batas"):
+                got = absol(arg, tmp)
+                assert os.path.normcase(got) == under(arg), f"{rel}: {arg!r} should be a path, got {got!r}"
+            for arg in ("POP/AREA", "ALL/NONE", "12/25/2020 10:30:00", "1/1/2020", "[POP]/[AREA]",
+                        "!POP! / !AREA!", "NAME = 'A/B'", "data", ".", "10 Meters", "-x/y"):
+                assert absol(arg, tmp) == arg, f"{rel}: {arg!r} must stay as-is, got {absol(arg, tmp)!r}"
+    print("[OK] N2 gp run arg rules: real paths absolutized, expressions/dates/keywords untouched (Pro + ArcMap)")
+
+
+def check_pro_layer_fields_off_main_thread():
+    """Pro bridge requests run on worker threads, where arcpy.ListFields(<Layer>) raises
+    OSError('"name" does not exist') (seen live on Pro 3.4: layer-info failed for every feature
+    layer). Fields must come from the layer's data source there."""
+    import importlib.util
+    import types
+
+    pro_path = os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py")
+    pro_src = open(pro_path, "r", encoding="utf-8").read()
+    class _Field:
+        def __init__(self, name, ftype):
+            self.name, self.type = name, ftype
+
+    class _Layer:
+        name = "desa"
+        longName = "01 Batas\\desa"
+        visible = True
+        isFeatureLayer = True
+        isRasterLayer = False
+        isGroupLayer = False
+        dataSource = "C:/data/desa.shp"
+
+        def supports(self, prop):
+            return prop == "DATASOURCE"
+
+    lyr = _Layer()
+
+    def list_fields(target):
+        if not isinstance(target, str):
+            raise OSError('"%s" does not exist' % target.name)
+        return [_Field("FID", "OID"), _Field("Shape", "Geometry"), _Field("NAMOBJ", "String")]
+
+    fake_map = types.SimpleNamespace(name="Map", listLayers=lambda: [lyr])
+    fake_aprx = types.SimpleNamespace(activeMap=fake_map, listMaps=lambda: [fake_map])
+    stub_arcpy = types.ModuleType("arcpy")
+    stub_arcpy.mp = types.SimpleNamespace(ArcGISProject=lambda _s: fake_aprx)
+    stub_arcpy.ListFields = list_fields
+    stub_arcpy.Describe = lambda _t: types.SimpleNamespace(shapeType="Polygon")
+    stub_arcpy.management = types.SimpleNamespace(GetCount=lambda _t: ["3"])
+
+    old_arcpy = sys.modules.get("arcpy")
+    sys.modules["arcpy"] = stub_arcpy
+    try:
+        spec = importlib.util.spec_from_file_location("gk_pro_bridge_fields", pro_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for name in ("desa", "01 Batas\\desa"):
+            r = mod._handle_request({"action": "layer_info", "layer": name})
+            assert r.get("ok"), "layer_info(%s) failed: %s" % (name, r)
+            assert r["fields"] == [{"name": "NAMOBJ", "type": "String"}], r
+            assert r["feature_count"] == 3 and r["shape_type"] == "Polygon", r
+    finally:
+        if old_arcpy is not None:
+            sys.modules["arcpy"] = old_arcpy
+        else:
+            sys.modules.pop("arcpy", None)
+    # atlas_export lists fields the same way: only the _layer_fields() fallback (a layer without
+    # a data source) may call ListFields on a layer object.
+    helper = pro_src.split("def _layer_fields(", 1)[1].split("\ndef ", 1)[0]
+    assert pro_src.count("arcpy.ListFields(lyr)") == helper.count("arcpy.ListFields(lyr)") == 1, (
+        "Pro bridge calls arcpy.ListFields(lyr) outside _layer_fields()"
+    )
+    print("[OK] Pro bridge reads layer fields from the data source (worker-thread safe)")
+
+
 def check_bridge_version_parity():
     """ArcMap add-in and Pro bridge report the geokit version on ping (version-mismatch warning)."""
     cargo = open(os.path.join(ROOT, "Cargo.toml"), "r", encoding="utf-8").read()
@@ -1103,4 +1198,6 @@ if __name__ == "__main__":
     check_m2_batch_continues_after_safe_mode_conflict()
     check_s3_fail_closed_local_token()
     check_bridge_version_parity()
+    check_n2_gp_arg_absolutize_rules()
+    check_pro_layer_fields_off_main_thread()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

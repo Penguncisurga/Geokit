@@ -4108,3 +4108,402 @@ fn test_native_writers_respect_workspace_root_m3_residual() {
         "organize moved a file outside the root"
     );
 }
+
+/// Mock live bridge that answers `resp` and records every request line it receives.
+fn spawn_recording_bridge(
+    resp: serde_json::Value,
+    conns: usize,
+) -> (u16, std::sync::mpsc::Receiver<serde_json::Value>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(conns).flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                let _ = tx.send(v);
+            }
+            let mut s = stream;
+            let _ = s.write_all(format!("{resp}\n").as_bytes());
+        }
+    });
+    (port, rx)
+}
+
+#[test]
+fn test_live_add_into_group_and_group_layers_requests() {
+    let home = tempdir().unwrap();
+    let ndvi = home.path().join("ndvi.tif");
+    std::fs::write(&ndvi, b"x").unwrap();
+    let recv = |rx: &std::sync::mpsc::Receiver<serde_json::Value>| {
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("bridge got a request")
+    };
+
+    // CLI: `live add <file> --group "02 Turunan/Indeks Satelit"`
+    let (port, rx) = spawn_recording_bridge(serde_json::json!({"ok": true}), 1);
+    let out = geokit_bin()
+        .args(["live", "add"])
+        .arg(&ndvi)
+        .args([
+            "--group",
+            "02 Turunan/Indeks Satelit",
+            "--port",
+            &port.to_string(),
+        ])
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let req = recv(&rx);
+    assert_eq!(req["action"], "add_layer");
+    assert_eq!(req["group"], "02 Turunan/Indeks Satelit");
+
+    // CLI: `live group "05 Hasil" --layer a --layer b`
+    let (port, rx) = spawn_recording_bridge(serde_json::json!({"ok": true}), 1);
+    let out = geokit_bin()
+        .args([
+            "live",
+            "group",
+            "05 Hasil",
+            "--layer",
+            "kelas_multibahaya.tif",
+        ])
+        .args(["--layer", "bahaya_dominan.tif", "--port", &port.to_string()])
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let req = recv(&rx);
+    assert_eq!(req["action"], "group_layers");
+    assert_eq!(req["group"], "05 Hasil");
+    assert_eq!(
+        req["layers"],
+        serde_json::json!(["kelas_multibahaya.tif", "bahaya_dominan.tif"])
+    );
+
+    // MCP: geokit_live action=group (layers array) and action=add with group.
+    let (port, rx) = spawn_recording_bridge(serde_json::json!({"ok": true}), 2);
+    let port_s = port.to_string();
+    let res = mcp_calls(
+        home.path(),
+        &[("GEOKIT_LIVE_PORT", port_s.as_str())],
+        &[
+            serde_json::json!({"name": "geokit_live", "arguments": {
+                "action": "group", "group": "00 Batas", "layers": ["aoi_semarang_utm"]
+            }}),
+            serde_json::json!({"name": "geokit_live", "arguments": {
+                "action": "add", "path": ndvi.to_string_lossy(), "group": "02 Turunan"
+            }}),
+        ],
+    );
+    assert!(res.iter().all(|(is_err, _)| !is_err), "{res:?}");
+    let req = recv(&rx);
+    assert_eq!(req["action"], "group_layers");
+    assert_eq!(req["group"], "00 Batas");
+    assert_eq!(req["layers"], serde_json::json!(["aoi_semarang_utm"]));
+    let req = recv(&rx);
+    assert_eq!(req["action"], "add_layer");
+    assert_eq!(req["group"], "02 Turunan");
+}
+
+#[test]
+fn test_live_add_manifest_sends_tree_bottom_up_with_top_inserts() {
+    let home = tempdir().unwrap();
+    let data = home.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    for f in ["a.tif", "b.tif", "c.tif", "d.tif"] {
+        std::fs::write(data.join(f), b"x").unwrap();
+    }
+    let manifest = home.path().join("peta.json");
+    std::fs::write(
+        &manifest,
+        serde_json::json!({
+            "layers": [
+                { "group": "05 Hasil", "visible": true, "layers": [
+                    { "path": "data/a.tif", "name": "A", "style": { "mode": "unique", "field": "Value" } },
+                    { "path": "data/b.tif" }
+                ]},
+                { "group": "00 Batas", "layers": [
+                    { "group": "Sub", "layers": [ { "path": "data/c.tif" } ] }
+                ]},
+                { "path": "data/d.tif", "visible": false }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let (port, rx) = spawn_recording_bridge(serde_json::json!({"ok": true}), 9);
+    let out = geokit_bin()
+        .args(["live", "add-manifest"])
+        .arg(&manifest)
+        .args(["--port", &port.to_string()])
+        .env("USERPROFILE", home.path())
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let reqs: Vec<serde_json::Value> = (0..9)
+        .map(|_| {
+            rx.recv_timeout(std::time::Duration::from_secs(10))
+                .expect("request")
+        })
+        .collect();
+    let summary: Vec<String> = reqs
+        .iter()
+        .map(|r| {
+            let path = r["path"].as_str().map(|p| {
+                std::path::Path::new(p)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            });
+            format!(
+                "{} {} {}",
+                r["action"].as_str().unwrap(),
+                r["group"].as_str().or(r["layer"].as_str()).unwrap_or("-"),
+                path.unwrap_or_else(|| "-".into())
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            "add_layer - d.tif",
+            "order_layer d.tif -",
+            "group_layers 00 Batas -",
+            "group_layers 00 Batas/Sub -",
+            "add_layer 00 Batas/Sub c.tif",
+            "group_layers 05 Hasil -",
+            "add_layer 05 Hasil b.tif",
+            "add_layer 05 Hasil a.tif",
+            r"style_layer 05 Hasil\A -",
+        ]
+    );
+    // Inserts into groups go to the top, so bottom-up processing keeps the file order.
+    assert_eq!(reqs[4]["position"], "top");
+    assert_eq!(reqs[0]["visible"], false);
+    assert_eq!(reqs[5]["visible"], true);
+    assert_eq!(reqs[7]["name"], "A");
+    assert_eq!(reqs[8]["mode"], "unique");
+    assert_eq!(reqs[8]["field"], "Value");
+}
+
+#[test]
+fn test_mcp_toc_layer_names_pass_root_gate_but_add_layer_paths_do_not_r2() {
+    use serde_json::json;
+    // cwd (`home`) is outside the workspace root, as for an MCP server started from a client.
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let (port, rx) = spawn_recording_bridge(json!({"ok": true, "name": "Layer"}), 1);
+    let port_s = port.to_string();
+    let envs = [
+        ("GEOKIT_WORKSPACE_ROOT", root.path().to_str().unwrap()),
+        ("GEOKIT_LIVE_PORT", port_s.as_str()),
+    ];
+    // Never created: `map` refuses a missing .aprx before ArcPy could start.
+    let aprx = root.path().join("peta.aprx");
+    let outside_shp = home.path().join("jalan.shp");
+    let group_layer = r"Grup\Layer";
+    let res = mcp_calls(
+        home.path(),
+        &envs,
+        &[
+            json!({"name": "geokit_live",
+                   "arguments": {"action": "layer-info", "layer": group_layer}}),
+            json!({"name": "geokit_map_links",
+                   "arguments": {"action": "style", "input": aprx, "layer": group_layer,
+                                 "field": "KELAS"}}),
+            json!({"name": "geokit_map_links",
+                   "arguments": {"action": "add-layer", "input": aprx, "layer": outside_shp}}),
+            // Relative, without a separator: resolved against the cwd, so outside the root too.
+            json!({"name": "geokit_map_links",
+                   "arguments": {"action": "add-layer", "input": aprx, "layer": "jalan.shp"}}),
+        ],
+    );
+    assert_eq!(res.len(), 4, "{res:?}");
+    for (i, (_, text)) in res[..2].iter().enumerate() {
+        assert!(
+            !text.contains("GEOKIT_WORKSPACE_ROOT"),
+            "TOC layer name #{i} was refused by the root gate: {text}"
+        );
+    }
+    let req = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("layer-info reached the bridge");
+    assert_eq!(req["action"], "layer_info");
+    assert_eq!(req["layer"], group_layer);
+    for (i, (is_error, text)) in res[2..].iter().enumerate() {
+        assert!(
+            *is_error && text.contains("outside GEOKIT_WORKSPACE_ROOT"),
+            "add-layer path #{i} outside the root must be refused: {text}"
+        );
+    }
+}
+
+#[test]
+fn test_mcp_live_add_paths_stay_inside_root_r2_followup() {
+    use serde_json::json;
+    // cwd (`home`) is outside the root. Every bridge request goes to the recording mock on
+    // GEOKIT_LIVE_PORT, never to a real ArcMap/Pro, and is checked afterwards.
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let outside_shp = home.path().join("luar.shp");
+    fs::write(&outside_shp, b"x").unwrap();
+    let inside_shp = root.path().join("dalam.shp");
+    fs::write(&inside_shp, b"x").unwrap();
+    let outside_manifest = home.path().join("luar.json");
+    fs::write(
+        &outside_manifest,
+        json!({ "layers": [{ "path": outside_shp }] }).to_string(),
+    )
+    .unwrap();
+    // A manifest inside the root whose items point outside it: absolute, and `..` relative.
+    let home_name = home.path().file_name().unwrap().to_str().unwrap();
+    let sneaky_manifest = root.path().join("peta.json");
+    fs::write(
+        &sneaky_manifest,
+        json!({ "layers": [
+            { "path": outside_shp },
+            { "path": format!("../{home_name}/luar.shp") },
+        ] })
+        .to_string(),
+    )
+    .unwrap();
+
+    let (port, rx) = spawn_recording_bridge(json!({"ok": true, "added": "x"}), 16);
+    let port_s = port.to_string();
+    let envs = [
+        ("GEOKIT_WORKSPACE_ROOT", root.path().to_str().unwrap()),
+        ("GEOKIT_LIVE_PORT", port_s.as_str()),
+    ];
+    let live =
+        |arguments: serde_json::Value| json!({"name": "geokit_live", "arguments": arguments});
+    let group_layer = r"Grup\Layer";
+    let res = mcp_calls(
+        home.path(),
+        &envs,
+        &[
+            // 0-3: paths outside the root, smuggled in as the positional arg
+            live(json!({"action": "add", "layer": outside_shp})),
+            live(json!({"action": "add-manifest", "layer": outside_manifest})),
+            live(json!({"action": "add", "pattern": outside_shp})),
+            // 3: a manifest inside the root whose items point outside it
+            live(json!({"action": "add-manifest", "path": sneaky_manifest})),
+            // 4: control, a dataset inside the root still loads
+            live(json!({"action": "add", "path": inside_shp})),
+            // 5-7: TOC layer names inside a group still pass the gate
+            live(json!({"action": "layer-info", "layer": group_layer})),
+            live(json!({"action": "style", "layer": group_layer})),
+            live(json!({"action": "visible", "layer": group_layer, "show": false})),
+        ],
+    );
+    assert_eq!(res.len(), 8, "{res:?}");
+    for (i, (is_error, text)) in res[..4].iter().enumerate() {
+        assert!(
+            *is_error && text.contains("outside GEOKIT_WORKSPACE_ROOT"),
+            "call #{i}: a path outside the root must be refused: {text}"
+        );
+    }
+    for (i, (is_error, text)) in res[4..].iter().enumerate() {
+        assert!(
+            !*is_error && !text.contains("GEOKIT_WORKSPACE_ROOT"),
+            "call #{}: must pass the root gate: {text}",
+            i + 4
+        );
+    }
+    let reqs: Vec<serde_json::Value> = rx.try_iter().collect();
+    let outside = home.path().to_string_lossy().to_ascii_lowercase();
+    for r in &reqs {
+        let path = r["path"].as_str().unwrap_or_default().to_ascii_lowercase();
+        assert!(
+            !path.starts_with(&outside),
+            "the bridge was asked to load data outside the root: {r}"
+        );
+    }
+    let actions: Vec<&str> = reqs.iter().filter_map(|r| r["action"].as_str()).collect();
+    assert_eq!(
+        actions,
+        ["add_layer", "layer_info", "style_layer", "set_visibility"],
+        "{reqs:?}"
+    );
+}
+
+#[test]
+fn test_mcp_live_run_gp_args_cannot_be_smuggled_past_root_r2_followup() {
+    use serde_json::json;
+    // The dispatch passes `layer` and `pattern` positionally before `tool` / `args`, so for
+    // run-gp they become the tool name or GP arguments that the MCP `args` check never sees.
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let outside_shp = home.path().join("luar.shp");
+    let inside_out = root.path().join("buf.shp");
+    let (port, rx) = spawn_recording_bridge(json!({"ok": true}), 4);
+    let port_s = port.to_string();
+    let envs = [
+        ("GEOKIT_WORKSPACE_ROOT", root.path().to_str().unwrap()),
+        ("GEOKIT_LIVE_PORT", port_s.as_str()),
+    ];
+    let run_gp = |extra: serde_json::Value| {
+        let mut a = json!({"action": "run-gp"});
+        a.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"name": "geokit_live", "arguments": a})
+    };
+    let res = mcp_calls(
+        home.path(),
+        &envs,
+        &[
+            run_gp(json!({"layer": "Buffer_analysis", "pattern": outside_shp,
+                          "args": [inside_out, "10 Meters"]})),
+            run_gp(json!({"layer": "Buffer_analysis",
+                          "args": [outside_shp, inside_out, "10 Meters"]})),
+            // S5 still applies to a tool name smuggled in through `layer`.
+            run_gp(json!({"layer": "Delete_management", "args": [inside_out]})),
+            // control: everything inside the root
+            run_gp(json!({"tool": "Buffer_analysis", "args": [inside_out, "10 Meters"]})),
+        ],
+    );
+    assert_eq!(res.len(), 4, "{res:?}");
+    for (i, (is_error, text)) in res[..2].iter().enumerate() {
+        assert!(
+            *is_error && text.contains("outside GEOKIT_WORKSPACE_ROOT"),
+            "call #{i}: a GP arg outside the root must be refused: {text}"
+        );
+    }
+    assert!(
+        res[2].0 && res[2].1.contains("Blocked ArcPy tool"),
+        "{:?}",
+        res[2]
+    );
+    assert!(!res[3].0, "control must run: {:?}", res[3]);
+    let reqs: Vec<serde_json::Value> = rx.try_iter().collect();
+    assert_eq!(
+        reqs.len(),
+        1,
+        "only the control may reach the bridge: {reqs:?}"
+    );
+    assert_eq!(reqs[0]["tool"], "Buffer_analysis");
+}

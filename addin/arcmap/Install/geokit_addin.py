@@ -120,6 +120,39 @@ def _find_layer(mxd, df, name):
     return None
 
 
+_NO_GROUP_HINT = (
+    "ArcMap cannot create group layers from Python: create '%s' once in ArcMap "
+    "(right-click the data frame > New Group Layer), then run the command again."
+)
+
+
+def _find_group_layer(mxd, df, path):
+    parts = [p.strip() for p in re.split(r"[\\/]", path or "") if p.strip()]
+    want = "\\".join(parts).lower()
+    for lyr in arcpy.mapping.ListLayers(mxd, "", df):
+        if lyr.isGroupLayer and lyr.longName.lower() == want:
+            return lyr
+    return None
+
+
+def _find_layer_exact(mxd, df, name):
+    target = (name or "").strip().lower()
+    for lyr in arcpy.mapping.ListLayers(mxd, "", df):
+        if lyr.name.lower() == target or lyr.longName.lower() == target:
+            return lyr
+    return None
+
+
+def _move_into_group(df, lyr, grp):
+    # AddLayerToGroup adds a copy, so remove the original afterwards.
+    if lyr.longName.lower() == grp.longName.lower() or \
+            grp.longName.lower().startswith(lyr.longName.lower() + "\\"):
+        raise ValueError("Cannot move group '%s' into itself." % lyr.longName)
+    arcpy.mapping.AddLayerToGroup(df, grp, lyr, "BOTTOM")
+    arcpy.mapping.RemoveLayer(df, lyr)
+    return grp.longName + "\\" + lyr.name
+
+
 def _handle_command_on_ui_thread(req):
     action = req.get("action", "")
     mxd = arcpy.mapping.MapDocument("CURRENT")
@@ -216,10 +249,44 @@ def _handle_command_on_ui_thread(req):
                 arcpy.env.addOutputsToMap = prev_add
         else:
             lyr = arcpy.mapping.Layer(path)
+        if (req.get("name") or "").strip():
+            lyr.name = req["name"].strip()
+        if req.get("visible") is not None:
+            lyr.visible = bool(req["visible"])
+        group_path = (req.get("group") or "").strip()
+        if group_path:
+            grp = _find_group_layer(mxd, df, group_path)
+            if grp is None:
+                return {"ok": False, "error": _NO_GROUP_HINT % group_path}
+            gpos = "TOP" if (req.get("position") or "").lower() == "top" else "BOTTOM"
+            arcpy.mapping.AddLayerToGroup(df, grp, lyr, gpos)
+            _force_refresh()
+            return {"ok": True, "added": lyr.name, "group": grp.longName, "path": path}
         pos = (req.get("position") or "TOP").upper()
         arcpy.mapping.AddLayer(df, lyr, pos)
         _force_refresh()
         return {"ok": True, "added": lyr.name, "path": path}
+
+    if action == "group_layers":
+        group_path = (req.get("group") or "").strip()
+        grp = _find_group_layer(mxd, df, group_path)
+        if grp is None:
+            return {"ok": False, "error": _NO_GROUP_HINT % group_path}
+        if req.get("visible") is not None:
+            grp.visible = bool(req["visible"])
+        moved, missing = [], []
+        for name in req.get("layers") or []:
+            lyr = _find_layer_exact(mxd, df, name)
+            if lyr is None:
+                missing.append(name)
+                continue
+            moved.append(_move_into_group(df, lyr, grp))
+        _force_refresh()
+        resp = {"ok": not missing, "group": grp.longName, "moved": moved, "not_found": missing}
+        if missing:
+            resp["error"] = "Layer(s) not found (exact TOC name needed): %s; moved: %s" % (
+                ", ".join(missing), ", ".join(moved) or "none")
+        return resp
 
     if action == "remove_layer":
         name = req.get("layer", "")

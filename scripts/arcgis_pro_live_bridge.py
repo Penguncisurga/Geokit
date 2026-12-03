@@ -28,6 +28,7 @@ BRIDGE_VERSION = "2.18.1"
 
 _SERVER = None
 _SERVER_THREAD = None
+_APRX = None  # project handle captured on Pro's main thread (see _current_project)
 
 PALETTES = {
     "hazard": [
@@ -186,8 +187,23 @@ def _sample_palette(preset, n, custom_colors=None, labels=None):
     return out
 
 
+def _current_project():
+    # ArcGISProject("CURRENT") raises OSError('CURRENT') on any thread other than Pro's
+    # main/Python thread, and every request runs on a socket worker thread. A project object
+    # created on the main thread in start_bridge() does work from the workers, so reuse it.
+    try:
+        return arcpy.mp.ArcGISProject("CURRENT")
+    except OSError:
+        if _APRX is None:
+            raise RuntimeError(
+                "GeoKit Pro Bridge has no project handle; restart it from ArcGIS Pro "
+                "(toolbox `Start GeoKit Live Bridge` or the Python window)."
+            )
+        return _APRX
+
+
 def _get_aprx_and_map():
-    aprx = arcpy.mp.ArcGISProject("CURRENT")
+    aprx = _current_project()
     m = aprx.activeMap
     if m is None:
         maps = aprx.listMaps()
@@ -203,12 +219,70 @@ def _find_layer(m, name):
     partial = None
     for lyr in m.listLayers():
         ln = (lyr.name or "").lower()
-        if ln == target:
+        if ln == target or (lyr.longName or "").lower() == target:
             exact = lyr
             break
         if target in ln and partial is None:
             partial = lyr
     return exact or partial
+
+
+def _layer_fields(lyr):
+    """Fields of a feature layer. Requests run on worker threads, where
+    arcpy.ListFields(<Layer>) raises OSError('"name" does not exist'); the data source works."""
+    if lyr.supports("DATASOURCE") and lyr.dataSource:
+        return arcpy.ListFields(lyr.dataSource)
+    return arcpy.ListFields(lyr)
+
+
+def _group_parts(path):
+    return [p.strip() for p in re.split(r"[\\/]", path or "") if p.strip()]
+
+
+def _find_group(m, parts):
+    want = "\\".join(parts).lower()
+    for lyr in m.listLayers():
+        if lyr.isGroupLayer and (lyr.longName or "").lower() == want:
+            return lyr
+    return None
+
+
+def _ensure_group(m, path):
+    """Return the group layer at `path` ("A/B"), creating each missing level."""
+    parts = _group_parts(path)
+    if not parts:
+        raise ValueError("Group name must not be empty.")
+    if not hasattr(m, "createGroupLayer"):
+        raise RuntimeError("Creating group layers needs ArcGIS Pro 3.x (Map.createGroupLayer).")
+    parent = None
+    for i in range(len(parts)):
+        grp = _find_group(m, parts[: i + 1])
+        if grp is None:
+            grp = m.createGroupLayer(parts[i], parent)
+        parent = grp
+    return parent
+
+
+def _find_layer_exact(m, name):
+    """Exact name or long name match only: moving layers must never pick a near-miss."""
+    target = (name or "").strip().lower()
+    for lyr in m.listLayers():
+        if (lyr.name or "").lower() == target or (lyr.longName or "").lower() == target:
+            return lyr
+    return None
+
+
+def _move_into_group(m, lyr, grp, position="BOTTOM"):
+    """addLayerToGroup adds a copy, so remove the original afterwards."""
+    if lyr.longName == grp.longName or grp.longName.lower().startswith(lyr.longName.lower() + "\\"):
+        raise ValueError("Cannot move group '%s' into itself." % lyr.longName)
+    name = lyr.name
+    m.addLayerToGroup(grp, lyr, position)
+    m.removeLayer(lyr)
+    for sub in grp.listLayers():
+        if sub.name == name and (sub.longName or "").lower() == (grp.longName + "\\" + name).lower():
+            return sub
+    raise RuntimeError("Layer '%s' was not found in group '%s' after the move." % (name, grp.longName))
 
 
 def _get_cim(lyr):
@@ -280,7 +354,7 @@ def _handle_request(req):
             info["shape_type"] = getattr(desc, "shapeType", "Unknown")
             fields = [
                 {"name": f.name, "type": f.type}
-                for f in arcpy.ListFields(lyr)
+                for f in _layer_fields(lyr)
                 if f.type not in ("Geometry", "OID", "Blob", "Raster")
             ]
             info["fields"] = fields
@@ -291,11 +365,39 @@ def _handle_request(req):
         path = req.get("path", "")
         if not path:
             return {"ok": False, "error": "Missing 'path'"}
+        group_path = (req.get("group") or "").strip()
+        grp = _ensure_group(m, group_path) if group_path else None
         if path.lower().endswith(".lyrx"):
             lyr = m.addLayer(arcpy.mp.LayerFile(path), "TOP")[0]
         else:
             lyr = m.addDataFromPath(path)
+        if grp is not None:
+            pos = "TOP" if (req.get("position") or "").lower() == "top" else "BOTTOM"
+            lyr = _move_into_group(m, lyr, grp, pos)
+        if (req.get("name") or "").strip():
+            lyr.name = req["name"].strip()
+        if req.get("visible") is not None:
+            lyr.visible = bool(req["visible"])
+        if grp is not None:
+            return {"ok": True, "added": lyr.name, "group": grp.longName, "path": path}
         return {"ok": True, "added": lyr.name, "path": path}
+
+    if action == "group_layers":
+        grp = _ensure_group(m, req.get("group", ""))
+        if req.get("visible") is not None:
+            grp.visible = bool(req["visible"])
+        moved, missing = [], []
+        for name in req.get("layers") or []:
+            lyr = _find_layer_exact(m, name)
+            if lyr is None:
+                missing.append(name)
+                continue
+            moved.append(_move_into_group(m, lyr, grp).longName)
+        resp = {"ok": not missing, "group": grp.longName, "moved": moved, "not_found": missing}
+        if missing:
+            resp["error"] = "Layer(s) not found (exact TOC name needed): %s; moved: %s" % (
+                ", ".join(missing), ", ".join(moved) or "none")
+        return resp
 
     if action == "remove_layer":
         lyr = _find_layer(m, req.get("layer", ""))
@@ -454,6 +556,31 @@ def _handle_request(req):
                 elif req.get("size"):
                     sym.renderer.symbol.size = float(req["size"])
             lyr.symbology = sym
+        elif lyr.isRasterLayer:
+            if mode != "unique":
+                return {"ok": False, "error": (
+                    "The Pro bridge styles raster layers with mode 'unique' only (class rasters); "
+                    "'%s' is not supported for rasters yet." % mode)}
+            sym.updateColorizer("RasterUniqueValueColorizer")
+            sym.colorizer.field = field or "Value"
+            items = [it for grp in sym.colorizer.groups for it in grp.items]
+            order = [c.strip() for c in str(req.get("classes") or "").split(",") if c.strip()]
+
+            def _rank(it):
+                label = str(it.values[0]) if it.values else str(it.label)
+                key = label[:-2] if label.endswith(".0") else label
+                if key in order:
+                    return (0, order.index(key), 0.0)
+                try:
+                    return (1, 0, float(label))
+                except ValueError:
+                    return (2, 0, 0.0)
+
+            items.sort(key=_rank)
+            cols = _sample_palette(preset, len(items), custom_colors, labels=[it.label for it in items])
+            for i, it in enumerate(items):
+                it.color = {"RGB": cols[i]}
+            lyr.symbology = sym
 
         if transparency is not None:
             lyr.transparency = int(transparency)
@@ -527,7 +654,16 @@ def _handle_request(req):
             os.makedirs(parent, exist_ok=True)
         layouts = aprx.listLayouts()
         av = aprx.activeView
-        if hasattr(av, "exportToPNG"):
+        # MapView is not exported as arcpy.mp.MapView (it lives in arcpy._mp): check by name.
+        if type(av).__name__ == "MapView":
+            # MapView exports need an explicit pixel size (Layout exports do not).
+            width = int(req.get("width") or 1920 * dpi / 96)
+            height = int(req.get("height") or 1080 * dpi / 96)
+            if out_path.lower().endswith(".pdf"):
+                av.exportToPDF(out_path, width, height, resolution=dpi)
+            else:
+                av.exportToPNG(out_path, width, height, resolution=dpi)
+        elif hasattr(av, "exportToPNG"):
             if out_path.lower().endswith(".pdf"):
                 av.exportToPDF(out_path, resolution=dpi)
             else:
@@ -570,7 +706,7 @@ def _handle_request(req):
         if not lyr.isFeatureLayer:
             return {"ok": False, "error": f"Atlas index layer must be a feature layer: {lyr.name}"}
 
-        fields = [f for f in arcpy.ListFields(lyr) if f.type not in ("Geometry", "Blob", "Raster")]
+        fields = [f for f in _layer_fields(lyr) if f.type not in ("Geometry", "Blob", "Raster")]
         matched = next((f for f in fields if f.name.lower() == field_req.lower()), None)
         if matched is None:
             avail = ", ".join(f.name for f in fields[:20])
@@ -914,10 +1050,11 @@ def _serve_loop(srv):
 
 
 def start_bridge(port=PORT):
-    global _SERVER, _SERVER_THREAD
+    global _SERVER, _SERVER_THREAD, _APRX
     if _SERVER is not None:
         print(f"[GeoKit Pro Bridge] Already listening on {HOST}:{port}")
         return
+    _APRX = arcpy.mp.ArcGISProject("CURRENT")  # must run on Pro's main thread
     _ensure_local_token()  # S3: token exists before the first client connects
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

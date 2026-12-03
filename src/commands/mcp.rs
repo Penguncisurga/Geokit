@@ -453,7 +453,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_live",
-            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge).",
+            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, add-manifest layer trees, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -471,6 +471,8 @@ fn tool_definitions() -> Value {
                             "style",
                             "rename",
                             "order",
+                            "group",
+                            "add-manifest",
                             "layout",
                             "labels",
                             "zoom",
@@ -486,7 +488,9 @@ fn tool_definitions() -> Value {
                             "install-pro-bridge"
                         ]
                     },
-                    "path": { "type": "string", "description": "Dataset path or folder (for add)" },
+                    "path": { "type": "string", "description": "Dataset path or folder (for add), or the .json/.toml layer-tree manifest (for add-manifest)" },
+                    "group": { "type": "string", "description": "Group layer path, nested with '/' e.g. '02 Turunan/Indeks Satelit' (for group; for add puts the new layer in it). Created if missing in ArcGIS Pro; ArcMap needs it to exist" },
+                    "layers": { "type": "array", "items": { "type": "string" }, "description": "Exact TOC layer names to move into the group (for group)" },
                     "layer": { "type": "string", "description": "Layer name in ArcMap TOC" },
                     "show": { "type": "boolean", "description": "True/false toggle (for visible or labels)" },
                     "field": { "type": "string", "description": "Field name e.g. KELAS_RWN or NAMOBJ (for style or labels; omit for single-symbol or raster)" },
@@ -951,12 +955,17 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
             }
         }
     }
-    // Validate `layer` when it looks like a filesystem path (e.g. map add-layer or live add)
-    if let Some(lyr) = str_arg(args, "layer") {
-        if lyr.contains('\\') || lyr.contains('/') || lyr.contains("..") {
-            if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(lyr)) {
-                return Err(e.to_string());
-            }
+    // `layer` is a TOC layer name for geokit_live and `map style` (`Grup\Layer` is a group
+    // path in the Contents pane, not a file: audit R2). Everywhere else it is a dataset path,
+    // confined even without a separator (`jalan.shp` resolves to the cwd): `map add-layer`, and
+    // `live add` / `add-manifest`, whose positional file arg the dispatch fills from `layer`.
+    let action = str_arg(args, "action");
+    let layer_is_toc_name = (tool_name == "geokit_live"
+        && !matches!(action, Some("add" | "add-manifest")))
+        || (tool_name == "geokit_map_links" && action == Some("style"));
+    if let Some(lyr) = str_arg(args, "layer").filter(|_| !layer_is_toc_name) {
+        if let Err(e) = crate::gis::validate_within_workspace_root(std::path::Path::new(lyr)) {
+            return Err(e.to_string());
         }
     }
     // Validate comma-separated path strings (e.g. `rasters`, or `inputs` in weighted-sum "a.tif:0.5,b.tif:0.5")
@@ -1593,6 +1602,18 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             cli_args.extend(["live".into(), action.into()]);
             if let Some(path) = str_arg(args, "path") {
                 cli_args.push(path.into());
+            }
+            if let Some(group) = str_arg(args, "group") {
+                if action == "group" {
+                    cli_args.push(group.into());
+                } else {
+                    cli_args.extend(["--group".into(), group.into()]);
+                }
+            }
+            if let Some(names) = args.get("layers").and_then(|v| v.as_array()) {
+                for name in names.iter().filter_map(|v| v.as_str()) {
+                    cli_args.extend(["--layer".into(), name.into()]);
+                }
             }
             if let Some(layer) = str_arg(args, "layer") {
                 cli_args.push(layer.into());

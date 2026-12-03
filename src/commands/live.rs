@@ -50,6 +50,28 @@ pub enum LiveCommand {
     Add {
         /// Dataset path or folder containing .shp/.tif/.lyr files (missing .shp extension is auto-resolved)
         path: PathBuf,
+        /// Put the layer(s) in this group layer, created if missing; nest with `/`
+        /// (e.g. "02 Turunan/Indeks Satelit"). ArcMap needs the group to exist already.
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// Load a whole layer tree (groups, order, names, visibility, styles) from a .json/.toml manifest
+    AddManifest {
+        /// Manifest file; items are listed top to bottom as in the Contents pane, and relative
+        /// paths start from the manifest's folder (or its `base_dir`)
+        manifest: PathBuf,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// Create a group layer (nest with `/`) and optionally move existing layers into it
+    Group {
+        /// Group path, e.g. "05 Hasil" or "02 Turunan/Indeks Satelit"
+        group: String,
+        /// Layer to move into the group (exact TOC name; repeat for several)
+        #[arg(long = "layer")]
+        layers: Vec<String>,
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
@@ -371,7 +393,7 @@ pub enum LiveCommand {
     },
 }
 
-fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
+pub(crate) fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
     send_live_request_with_timeout(port, payload, None)
 }
 
@@ -462,8 +484,8 @@ fn send_live_request_with_timeout(
         let err = resp
             .get("error")
             .and_then(|e| e.as_str())
-            .unwrap_or("Unknown ArcMap bridge error");
-        bail!("ArcMap Live Bridge error: {err}");
+            .unwrap_or("Unknown live bridge error");
+        bail!("Live Bridge error (ArcMap add-in / Pro bridge): {err}");
     }
     Ok(resp)
 }
@@ -770,7 +792,19 @@ fn is_live_addable_file(path: &Path) -> bool {
 /// - Supports `.gdb\feature_class` virtual paths
 /// - Auto-completes missing `.shp`/`.tif`/`.lyr` extensions when omitted
 /// - Scans directories recursively for addable GIS layers (`.shp`, `.tif`, `.lyr`, etc.)
-fn resolve_live_add_targets(raw: &Path) -> Result<Vec<PathBuf>> {
+///
+/// With `GEOKIT_WORKSPACE_ROOT` set, the path and every layer found are confined to the root,
+/// whoever passed them (CLI, an MCP child, or a manifest item).
+pub(crate) fn resolve_live_add_targets(raw: &Path) -> Result<Vec<PathBuf>> {
+    crate::gis::validate_within_workspace_root(&normalize_explorer_path(raw))?;
+    let targets = resolve_live_add_targets_unchecked(raw)?;
+    for t in &targets {
+        crate::gis::validate_within_workspace_root(t)?;
+    }
+    Ok(targets)
+}
+
+fn resolve_live_add_targets_unchecked(raw: &Path) -> Result<Vec<PathBuf>> {
     let path = normalize_explorer_path(raw);
     if path != raw {
         eprintln!(
@@ -878,21 +912,22 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
         LiveCommand::LayerInfo { layer, port } => {
             send_live_request(port, &json!({ "action": "layer_info", "layer": layer }))?
         }
-        LiveCommand::Add { path, port } => {
+        LiveCommand::Add { path, group, port } => {
             let targets = resolve_live_add_targets(&path)?;
+            let add_req = |t: &Path| {
+                let mut req = json!({ "action": "add_layer", "path": abs_string(t) });
+                if let Some(g) = group.as_deref().filter(|g| !g.trim().is_empty()) {
+                    req["group"] = json!(g);
+                }
+                req
+            };
             if targets.len() == 1 {
-                send_live_request(
-                    port,
-                    &json!({ "action": "add_layer", "path": abs_string(&targets[0]) }),
-                )?
+                send_live_request(port, &add_req(&targets[0]))?
             } else {
                 let mut added = Vec::new();
                 let mut errors = Vec::new();
                 for t in &targets {
-                    match send_live_request(
-                        port,
-                        &json!({ "action": "add_layer", "path": abs_string(t) }),
-                    ) {
+                    match send_live_request(port, &add_req(t)) {
                         Ok(r) => added.push(r),
                         Err(e) => errors.push(json!({
                             "path": abs_string(t),
@@ -915,6 +950,22 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
                     "errors": errors,
                 })
             }
+        }
+        LiveCommand::AddManifest { manifest, port } => {
+            crate::commands::live_manifest::run(&manifest, port)?
+        }
+        LiveCommand::Group {
+            group,
+            layers,
+            port,
+        } => {
+            if group.trim().is_empty() {
+                bail!("Group name must not be empty.");
+            }
+            send_live_request(
+                port,
+                &json!({ "action": "group_layers", "group": group, "layers": layers }),
+            )?
         }
         LiveCommand::Remove { layer, port } => {
             send_live_request(port, &json!({ "action": "remove_layer", "layer": layer }))?
@@ -1109,10 +1160,17 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
                 "north_style": north_style,
             }),
         )?,
-        LiveCommand::RunGp { tool, args, port } => send_live_request(
-            port,
-            &json!({ "action": "run_gp", "tool": tool, "args": args, "add_to_map": true }),
-        )?,
+        LiveCommand::RunGp { tool, args, port } => {
+            // Same confinement as `gp run` gets in the engine's enrich_payload: the MCP gate only
+            // sees its `args` array, while `layer`/`pattern` also land here positionally.
+            for a in args.iter().filter(|a| crate::gis::is_path_like_arg(a)) {
+                crate::gis::validate_within_workspace_root(Path::new(a.trim()))?;
+            }
+            send_live_request(
+                port,
+                &json!({ "action": "run_gp", "tool": tool, "args": args, "add_to_map": true }),
+            )?
+        }
         LiveCommand::Atlas {
             layer,
             field,

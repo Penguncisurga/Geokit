@@ -224,6 +224,18 @@ const PATH_LIKE_EXTENSIONS: &[&str] = &[
 /// absolute paths, `..` segments, known GIS file extensions and existing files are — regardless
 /// of `=` or an `in_memory` prefix.
 pub fn is_path_like_arg(arg: &str) -> bool {
+    path_like(arg, true)
+}
+
+/// Like [`is_path_like_arg`] but without the "file exists in cwd" fallback (audit N5): for values
+/// that are usually names, such as a TOC layer, a bare `Jalan` must not be treated as a path just
+/// because a file of that name happens to sit in the current folder. Absolute paths, `..`,
+/// separators and GIS extensions still count.
+pub fn is_explicit_path_arg(arg: &str) -> bool {
+    path_like(arg, false)
+}
+
+fn path_like(arg: &str, check_exists: bool) -> bool {
     let s = arg.trim();
     if s.is_empty() || s.starts_with("http://") || s.starts_with("https://") {
         return false;
@@ -252,25 +264,58 @@ pub fn is_path_like_arg(arg: &str) -> bool {
     is_absolute
         || has_parent_segment
         || has_gis_extension
-        || runner_treats_as_relative_path(s)
-        || Path::new(s).exists()
+        || runner_treats_as_relative_path(s, std::env::current_dir().ok().as_deref())
+        || (check_exists && Path::new(s).exists())
 }
 
-/// Mirror of the Python runners' `_maybe_absolutize_gp_arg` separator rule (audit N3): an arg with
-/// `\` or `/` and none of the expression characters, that is not a digit-only date (`1/1/2020`)
-/// and does not start with `-`, is resolved by the runner as a path relative to the caller cwd —
-/// so it must be confined too. Keep in sync with `scripts/arcpy_runner.py` / `arcmap_runner.py`.
-fn runner_treats_as_relative_path(s: &str) -> bool {
-    const EXPRESSION_CHARS: &[char] = &['!', '=', '\'', '"', ';', '(', ')', '<', '>', '+', '*'];
+/// Mirror of steps 4-5 of the Python runners' `_maybe_absolutize_gp_arg` (audit N3, R1): which
+/// args with `\` or `/` the runner resolves as a path relative to the caller cwd (`base`), so they
+/// must be confined too. Existing files are left to the `exists` fallback of [`path_like`], `..`
+/// and GIS extensions to its other checks. Where the runner's answer depends on the disk and
+/// `base` is unknown, this answers `true` (superset invariant). Keep in sync with
+/// `scripts/arcpy_runner.py` / `arcmap_runner.py`.
+fn runner_treats_as_relative_path(s: &str, base: Option<&Path>) -> bool {
+    // An explicit `./` prefix is always a path for the runners, even with `(`, `+` or spaces.
+    if s.starts_with("./") || s.starts_with(".\\") {
+        return true;
+    }
+    // Expressions (step 1) and keywords or values with spaces, `(`, `)` or `+` (step 5) are
+    // passed through by the runners.
+    const PASS_THROUGH_CHARS: &[char] = &[
+        '!', '=', '\'', '"', ';', '<', '>', '*', '[', ']', '(', ')', '+',
+    ];
     let has_sep = s.contains('\\') || s.contains('/');
-    if !has_sep || s.starts_with('-') || s.contains(EXPRESSION_CHARS) {
+    if !has_sep
+        || s.starts_with('-')
+        || s.contains(PASS_THROUGH_CHARS)
+        || s.contains(char::is_whitespace)
+    {
         return false;
     }
-    let digit_date = !s.contains('\\')
-        && s.split('/').count() >= 2
-        && s.split('/')
-            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
-    !digit_date
+    if s.contains('\\') {
+        return true;
+    }
+    // Drive-relative (`D:hasil/out`) resolves against that drive's own cwd: always confine.
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    // `/` only: a digit-only date (`1/1/2020`) is passed through, and so is any other arg whose
+    // parent folder does not exist under the caller cwd (`POP/AREA`, `ALL/NONE`).
+    if s.split('/')
+        .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Some(base) = base else {
+        return true;
+    };
+    // Like `os.path.normpath`, `components()` drops a trailing `/` and `.` (`hasil/` -> `hasil`,
+    // whose parent is `base` itself).
+    let normalized: PathBuf = Path::new(s).components().collect();
+    normalized
+        .parent()
+        .is_none_or(|parent| base.join(parent).is_dir())
 }
 
 /// Split a comma-separated path list (e.g. `rasters`, or weighted-sum `a.tif:0.5,b.tif:0.5`)
@@ -664,10 +709,64 @@ mod tests {
             "hasil.GPKG",
             // N3: extension-less relative paths that the runners absolutize against the caller cwd
             r"outputs\roads_buf",
-            "hasil/klip_desa",
+            // `src` exists in the crate root, so the runners resolve this `/`-only arg (R1)
+            "src/klip_desa",
+            // N2: names the runners now absolutize must stay confined (superset invariant)
+            "roads (1).shp",
+            "a+b.shp",
+            "./out (1)",
+            r".\a+b",
+            // R1 regressions: still confined after the `/` rule was narrowed
+            r"D:hasil\out",
+            "D:hasil/out",
+            r"in_memory\..\..\evil.shp",
         ] {
             assert!(is_path_like_arg(s), "expected path-like: {s}");
+            assert!(is_explicit_path_arg(s), "expected explicit path: {s}");
         }
+    }
+
+    #[test]
+    fn slash_only_args_need_an_existing_parent_folder_r1() {
+        let base = tempfile::tempdir().unwrap();
+        assert!(!runner_treats_as_relative_path(
+            "hasil/klip_desa",
+            Some(base.path())
+        ));
+        std::fs::create_dir(base.path().join("hasil")).unwrap();
+        for s in [
+            "hasil/klip_desa",
+            // normpath drops the trailing `/` and `.`: the parent is the base folder itself
+            "hasil/",
+            "hasil/.",
+            r"outputs\roads_buf",
+        ] {
+            assert!(
+                runner_treats_as_relative_path(s, Some(base.path())),
+                "expected runner path: {s}"
+            );
+        }
+        // Without a known base folder every `/` arg stays confined (superset invariant).
+        assert!(runner_treats_as_relative_path("POP/AREA", None));
+    }
+
+    #[test]
+    fn layer_names_are_not_paths_even_if_a_file_exists_n5() {
+        // `cargo test` runs in the crate root, where `Cargo.toml` exists (no GIS extension).
+        assert!(Path::new("Cargo.toml").exists());
+        assert!(
+            is_path_like_arg("Cargo.toml"),
+            "gp args keep the exists fallback"
+        );
+        assert!(
+            !is_explicit_path_arg("Cargo.toml"),
+            "a layer name must not become a path just because a file exists"
+        );
+        for s in ["Jalan", "Batas Desa", "roads (1)"] {
+            assert!(!is_explicit_path_arg(s), "expected layer name: {s}");
+        }
+        let abs = std::env::current_dir().unwrap().join("Cargo.toml");
+        assert!(is_explicit_path_arg(&abs.to_string_lossy()));
     }
 
     #[test]
@@ -683,6 +782,11 @@ mod tests {
             "https://example.com/a.shp",
             "PYTHON3",
             "#",
+            // R1: keywords and values with `/` that the runners pass through unchanged
+            "POP/AREA",
+            "ALL/NONE",
+            "12/25/2020 10:30:00",
+            "Shape_Area [m2]/x",
         ] {
             assert!(!is_path_like_arg(s), "expected NOT path-like: {s}");
         }
