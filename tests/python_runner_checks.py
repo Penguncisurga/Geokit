@@ -26,6 +26,7 @@ def check_syntax():
     py3_files = [
         "scripts/arcpy_runner.py",
         "scripts/arcgis_pro_live_bridge.py",
+        "scripts/arcgis_pro_layout_perkabig.py",
         "addin/arcmap/build_addin.py",
     ]
     for rel in py3_files:
@@ -299,6 +300,7 @@ def check_pyflakes_and_runner_stubs():
         ("scripts/arcpy_runner.py", False),
         ("scripts/arcmap_runner.py", True),
         ("scripts/arcgis_pro_live_bridge.py", False),
+        ("scripts/arcgis_pro_layout_perkabig.py", False),
         ("addin/arcmap/Install/geokit_addin.py", True),
         ("addin/arcmap/Install/com_core.py", True),
         ("addin/arcmap/Install/symbology.py", True),
@@ -1523,6 +1525,57 @@ def stop_bridge():
     print("[OK] Pro toolbox Start reloads the installed bridge and frees the old port first")
 
 
+def check_pro_perkabig_layout_pure_helpers():
+    """The Pro PerKaBIG generator's arcpy-free half: page geometry, scales, texts, legend rules."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gk_pro_layout", os.path.join(ROOT, "scripts", "arcgis_pro_layout_perkabig.py"))
+    lay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lay)
+
+    # Same A3 geometry as the ArcMap generator: 8 cm panel at s=1.414 on the right.
+    g = lay.page_geometry("a3", "utm")
+    assert g["page"] == (42.0, 29.7)
+    px1, py1, px2, py2 = g["panel"]
+    assert abs((px2 - px1) - 8.0 * 1.414) < 1e-9 and abs(px2 - (42.0 - 0.72 * 1.414)) < 1e-9
+    nx1, _, nx2, _ = g["neat"]
+    mx1, _, mx2, _ = g["map"]
+    assert abs((mx1 - nx1) - 1.08 * 1.414) < 1e-9 and nx2 < px1
+    assert lay.page_geometry("a3", "none")["map"] == g["neat"]
+    assert lay.page_geometry("bogus", "utm")["page"] == (29.7, 21.0)
+    head_bot = g["header"][0]
+    assert g["insets"][1] == g["north_scale"][0] < head_bot < py2
+
+    # Two insets split the band side by side; one inset takes it alone; none -> nothing.
+    both = lay.inset_boxes(g, True, True)
+    assert [b[1] for b in both] == ["PETUNJUK LETAK PETA", "DIAGRAM LOKASI"]
+    assert both[0][2][2] < both[1][2][0]
+    assert len(lay.inset_boxes(g, False, True)) == 1 and lay.inset_boxes(g, False, False) == []
+
+    assert lay.snap_scale(61234) == 75000 and lay.snap_scale(5000) == 5000
+    assert lay.snap_scale(5e7) == lay.STD_SCALES[-1]
+    assert lay.nice_grid_interval(75000) == 5000.0 and lay.nice_grid_interval(1e6) == 50000.0
+    assert abs(lay.nice_dms_interval(75000) - 2.0 / 60.0) < 1e-12
+    assert lay.scale_text(75000) == "SKALA 1 : 75.000"
+    use_m, div, bar = lay.select_scalebar_division(75000, 6.0)
+    assert not use_m and div == 1.0 and bar <= 6.0 * 0.78
+    assert lay.wrap_text("PETA PERUBAHAN GARIS PANTAI", 26) == "PETA PERUBAHAN GARIS\nPANTAI"
+
+    assert lay.projection_text("WGS_1984_UTM_Zone_49S", "D_WGS_1984", "utm") == [
+        ("Proyeksi", "UTM Zona 49S"), ("Sistem Grid", "Grid UTM (Meter)"), ("Datum Horizontal", "WGS 1984")]
+
+    # Extent fitting keeps the center and only grows to the frame's aspect.
+    ext = lay.fit_extent_to_frame((0.0, 0.0, 100.0, 100.0), 20.0, 10.0)
+    assert ext == (-50.0, 0.0, 150.0, 100.0)
+
+    # Legend: categorized layers show their name over the classes; a single symbol shows one row.
+    assert lay.legend_item_style("UniqueValueRenderer") == (True, True)
+    assert lay.legend_item_style("GraduatedColorsRenderer") == (True, True)
+    assert lay.legend_item_style("SimpleRenderer") == (False, True)
+    print("[OK] Pro PerKaBIG layout helpers (geometry, scales, texts, legend rules)")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -1543,4 +1596,5 @@ if __name__ == "__main__":
     check_pro_layer_fields_off_main_thread()
     check_pro_unique_style_line_width_and_class_order()
     check_pro_toolbox_start_reloads_bridge()
+    check_pro_perkabig_layout_pure_helpers()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

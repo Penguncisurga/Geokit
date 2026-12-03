@@ -300,6 +300,51 @@ def _style_class_symbol(symbol, rgb, shape, req):
     symbol.outlineWidth = float(req.get("outline_width") or 0.0)
 
 
+def _load_layout_module():
+    """geokit_pro_layout.py next to this file, read fresh on every call so a reinstall applies
+    without restarting the bridge. Started with exec() in the Python window there is no __file__:
+    then the default install folder is used."""
+    import importlib.util
+    here = globals().get("__file__")
+    folder = os.path.dirname(os.path.abspath(here)) if here else os.path.join(
+        os.path.expanduser("~"), ".geokit", "pro")
+    path = os.path.join(folder, "geokit_pro_layout.py")
+    if not os.path.exists(path):
+        return None
+    spec = importlib.util.spec_from_file_location("geokit_pro_layout", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _perkabig_layout(aprx, m, req):
+    lay = _load_layout_module()
+    if lay is None:
+        return {"ok": False, "error": "geokit_pro_layout.py is missing next to the bridge: "
+                                      "run `geokit live install-pro-bridge` again."}
+    # Rebuilding from a GeoKit layout view: no active map, so take the main map from its name.
+    av_name = getattr(aprx.activeView, "name", "") or ""
+    prefix = lay.LAYOUT_PREFIX + " - "
+    if aprx.activeMap is None and av_name.startswith(prefix):
+        named = [x for x in aprx.listMaps() if x.name == av_name[len(prefix):]]
+        if named:
+            m = named[0]
+    opts = dict(req)
+    zoom = req.get("zoom_layer")
+    if zoom:
+        lyr = _find_layer(m, zoom)
+        if lyr is None:
+            return {"ok": False, "error": "Layer not found: %s" % zoom}
+        opts["zoom_layer_obj"] = lyr
+    else:
+        mv = aprx.activeView
+        if type(mv).__name__ == "MapView" and mv.map.name == m.name:
+            e = mv.camera.getExtent()
+            opts["view_extent"] = (e.XMin, e.YMin, e.XMax, e.YMax)
+    opts["hide_legend"] = [n.strip() for n in str(req.get("hide_legend") or "").split(",") if n.strip()]
+    return lay.build_perkabig_layout(arcpy, aprx, m, opts)
+
+
 def _find_layer_exact(m, name):
     """Exact name or long name match only: moving layers must never pick a near-miss."""
     target = (name or "").strip().lower()
@@ -655,10 +700,7 @@ def _handle_request(req):
 
     if action == "layout_update":
         if (req.get("template") or "").lower() == "perkabig":
-            return {
-                "ok": False,
-                "error": "Automated 7-section PerKaBIG layout template generation is currently supported in the ArcMap 10.x Add-In; in ArcGIS Pro, open a Layout template first and use `layout_update` to update text elements (title/region/subtitle/source/author/edition/note).",
-            }
+            return _perkabig_layout(aprx, m, req)
         layouts = aprx.listLayouts()
         av = aprx.activeView
         lyt = av if hasattr(av, "listElements") else (layouts[0] if layouts else None)

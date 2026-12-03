@@ -434,6 +434,9 @@ fn test_install_pro_bridge_extracts_script_and_pyt() {
     let pyt_path = out_dir.join("GeoKit_Live_Bridge.pyt");
     assert!(py_path.is_file(), "geokit_pro_bridge.py missing");
     assert!(pyt_path.is_file(), "GeoKit_Live_Bridge.pyt missing");
+    let layout_path = out_dir.join("geokit_pro_layout.py");
+    let layout_src = fs::read_to_string(&layout_path).expect("geokit_pro_layout.py missing");
+    assert!(layout_src.contains("def build_perkabig_layout("));
 
     let py_src = fs::read_to_string(&py_path).unwrap();
     assert!(py_src.contains("def start_bridge("));

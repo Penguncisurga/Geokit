@@ -13,6 +13,7 @@ use crate::engine::abs_string;
 
 const ARCMAP_ADDIN_BYTES: &[u8] = include_bytes!("../../addin/arcmap/geokit-arcmap.esriaddin");
 const PRO_BRIDGE_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_live_bridge.py");
+const PRO_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_perkabig.py");
 
 #[derive(Debug, Subcommand)]
 pub enum LiveCommand {
@@ -305,7 +306,7 @@ pub enum LiveCommand {
         /// Optional footer note / disclaimer (defaults to official PerKaBIG disclaimer)
         #[arg(long)]
         note: Option<String>,
-        /// Optional PNG logo path for the institution block
+        /// Optional PNG logo path for the institution block (ArcMap add-in only for now)
         #[arg(long)]
         logo: Option<PathBuf>,
         /// Optional context polygon shapefile (e.g. Province boundaries) to build an automatic DIAGRAM LOKASI inset map with red extent box!
@@ -636,6 +637,11 @@ fn install_pro_bridge(out: Option<&Path>) -> Result<()> {
     let script_path = target_dir.join("geokit_pro_bridge.py");
     std::fs::write(&script_path, PRO_BRIDGE_SCRIPT)
         .with_context(|| format!("Failed to write {}", script_path.display()))?;
+
+    // The bridge loads the PerKaBIG layout generator from its own folder.
+    let layout_path = target_dir.join("geokit_pro_layout.py");
+    std::fs::write(&layout_path, PRO_LAYOUT_SCRIPT)
+        .with_context(|| format!("Failed to write {}", layout_path.display()))?;
 
     let pyt_path = target_dir.join("GeoKit_Live_Bridge.pyt");
     let pyt_content = r#"# -*- coding: utf-8 -*-
