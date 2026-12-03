@@ -4,7 +4,7 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.19.1] - 2026-12-04
 
 ### Fixed
 - **GeoJSON Inputs No Longer Lose Their Features on ArcGIS Pro (P0-4)**: With `--engine arcgis`, a GeoJSON input of points or lines (`gp clip pts.geojson --aoi aoi.geojson`) came out as an empty polygon layer while the command still reported OK, because `JSONToFeatures` assumes polygons unless told otherwise. The geometry type is now read from the file (Point, MultiPoint, LineString/MultiLineString, Polygon/MultiPolygon; FeatureCollection or a single Feature, also with a UTF-8 BOM) and passed on. The staged copy must hold every feature of the file. A file that mixes geometry types, holds an unsupported type, or loses features while staging is refused with a message naming the file, and no temporary files are left behind. `--engine auto` and `gdal` were not affected.
