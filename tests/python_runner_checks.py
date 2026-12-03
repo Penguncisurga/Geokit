@@ -1360,6 +1360,169 @@ def check_bridge_version_parity():
     print(f"[OK] Bridge version parity: Cargo.toml == config.xml == add-in == Pro bridge ({want})")
 
 
+def check_pro_unique_style_line_width_and_class_order():
+    """Pro bridge unique/graduated styles: polyline width comes from `width` (an outline width
+    of 0 made every line invisible), polygons keep `outline_width`, and `classes` sets the
+    order the colors are given in."""
+    import importlib.util
+    import types
+
+    class _Sym:
+        """Records what the bridge sets; a line symbol has no outline of its own."""
+
+        def __init__(self, shape):
+            self.shape = shape
+            self.set = {}
+
+        def __setattr__(self, key, value):
+            if key in ("shape", "set"):
+                object.__setattr__(self, key, value)
+            else:
+                self.set[key] = value
+
+    def _item(label, shape):
+        return types.SimpleNamespace(label=label, values=[[label]], symbol=_Sym(shape))
+
+    def _layer(name, shape, labels):
+        items = [_item(lbl, shape) for lbl in labels]
+        brks = [types.SimpleNamespace(symbol=_Sym(shape)) for _ in range(2)]
+        renderer = types.SimpleNamespace(groups=[types.SimpleNamespace(items=items)], classBreaks=brks)
+        sym = types.SimpleNamespace(renderer=renderer, updateRenderer=lambda _r: None)
+        lyr = types.SimpleNamespace(name=name, longName=name, isFeatureLayer=True, isRasterLayer=False,
+                                    symbology=sym, shape=shape)
+        return lyr, items, brks
+
+    line, line_items, line_brks = _layer("transek", "Polyline", ["Abrasi", "Akresi", "Stabil"])
+    poly, poly_items, _ = _layer("kelas", "Polygon", ["Rendah", "Tinggi"])
+    fake_map = types.SimpleNamespace(listLayers=lambda: [line, poly])
+    stub_arcpy = types.ModuleType("arcpy")
+    stub_arcpy.mp = types.SimpleNamespace(
+        ArcGISProject=lambda _s: types.SimpleNamespace(activeMap=fake_map, listMaps=lambda: [fake_map]))
+    stub_arcpy.Describe = lambda lyr: types.SimpleNamespace(shapeType=lyr.shape)
+    old_arcpy = sys.modules.get("arcpy")
+    sys.modules["arcpy"] = stub_arcpy
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "gk_pro_bridge_style", os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        # What `geokit live style` sends: width 1.4 and outline_width 0 are always present.
+        r = mod._handle_request({
+            "action": "style_layer", "layer": "transek", "field": "KELAS", "mode": "unique",
+            "classes": "Abrasi,Stabil,Akresi", "colors": "#D73027,#9E9E9E,#1A9850",
+            "width": 1.6, "outline_width": 0.0,
+        })
+        assert r["ok"], r
+        by_label = {it.label: it.symbol.set for it in line_items}
+        for lbl, s in by_label.items():
+            assert s.get("size") == 1.6, f"line width not applied to {lbl}: {s}"
+            assert "outlineWidth" not in s, f"outline width set on line symbol {lbl} (draws it 0 pt wide): {s}"
+        assert by_label["Abrasi"]["color"]["RGB"][:3] == [215, 48, 39], by_label
+        assert by_label["Stabil"]["color"]["RGB"][:3] == [158, 158, 158], "classes order ignored: %s" % by_label
+        assert by_label["Akresi"]["color"]["RGB"][:3] == [26, 152, 80], "classes order ignored: %s" % by_label
+
+        r = mod._handle_request({"action": "style_layer", "layer": "transek", "field": "LRR_MYR",
+                                 "mode": "graduated", "width": 2.0, "outline_width": 0.0})
+        assert r["ok"], r
+        for b in line_brks:
+            assert b.symbol.set.get("size") == 2.0 and "outlineWidth" not in b.symbol.set, b.symbol.set
+
+        r = mod._handle_request({"action": "style_layer", "layer": "kelas", "field": "KELAS", "mode": "unique",
+                                 "width": 1.4, "outline_width": 0.5})
+        assert r["ok"], r
+        for it in poly_items:
+            assert it.symbol.set.get("outlineWidth") == 0.5 and "size" not in it.symbol.set, it.symbol.set
+    finally:
+        if old_arcpy is not None:
+            sys.modules["arcpy"] = old_arcpy
+        else:
+            sys.modules.pop("arcpy", None)
+    print("[OK] Pro bridge unique/graduated styles: line width, polygon outline, classes order")
+
+
+def check_pro_toolbox_start_reloads_bridge():
+    """`Start GeoKit Live Bridge` must run the bridge file now on disk: after
+    `install-pro-bridge`, a Stop -> Start in the same ArcGIS Pro session kept the old code.
+    The old server is stopped before the reload, so its port is free again."""
+    import tempfile
+    import types
+
+    src = open(os.path.join(ROOT, "src", "commands", "live.rs"), "r", encoding="utf-8").read()
+    start = src.index('let pyt_content = r#"') + len('let pyt_content = r#"')
+    pyt_src = src[start:src.index('"#;', start)]
+
+    bridge_v = """
+VERSION = {v}
+EVENTS = __import__("sys").modules["gk_events"]
+_SERVER = None
+def start_bridge(port=9877):
+    global _SERVER
+    _SERVER = ("v{v}", port)
+    EVENTS.append(("start", VERSION, port))
+def stop_bridge():
+    global _SERVER
+    if _SERVER is not None:
+        EVENTS.append(("stop", VERSION))
+    _SERVER = None
+"""
+
+    class _Param:
+        def __init__(self, value=None, **_kw):
+            self.value = value
+
+    events = []
+    stub_arcpy = types.ModuleType("arcpy")
+    stub_arcpy.Parameter = _Param
+    saved = {k: sys.modules.get(k) for k in ("arcpy", "geokit_pro_bridge", "gk_events")}
+    sys.modules["arcpy"] = stub_arcpy
+    sys.modules["gk_events"] = events
+    sys.modules.pop("geokit_pro_bridge", None)
+    with tempfile.TemporaryDirectory() as tmp:
+        bridge_path = os.path.join(tmp, "geokit_pro_bridge.py")
+        pyt_path = os.path.join(tmp, "GeoKit_Live_Bridge.pyt")
+        with open(pyt_path, "w", encoding="utf-8") as f:
+            f.write(pyt_src)
+        old_path = list(sys.path)
+        try:
+            def write_bridge(v):
+                with open(bridge_path, "w", encoding="utf-8") as f:
+                    f.write(bridge_v.format(v=v))
+                # A new mtime and no stale bytecode, as after a real reinstall.
+                os.utime(bridge_path, (1_000_000 + v, 1_000_000 + v))
+                cache = os.path.join(tmp, "__pycache__")
+                if os.path.isdir(cache):
+                    for name in os.listdir(cache):
+                        os.remove(os.path.join(cache, name))
+
+            ns = {"__file__": pyt_path, "__name__": "gk_pyt"}
+            exec(compile(pyt_src, pyt_path, "exec"), ns)
+            msgs = types.SimpleNamespace(addMessage=lambda _m: None)
+
+            write_bridge(1)
+            ns["StartGeoKitBridge"]().execute([_Param(9878)], msgs)
+            assert events == [("start", 1, 9878)], events
+
+            write_bridge(2)  # install-pro-bridge while Pro keeps running
+            ns["StopGeoKitBridge"]().execute([], msgs)
+            ns["StartGeoKitBridge"]().execute([_Param(9878)], msgs)
+            assert events[1:] == [("stop", 1), ("start", 2, 9878)], \
+                "Start did not load the reinstalled bridge: %s" % events
+
+            # Start while running: the old server is stopped before the new code starts.
+            write_bridge(3)
+            ns["StartGeoKitBridge"]().execute([_Param(None)], msgs)
+            assert events[3:] == [("stop", 2), ("start", 3, 9877)], events
+            assert sys.modules["geokit_pro_bridge"].VERSION == 3
+        finally:
+            sys.path[:] = old_path
+            for k, v in saved.items():
+                if v is not None:
+                    sys.modules[k] = v
+                else:
+                    sys.modules.pop(k, None)
+    print("[OK] Pro toolbox Start reloads the installed bridge and frees the old port first")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -1378,4 +1541,6 @@ if __name__ == "__main__":
     check_bridge_version_parity()
     check_n2_gp_arg_absolutize_rules()
     check_pro_layer_fields_off_main_thread()
+    check_pro_unique_style_line_width_and_class_order()
+    check_pro_toolbox_start_reloads_bridge()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")
