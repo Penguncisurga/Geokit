@@ -583,7 +583,7 @@ def _handle_model(action, req):
     try:
         res = getattr(tb, want)(**kwargs)
     except Exception as exc:
-        return {"ok": False, "error": f"Model '{want}' failed: {arcpy.GetMessages(2) or exc}"}
+        return {"ok": False, "error": f"Model '{want}' failed: {arcpy.GetMessages(2) or exc}" + _locked_output_hint(m, outputs)}
     finally:
         arcpy.env.overwriteOutput = prev_ow
     outs = [str(res.getOutput(i)) for i in range(res.outputCount)]
@@ -597,6 +597,26 @@ def _handle_model(action, req):
             not_added.append(f"{out}: {exc}")
     return {"ok": True, "tool": want, "outputs": [o for o in outs if o], "messages": res.getMessages(),
             "map": m.name if m is not None else None, "added": added, "not_added": not_added}
+
+
+def _locked_output_hint(m, outputs):
+    """Pro locks a dataset shown in a map, so overwriting it fails with ERROR 000464: name the layer."""
+    if m is None or not outputs:
+        return ""
+    norm = lambda p: os.path.normcase(os.path.abspath(str(p)))
+    wanted = {norm(o) for o in outputs if isinstance(o, str)}
+    used = []
+    for lyr in m.listLayers():
+        try:
+            if lyr.supports("DATASOURCE") and norm(lyr.dataSource) in wanted:
+                used.append(lyr.name)
+        except Exception:
+            continue
+    if not used:
+        return ""
+    names = ", ".join(f"'{n}'" for n in used)
+    return (f" The output is shown in map '{m.name}' as {names}, and ArcGIS Pro locks it: remove that layer "
+            f"first (geokit live remove <name>) or write to a new output.")
 
 
 def _handle_request(req):
