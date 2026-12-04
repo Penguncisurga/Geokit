@@ -178,6 +178,59 @@ pub enum HydroCommand {
         #[arg(long)]
         json: bool,
     },
+    /// USLE soil loss, erosion hazard (TBE) and sediment yield per land unit (Permenhut P.32/2009), native, no ArcGIS needed
+    Usle {
+        /// Land units: polygon .shp / .geojson in a projected metric CRS (area from geometry), or a .csv with an area column in hectares
+        input: PathBuf,
+        /// Attribute with rainfall erosivity R per unit
+        #[arg(long, conflicts_with_all = ["r", "r_csv"])]
+        r_field: Option<String>,
+        /// One R value for all units
+        #[arg(long, conflicts_with = "r_csv")]
+        r: Option<f64>,
+        /// CSV of 12 long-term mean months (MONTH, RAIN_CM; Bols also RAIN_DAYS, MAXP_CM): R summed over the year
+        #[arg(long, requires = "r_method")]
+        r_csv: Option<PathBuf>,
+        /// Monthly R formula for --r-csv: bols (Java/Madura; rain, days, max daily rain) or lenvain (rain only)
+        #[arg(long, value_enum, requires = "r_csv")]
+        r_method: Option<super::usle::RMethod>,
+        /// Soil erodibility K attribute
+        #[arg(long)]
+        k_field: String,
+        /// Slope length and steepness LS attribute
+        #[arg(long)]
+        ls_field: String,
+        /// Cover management C attribute (0-1)
+        #[arg(long)]
+        c_field: String,
+        /// Conservation practice P attribute (0-1)
+        #[arg(long)]
+        p_field: String,
+        /// Soil depth (solum) attribute in cm; gives the erosion hazard class TBE
+        #[arg(long)]
+        solum_field: Option<String>,
+        /// Sub-catchment attribute: sediment yield per sub-catchment (default: all units as one)
+        #[arg(long)]
+        subbasin_field: Option<String>,
+        /// Unit id attribute for the report (default: row number)
+        #[arg(long)]
+        id_field: Option<String>,
+        /// Sediment delivery ratio formula; no sediment yield without it
+        #[arg(long, value_enum)]
+        sdr: Option<super::usle::SdrMethod>,
+        /// Soil bulk density in g/cm3, for soil loss in mm/yr (with --sdr)
+        #[arg(long, default_value_t = 1.2)]
+        bulk_density: f64,
+        /// CSV input only: area column in hectares
+        #[arg(long, default_value = "AREA_HA")]
+        area_field: String,
+        /// Report output: .csv, .md or .json file, or a folder (writes usle.csv/.md/.json)
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Print the full result as JSON to stdout
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -242,12 +295,13 @@ pub fn run(
     let cmd = match cmd {
         HydroCommand::WaterBalance { .. } => return run_water_balance(cmd),
         HydroCommand::Cn { .. } => return run_cn(cmd, override_propy, cfg, backend),
+        HydroCommand::Usle { .. } => return run_usle(cmd),
         other => other,
     };
     let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
 
     let payload = match cmd {
-        HydroCommand::WaterBalance { .. } | HydroCommand::Cn { .. } => {
+        HydroCommand::WaterBalance { .. } | HydroCommand::Cn { .. } | HydroCommand::Usle { .. } => {
             unreachable!("handled above")
         }
         HydroCommand::Delineate {
@@ -502,6 +556,55 @@ fn run_cn(
         lulc_field,
         hsg_field,
         override_propy: override_propy.map(Path::to_path_buf),
+    })
+}
+
+fn run_usle(cmd: HydroCommand) -> Result<()> {
+    use super::usle_report::{self as usle_report, RSource, UsleRun};
+    let HydroCommand::Usle {
+        input,
+        r_field,
+        r,
+        r_csv,
+        r_method,
+        k_field,
+        ls_field,
+        c_field,
+        p_field,
+        solum_field,
+        subbasin_field,
+        id_field,
+        sdr,
+        bulk_density,
+        area_field,
+        out,
+        json,
+    } = cmd
+    else {
+        unreachable!("run_usle only takes HydroCommand::Usle");
+    };
+    let r = match (r_field, r, r_csv, r_method) {
+        (Some(f), None, None, _) => RSource::Field(f),
+        (None, Some(v), None, _) => RSource::Value(v),
+        (None, None, Some(path), Some(method)) => RSource::Csv { path, method },
+        _ => bail!("Give R as one of --r-field <attr>, --r <value>, or --r-csv <csv> --r-method bols|lenvain."),
+    };
+    usle_report::run(&UsleRun {
+        input,
+        r,
+        k_field,
+        ls_field,
+        c_field,
+        p_field,
+        solum_field,
+        subbasin_field,
+        id_field,
+        sdr,
+        bulk_density,
+        area_field,
+        out,
+        json,
+        overwrite: crate::engine::overwrite_enabled(),
     })
 }
 

@@ -137,6 +137,20 @@ fn is_leap(year: i32) -> bool {
 /// Days in a month from a label such as `2020-02`, `2021-03-15`, `3`, `Mar` or `Maret`.
 /// Labels without a year use the non-leap calendar.
 pub fn days_from_label(label: &str) -> Option<f64> {
+    let (year, month) = year_month_from_label(label)?;
+    Some(if month == 2 && year.is_some_and(is_leap) {
+        29.0
+    } else {
+        DAYS_NON_LEAP[month - 1]
+    })
+}
+
+/// Calendar month (1-12) of a label such as `2020-02`, `3`, `Mar` or `Maret`.
+pub fn month_from_label(label: &str) -> Option<usize> {
+    year_month_from_label(label).map(|(_, m)| m)
+}
+
+fn year_month_from_label(label: &str) -> Option<(Option<i32>, usize)> {
     let s = label.trim();
     // YYYY-MM or YYYY/MM, optionally followed by a day.
     let b = s.as_bytes();
@@ -148,14 +162,10 @@ pub fn days_from_label(label: &str) -> Option<f64> {
         if !(1..=12).contains(&month) {
             return None;
         }
-        return Some(if month == 2 && is_leap(year) {
-            29.0
-        } else {
-            DAYS_NON_LEAP[month - 1]
-        });
+        return Some((Some(year), month));
     }
     if let Ok(month) = s.parse::<usize>() {
-        return (1..=12).contains(&month).then(|| DAYS_NON_LEAP[month - 1]);
+        return (1..=12).contains(&month).then_some((None, month));
     }
     let word: String = s
         .chars()
@@ -178,7 +188,7 @@ pub fn days_from_label(label: &str) -> Option<f64> {
         "dec" | "des" => 12,
         _ => return None,
     };
-    Some(DAYS_NON_LEAP[month - 1])
+    Some((None, month))
 }
 
 #[cfg(test)]
@@ -243,5 +253,9 @@ mod tests {
         assert_eq!(days_from_label("Dec"), Some(31.0));
         assert_eq!(days_from_label("13"), None);
         assert_eq!(days_from_label("Bulan X"), None);
+        assert_eq!(month_from_label("1998-11"), Some(11));
+        assert_eq!(month_from_label("Agustus"), Some(8));
+        assert_eq!(month_from_label("12"), Some(12));
+        assert_eq!(month_from_label("Bulan X"), None);
     }
 }
