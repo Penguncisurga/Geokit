@@ -3650,6 +3650,327 @@ def cmd_hydro_cn_write(payload):
     return 0
 
 
+def _props_float(raster, prop):
+    return float(str(arcpy.management.GetRasterProperties(raster, prop).getOutput(0)).replace(",", "."))
+
+
+def _usle_factor(name, spec, work, cell_w):
+    """One USLE factor on the grid (the caller sets snap, extent, cell size and CRS): a float
+    constant, or a Raster saved in `work` (rasters by nearest-neighbour, polygons by cell centre)."""
+    from arcpy.sa import Float, Raster
+
+    if "value" in spec:
+        return float(spec["value"])
+    out = os.path.join(work, f"f_{name.lower()}.tif")
+    if "raster" in spec:
+        Float(Raster(spec["raster"])).save(out)
+        return Raster(out)
+    poly, field = spec["polygons"], spec["field"]
+    fields = {f.name.lower(): f for f in arcpy.ListFields(poly)}
+    f = fields.get(str(field).lower())
+    if f is None:
+        raise ValueError(f"Field '{field}' not found in {poly}.")
+    if f.type not in ("Double", "Single", "Integer", "SmallInteger", "BigInteger"):
+        raise ValueError(f"Field '{field}' of {poly} must be numeric for {name} (got {f.type}).")
+    tmp = os.path.join(work, f"p_{name.lower()}.tif")
+    arcpy.conversion.PolygonToRaster(poly, f.name, tmp, "CELL_CENTER", "", cell_w)
+    Float(Raster(tmp)).save(out)
+    return Raster(out)
+
+
+def _usle_ls(grid, spec, work, cell_w):
+    """LS of P.32/2009 p. 45-46 from the DEM slope (percent) and slope length L (m):
+    s <= threshold: sqrt(L)(a + b s + c s^2); above it Gregory (constants from GeoKit)."""
+    from arcpy.sa import ATan, Con, Cos, Sin, Slope, SquareRoot
+
+    length = _usle_factor("L", spec["slope_length"], work, cell_w)
+    s = Slope(grid, "PERCENT_RISE")
+    a, b, c = (float(x) for x in spec["ws"])
+    g = spec["gregory"]
+    sd = ATan(s / 100.0)
+    ws = SquareRoot(length) * (a + b * s + c * s * s)
+    greg = ((length / float(g["l0"])) ** float(g["m"])) * float(g["c"]) * (Cos(sd) ** float(g["ec"])) * (
+        float(g["h"]) * (Sin(sd) ** float(g["e1"])) + Sin(sd) ** float(g["e2"])
+    )
+    out = os.path.join(work, "ls.tif")
+    Con(s <= float(spec["threshold_pct"]), ws, greg).save(out)
+    return out, length
+
+
+def _usle_class(a, breaks):
+    """Erosion class 1 + (number of lower bounds that A reaches); NoData where A is NoData."""
+    from arcpy.sa import Con, Int
+
+    cls = Con(a >= float(breaks[0]), 2, 1)
+    for b in breaks[1:]:
+        cls = cls + Con(a >= float(b), 1, 0)
+    return Int(cls)
+
+
+def _solum_row_const(v, payload):
+    for op, bound, r in payload["solum_rules"]:
+        if (v > float(bound)) if op == ">" else (v >= float(bound)):
+            return int(r)
+    return int(payload["solum_default_row"])
+
+
+def _usle_tbe(cls, solum, payload, out):
+    """TBE code index 1..5 per cell from the solum row (GeoKit rules) and the erosion class."""
+    from arcpy.sa import Con, Int, Reclassify, RemapValue
+
+    if isinstance(solum, float):
+        row = _solum_row_const(solum, payload)
+    else:
+        # First matching rule wins: nest from the last rule outwards.
+        row = int(payload["solum_default_row"])
+        for op, bound, r in reversed(payload["solum_rules"]):
+            hit = solum > float(bound) if op == ">" else solum >= float(bound)
+            row = Con(hit, int(r), row)
+    key = Int(row * 5 + cls - 1)
+    remap = [[ri * 5 + ci, int(code)] for ri, codes in enumerate(payload["tbe_matrix"]) for ci, code in enumerate(codes)]
+    Reclassify(key, "Value", RemapValue(remap), "NODATA").save(out)
+
+
+def _value_counts(raster):
+    arcpy.management.BuildRasterAttributeTable(raster, "Overwrite")
+    with arcpy.da.SearchCursor(raster, ["Value", "Count"]) as cur:
+        return {str(int(v)): int(c) for v, c in cur}
+
+
+def _zonal_rows(zones, a_path, table):
+    from arcpy.sa import ZonalStatisticsAsTable
+
+    ZonalStatisticsAsTable(zones, "Value", a_path, table, "DATA", "ALL")
+    with arcpy.da.SearchCursor(table, ["Value", "COUNT", "SUM", "MAX"]) as cur:
+        return [(int(v), int(n), float(s), float(m)) for v, n, s, m in cur]
+
+
+def _t_mismatch(table, t, depth, work):
+    """Cells whose T lies outside the P.61/2014 Tabel 4 range for their soil thickness."""
+    from arcpy.sa import Con
+
+    bad = Con(t >= 0, 0, 0)
+    for row in table:
+        in_bin = None
+        if row["depth_lo"] is not None:
+            lo = float(row["depth_lo"])
+            in_bin = depth >= lo if row["depth_lo_incl"] else depth > lo
+        if row["depth_hi"] is not None:
+            hi_v = float(row["depth_hi"])
+            hi = depth <= hi_v if row["depth_hi_incl"] else depth < hi_v
+            in_bin = hi if in_bin is None else in_bin & hi
+        outside = t <= float(row["t_lo"])
+        if row["t_hi"] is not None:
+            outside = outside | (t > float(row["t_hi"]))
+        bad = bad + Con(in_bin & outside, 1, 0)
+    path = os.path.join(work, "t_mismatch.tif")
+    bad.save(path)
+    return _value_counts(path).get("1", 0)
+
+
+def _usle_ie(spec, t, depth, work, work_out):
+    """Erosion index IE = A / T per cell and its class (P.61/2014 Tabel 5, upper bounds
+    inclusive), the sum of T over the cells with A, and the Tabel 4 check with soil depth."""
+    from arcpy.sa import Con, Int, IsNull, Raster
+
+    has_a = IsNull(Raster(work_out["a"])) == 0
+    t_path = os.path.join(work, "t_on_a.tif")
+    Con(has_a, t).save(t_path)
+    t_r = Raster(t_path)
+    (Raster(work_out["a"]) / t_r).save(work_out["ie"])
+    ie = Raster(work_out["ie"])
+    cls = Con(ie > float(spec["breaks"][0]), 2, 1)
+    for b in spec["breaks"][1:]:
+        cls = cls + Con(ie > float(b), 1, 0)
+    Int(cls).save(work_out["ie_class"])
+    rows = _zonal_rows(work_out["class"], t_path, os.path.join(work, "t_stats.dbf"))
+    out = {
+        "ie_class_cells": _value_counts(work_out["ie_class"]),
+        "t_sum": sum(s for _, _, s, _ in rows),
+        "t_path": t_path,
+        "t_mismatch_cells": None,
+    }
+    if depth is not None:
+        out["t_mismatch_cells"] = _t_mismatch(spec["t_table"], t_r, Con(has_a, depth), work)
+    return out
+
+
+def _usle_subbasins(spec, a_path, work, cell_w, t_path=None):
+    poly, field = spec["polygons"], spec["field"]
+    if str(field).lower() not in {f.name.lower() for f in arcpy.ListFields(poly)}:
+        raise ValueError(f"Field '{field}' not found in {poly}.")
+    zones = os.path.join(work, "subbasins.tif")
+    arcpy.conversion.PolygonToRaster(poly, field, zones, "CELL_CENTER", "", cell_w)
+    names = _raster_text_map(zones, field)
+    rows = _zonal_rows(zones, a_path, os.path.join(work, "sub_stats.dbf"))
+    t_by = {}
+    if t_path:
+        t_by = {v: s for v, _, s, _ in _zonal_rows(zones, t_path, os.path.join(work, "sub_t.dbf"))}
+    return [
+        {"name": (names or {}).get(v) or str(v), "cells": n, "a_sum": s, "t_sum": t_by.get(v)}
+        for v, n, s, _ in rows
+    ]
+
+
+def _usle_aoi(aoi, work, cell_w):
+    """AOI polygons on the grid (the caller sets the environment): raster with data inside."""
+    if not aoi:
+        return None
+    d = arcpy.Describe(aoi)
+    if getattr(d, "shapeType", "") != "Polygon":
+        raise ValueError(f"--aoi {aoi} must be a polygon layer.")
+    out = os.path.join(work, "aoi.tif")
+    arcpy.conversion.PolygonToRaster(aoi, d.OIDFieldName, out, "CELL_CENTER", "", cell_w)
+    return out
+
+
+def _inside(mask, r):
+    """`r` inside the AOI (NoData outside), or `r` itself without an AOI."""
+    from arcpy.sa import Con, IsNull, Raster
+
+    return r if mask is None else Con(IsNull(Raster(mask)) == 0, r)
+
+
+def cmd_hydro_usle_compute(payload):
+    """hydro usle raster mode, step 1: A = R x K x LS x C x P per cell on the DEM/LS grid, erosion
+    class and TBE in the work folder, and the counts and sums GeoKit needs for the report."""
+    grid_spec = payload["grid"]
+    grid = grid_spec.get("dem") or grid_spec.get("ls")
+    work = payload["work_dir"]
+    checkout_spatial_analyst()
+    from arcpy.sa import Float, IsNull, Raster
+
+    desc = arcpy.Describe(grid)
+    sr = desc.spatialReference
+    if sr is None or sr.type != "Projected" or abs(float(sr.metersPerUnit) - 1.0) > 1e-6:
+        print(
+            f"Grid raster {grid} must be in a projected CRS in metres "
+            f"(got {getattr(sr, 'name', 'unknown')}). Reproject it first.",
+            file=sys.stderr,
+        )
+        return 1
+    cell_w, cell_h = float(desc.meanCellWidth), float(desc.meanCellHeight)
+    work_out = {k: os.path.join(work, f"{k}.tif") for k in ("a", "class", "tbe", "ie", "ie_class")}
+    ranges = {}
+    try:
+        with arcpy.EnvManager(snapRaster=grid, extent=grid, cellSize=grid, outputCoordinateSystem=sr):
+            mask = _usle_aoi(payload.get("aoi"), work, cell_w)
+            facs = {}
+            for name in ("R", "K", "C", "P", "SOLUM", "T", "SOIL_DEPTH"):
+                spec = payload["factors"].get(name)
+                if spec is not None:
+                    facs[name] = _usle_factor(name, spec, work, cell_w)
+            if "dem" in grid_spec:
+                ls_path, length = _usle_ls(grid, payload["ls_p32"], work, cell_w)
+                if mask is not None:
+                    _inside(mask, Raster(ls_path)).save(os.path.join(work, "ls_aoi.tif"))
+                    ls_path = os.path.join(work, "ls_aoi.tif")
+                work_out["ls"] = ls_path
+                if not isinstance(length, float):
+                    facs["L"] = length
+                ls = Raster(ls_path)
+            else:
+                # A copy, so statistics are never written next to the user's raster.
+                ls_copy = os.path.join(work, "ls_in.tif")
+                Float(Raster(grid)).save(ls_copy)
+                ls = Raster(ls_copy)
+                facs["LS"] = ls
+            for name, f in facs.items():
+                if not isinstance(f, float):
+                    # Ranges inside the AOI only: values outside it are never used.
+                    if mask is not None:
+                        f = _inside(mask, f)
+                        f.save(os.path.join(work, f"range_{name.lower()}.tif"))
+                    arcpy.management.CalculateStatistics(f)
+                    ranges[name] = [_props_float(f, "MINIMUM"), _props_float(f, "MAXIMUM")]
+            a = _inside(mask, facs["R"] * facs["K"] * ls * facs["C"] * facs["P"])
+            a.save(work_out["a"])
+            cls = _usle_class(Raster(work_out["a"]), payload["class_breaks"])
+            cls.save(work_out["class"])
+            if "SOLUM" in facs:
+                _usle_tbe(Raster(work_out["class"]), facs["SOLUM"], payload, work_out["tbe"])
+            else:
+                del work_out["tbe"]
+            ie_stats = {}
+            if payload.get("ie"):
+                ie_stats = _usle_ie(payload["ie"], facs["T"], facs.get("SOIL_DEPTH"), work, work_out)
+            else:
+                del work_out["ie"], work_out["ie_class"]
+            null_path = os.path.join(work, "grid_null.tif")
+            _inside(mask, IsNull(grid)).save(null_path)
+            grid_cells = _value_counts(null_path).get("0", 0)
+            rows = _zonal_rows(work_out["class"], work_out["a"], os.path.join(work, "class_stats.dbf"))
+            subs = None
+            if payload.get("subbasins"):
+                subs = _usle_subbasins(
+                    payload["subbasins"], work_out["a"], work, cell_w, ie_stats.get("t_path")
+                )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    epsg = getattr(sr, "factoryCode", 0) or 0
+    result = {
+        "crs_label": f"{sr.name} (EPSG:{epsg})" if epsg else sr.name,
+        "cell_w": cell_w,
+        "cell_h": cell_h,
+        "grid_cells": grid_cells,
+        "a_cells": sum(n for _, n, _, _ in rows),
+        "a_sum": sum(s for _, _, s, _ in rows),
+        "a_max": max((m for _, _, _, m in rows), default=0.0),
+        "class_cells": {str(v): n for v, n, _, _ in rows},
+        "tbe_cells": _value_counts(work_out["tbe"]) if "tbe" in work_out else None,
+        "factor_range": ranges,
+        "subbasins": subs,
+        "ie_class_cells": ie_stats.get("ie_class_cells"),
+        "t_sum": ie_stats.get("t_sum"),
+        "t_mismatch_cells": ie_stats.get("t_mismatch_cells"),
+        "work": work_out,
+    }
+    with open(payload["result_json"], "w", encoding="utf-8") as fh:
+        json.dump(result, fh)
+    print(f"OK USLE on {result['a_cells']} cells")
+    return 0
+
+
+def cmd_hydro_usle_write(payload):
+    """hydro usle raster mode, step 2: copy the checked work rasters to their targets (LZW)."""
+    pairs = payload["rasters"]
+    inputs = payload.get("inputs") or []
+    overwrite = _is_overwrite(payload)
+    for _, out, *_ in pairs:
+        err = _check_safe_output(out, inputs, overwrite)
+        if err:
+            print(err, file=sys.stderr)
+            return 1
+    with arcpy.EnvManager(compression="LZW"):
+        for src, out, *rest in pairs:
+            parent = os.path.dirname(out)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            if overwrite and arcpy.Exists(out):
+                arcpy.management.Delete(out)
+            arcpy.management.CopyRaster(src, out)
+            labels = rest[0] if rest else None
+            if labels:
+                _write_class_labels(out, labels)
+            print(f"OK Raster -> {out}")
+    return 0
+
+
+def _write_class_labels(raster, labels):
+    """Legend text per pixel value in the attribute table (KELAS), so a unique-value legend
+    shows the class names instead of 1..5."""
+    # CopyRaster carries the work raster's table; rebuilding it on the copy fails (ERROR 000049).
+    if "value" not in {f.name.lower() for f in arcpy.ListFields(raster)}:
+        arcpy.management.BuildRasterAttributeTable(raster)
+    arcpy.management.AddField(raster, "KELAS", "TEXT", field_length=40)
+    names = {int(v): str(t) for v, t in labels}
+    with arcpy.da.UpdateCursor(raster, ["Value", "KELAS"]) as cur:
+        for row in cur:
+            row[1] = names.get(int(row[0]), str(row[0]))
+            cur.updateRow(row)
+
+
 def cmd_hydro_flood_inundation(payload):
     """Coastal/rob flood inundation simulation (Bathtub Model) from DEM across water-level scenarios."""
     dem_path = payload["dem"]
@@ -4067,6 +4388,8 @@ HANDLERS = {
     "hydro_flood_inundation": cmd_hydro_flood_inundation,
     "hydro_cn_tabulate": cmd_hydro_cn_tabulate,
     "hydro_cn_write": cmd_hydro_cn_write,
+    "hydro_usle_compute": cmd_hydro_usle_compute,
+    "hydro_usle_write": cmd_hydro_usle_write,
 }
 
 
