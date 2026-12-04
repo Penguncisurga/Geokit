@@ -533,17 +533,18 @@ fn fetch_planetary_computer_sas(sas_url: &str) -> Result<String> {
     Ok(tok.to_string())
 }
 
-/// Attempts fast cloud-native COG windowed download directly over HTTP range requests via GDAL `/vsicurl/`.
-/// Returns `Ok(true)` if downloaded & clipped cleanly, `Ok(false)` if GDAL is unavailable or `/vsicurl/` failed
-/// (caller then falls back to full `curl_download` + local clip).
-fn try_gdal_vsicurl_clip(url: &str, aoi_path: &Path, target_epsg: Option<u32>, dst: &Path) -> bool {
+/// Clips (and reprojects) a raster to the AOI with one `gdalwarp -cutline -crop_to_cutline` call.
+/// `src` is a `/vsicurl/` URL (cloud-native COG window over HTTP range requests) or a local file.
+/// Every band of a scene must go through this same call: a band clipped another way lands on a
+/// grid shifted by a pixel (seen with LE07 2001: 515x442 vs 516x443).
+/// Returns false if GDAL is unavailable or gdalwarp failed; nothing is left behind then.
+fn gdalwarp_clip(src: &str, aoi_path: &Path, target_epsg: Option<u32>, dst: &Path) -> bool {
     let gdal = detect_gdal();
     let Some(ref gdalwarp) = gdal.gdalwarp else {
         return false;
     };
     let part = dst.with_extension("tif.part");
     let _ = fs::remove_file(&part);
-    let vsi_src = format!("/vsicurl/{url}");
     let mut cmd = Command::new(gdalwarp);
     crate::engine::gdal::apply_gdal_env(&mut cmd, &gdal);
     cmd.env("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
@@ -565,7 +566,7 @@ fn try_gdal_vsicurl_clip(url: &str, aoi_path: &Path, target_epsg: Option<u32>, d
     if let Some(code) = target_epsg {
         cmd.args(["-t_srs", &format!("EPSG:{code}")]);
     }
-    cmd.arg(&vsi_src).arg(&part);
+    cmd.arg(src).arg(&part);
     let ok = cmd.output().map(|o| o.status.success()).unwrap_or(false)
         && fs::metadata(&part).map(|m| m.len()).unwrap_or(0) > 0;
     if ok && fs::rename(&part, dst).is_ok() {
@@ -573,6 +574,54 @@ fn try_gdal_vsicurl_clip(url: &str, aoi_path: &Path, target_epsg: Option<u32>, d
     }
     let _ = fs::remove_file(&part);
     false
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipMethod {
+    /// gdalwarp over HTTP range requests: only the AOI window is downloaded.
+    GdalwarpVsicurl,
+    /// Whole band downloaded, then the same gdalwarp call on the local file.
+    GdalwarpLocal,
+    /// No GDAL: `geokit gp project` + `gp clip`.
+    GeokitProjectClip,
+}
+
+impl ClipMethod {
+    fn as_str(self) -> &'static str {
+        match self {
+            ClipMethod::GdalwarpVsicurl => "gdalwarp-vsicurl",
+            ClipMethod::GdalwarpLocal => "gdalwarp-local",
+            ClipMethod::GeokitProjectClip => "geokit-project-clip",
+        }
+    }
+}
+
+/// One band clipped to the AOI. When `/vsicurl/` fails, the band is downloaded whole and
+/// clipped by the same gdalwarp call, so it stays on the grid of the other bands.
+fn clip_band(
+    url: &str,
+    aoi_path: &Path,
+    target_epsg: Option<u32>,
+    scene_dir: &Path,
+    band: &str,
+    dst: &Path,
+) -> Result<ClipMethod> {
+    if gdalwarp_clip(&format!("/vsicurl/{url}"), aoi_path, target_epsg, dst) {
+        return Ok(ClipMethod::GdalwarpVsicurl);
+    }
+    let raw_tmp = scene_dir.join(format!("_{band}_raw.tif"));
+    if let Err(e) = curl_download(url, &raw_tmp) {
+        remove_with_sidecars(&raw_tmp);
+        return Err(e);
+    }
+    let res = if gdalwarp_clip(&raw_tmp.to_string_lossy(), aoi_path, target_epsg, dst) {
+        Ok(ClipMethod::GdalwarpLocal)
+    } else {
+        clip_and_reproject_local(&raw_tmp, aoi_path, target_epsg, dst)
+            .map(|()| ClipMethod::GeokitProjectClip)
+    };
+    remove_with_sidecars(&raw_tmp);
+    res
 }
 
 fn clip_and_reproject_local(
@@ -584,7 +633,7 @@ fn clip_and_reproject_local(
     let exe = std::env::current_exe().context("Cannot locate geokit binary")?;
     let working = if let Some(code) = target_epsg {
         let proj_tmp = dst_tif.with_extension(format!("epsg{code}.tmp.tif"));
-        let _ = fs::remove_file(&proj_tmp);
+        remove_with_sidecars(&proj_tmp);
         let st = Command::new(&exe)
             .args([
                 "--overwrite",
@@ -598,6 +647,7 @@ fn clip_and_reproject_local(
             ])
             .status()?;
         if !st.success() {
+            remove_with_sidecars(&proj_tmp);
             bail!(
                 "Auto-reproject to EPSG:{code} failed for {}",
                 src_tif.display()
@@ -621,12 +671,33 @@ fn clip_and_reproject_local(
         ])
         .status()?;
     if target_epsg.is_some() {
-        let _ = fs::remove_file(&working);
+        remove_with_sidecars(&working);
     }
     if !st.success() {
         bail!("Auto-clip to AOI failed for {}", src_tif.display());
     }
     Ok(())
+}
+
+/// Removes a temporary raster and the files GDAL/ArcGIS write beside it
+/// (`x.tif.aux.xml`, `x.tif.xml`, `x.tif.ovr`, `x.tfw`): every file named `<stem>.*`.
+fn remove_with_sidecars(path: &Path) {
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else {
+        let _ = fs::remove_file(path);
+        return;
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let prefix = format!("{stem}.");
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let is_file = entry.file_type().is_ok_and(|t| t.is_file());
+        if is_file && entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn resolve_target_epsg(aoi: Option<&Path>, epsg: Option<u32>) -> Option<u32> {
@@ -857,19 +928,17 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
                 );
             }
 
-            let mut used_vsicurl = false;
+            let mut clip_method = None;
             if opts.clip_aoi {
                 if let Some(aoi_path) = opts.aoi.as_deref() {
-                    if try_gdal_vsicurl_clip(url, aoi_path, target_epsg, &dst) {
-                        used_vsicurl = true;
-                    } else {
-                        let raw_tmp = scene_dir.join(format!("_{band}_raw.tif"));
-                        curl_download(url, &raw_tmp)?;
-                        let clip_res =
-                            clip_and_reproject_local(&raw_tmp, aoi_path, target_epsg, &dst);
-                        let _ = fs::remove_file(&raw_tmp);
-                        clip_res?;
-                    }
+                    clip_method = Some(clip_band(
+                        url,
+                        aoi_path,
+                        target_epsg,
+                        &scene_dir,
+                        band,
+                        &dst,
+                    )?);
                 }
             } else {
                 curl_download(url, &dst)?;
@@ -879,7 +948,8 @@ pub fn run_stac_fetch(sensor: &str, opts: StacFetchOptions) -> Result<()> {
                 "band": band,
                 "path": dst.to_string_lossy(),
                 "clipped_to_aoi": opts.clip_aoi,
-                "vsicurl_windowed": used_vsicurl,
+                "vsicurl_windowed": clip_method == Some(ClipMethod::GdalwarpVsicurl),
+                "clip_method": clip_method.map(ClipMethod::as_str),
             }));
         }
 
@@ -1098,6 +1168,35 @@ pub fn run_worldcover_fetch(opts: WorldcoverFetchOptions) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temp_raster_is_removed_with_its_sidecars_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("green_clipped.epsg32749.tmp.tif");
+        let keep = [
+            "green_clipped.tif",
+            "green_clipped.epsg32749.tmpX.tif",
+            "blue_clipped.epsg32749.tmp.tif",
+        ];
+        let gone = [
+            "green_clipped.epsg32749.tmp.tif",
+            "green_clipped.epsg32749.tmp.tif.aux.xml",
+            "green_clipped.epsg32749.tmp.tif.xml",
+            "green_clipped.epsg32749.tmp.tfw",
+        ];
+        for n in keep.iter().chain(gone.iter()) {
+            fs::write(dir.path().join(n), "x").unwrap();
+        }
+        fs::create_dir(dir.path().join("green_clipped.epsg32749.tmp.d")).unwrap();
+        remove_with_sidecars(&tmp);
+        for n in gone {
+            assert!(!dir.path().join(n).exists(), "{n} left behind");
+        }
+        for n in keep {
+            assert!(dir.path().join(n).exists(), "{n} removed");
+        }
+        assert!(dir.path().join("green_clipped.epsg32749.tmp.d").is_dir());
+    }
 
     #[test]
     fn test_band_aliases_and_datetime_builder() {
