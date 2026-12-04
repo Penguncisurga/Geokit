@@ -279,13 +279,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_gp",
-            "description": "Run batch geoprocessing, attribute inspection/scoring/classification/union/change detection, OR dynamically discover/run ANY installed ArcGIS Pro / ArcMap tool (values, classify, calc-field, union, change, info, project, clip, merge, pack, unpack, repair, buffer, dissolve, calc-geom, intersect, erase, spatial-join, xy2shp, convert, tools, tool-usage, run).",
+            "description": "Run batch geoprocessing, attribute inspection/scoring/classification/union/change detection, OR dynamically discover/run ANY installed ArcGIS Pro / ArcMap tool (values, classify, calc-field, union, change, info, project, clip, merge, pack, unpack, repair, buffer, dissolve, calc-geom, intersect, erase, spatial-join, xy2shp, convert, tools, tool-usage, run), or list/run the ModelBuilder models and script tools of a toolbox (model-info, model-run: toolbox path in `input`, tool name in `tool`, named `params`). Over MCP a toolbox must be listed in GEOKIT_MCP_TRUSTED_TOOLBOXES, because importing it can run Python.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["info", "values", "classify", "calc-field", "union", "change", "exposure", "select", "export-table", "flatten-2d", "define-crs", "split", "clean-fields", "explode", "centroid", "join", "multi-buffer", "thiessen", "near", "eliminate", "delete-duplicates", "project", "clip", "merge", "pack", "unpack", "repair", "buffer", "dissolve", "calc-geom", "intersect", "erase", "spatial-join", "xy2shp", "convert", "tools", "tool-usage", "run"]
+                        "enum": ["info", "values", "classify", "calc-field", "union", "change", "exposure", "select", "export-table", "flatten-2d", "define-crs", "split", "clean-fields", "explode", "centroid", "join", "multi-buffer", "thiessen", "near", "eliminate", "delete-duplicates", "project", "clip", "merge", "pack", "unpack", "repair", "buffer", "dissolve", "calc-geom", "intersect", "erase", "spatial-join", "xy2shp", "convert", "tools", "tool-usage", "run", "model-info", "model-run"]
                     },
                     "input": { "type": "string", "description": "Input file, folder, .gdb, hazard polygon (for exposure), or keyword pattern (for tools)" },
                     "inputs": { "type": "array", "items": { "type": "string" }, "description": "List of input polygon paths (for union)" },
@@ -320,8 +320,9 @@ fn tool_definitions() -> Value {
                     "x_field": { "type": "string", "description": "X / Longitude column name (for xy2shp, default: lon)" },
                     "y_field": { "type": "string", "description": "Y / Latitude column name (for xy2shp, default: lat)" },
                     "to": { "type": "string", "enum": ["shp", "gpkg", "geojson", "kml", "fgb"], "description": "Target vector format (for convert)" },
-                    "tool": { "type": "string", "description": "Exact ArcPy tool name e.g. Buffer_analysis or Slope_sa (for tool-usage or run)" },
+                    "tool": { "type": "string", "description": "Exact ArcPy tool name e.g. Buffer_analysis or Slope_sa (for tool-usage or run), or the model/tool name in the toolbox (for model-info, model-run)" },
                     "args": { "type": "array", "items": { "type": "string" }, "description": "Positional arguments passed to ArcPy tool (for run)" },
+                    "params": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Named model parameters, e.g. {\"Cell_Size\": \"30\"} (for model-run; names from model-info)" },
                     "where": { "type": "string", "description": "SQL WHERE clause (for select)" },
                     "keep": { "type": "string", "description": "Comma-separated field names to keep (for clean-fields)" },
                     "drop": { "type": "string", "description": "Comma-separated field names to drop (for clean-fields)" },
@@ -529,7 +530,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_live",
-            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, add-manifest layer trees, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge). ArcGIS Pro only: create-map, create-layout (page + one map frame), activate a map/layout view, and `map` / `layout` to target a map or layout by name instead of the active one.",
+            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, add-manifest layer trees, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge). ArcGIS Pro only: create-map, create-layout (page + one map frame), activate a map/layout view, and `map` / `layout` to target a map or layout by name instead of the active one. ArcGIS Pro only: model-info / model-run list and run the ModelBuilder models and script tools of a toolbox (toolbox path in `path`, tool name in `tool`, named `params`; outputs are added to the map). Over MCP a toolbox must be listed in GEOKIT_MCP_TRUSTED_TOOLBOXES.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -565,9 +566,9 @@ fn tool_definitions() -> Value {
                             "create-map",
                             "create-layout",
                             "activate"
-                        ]
+                        , "model-info", "model-run"]
                     },
-                    "path": { "type": "string", "description": "Dataset path or folder (for add), or the .json/.toml layer-tree manifest (for add-manifest)" },
+                    "path": { "type": "string", "description": "Dataset path or folder (for add), the .json/.toml layer-tree manifest (for add-manifest), or the .atbx/.tbx/.pyt toolbox (for model-info, model-run)" },
                     "map": { "type": "string", "description": "ArcGIS Pro: exact map name to work on instead of the active map (any action; create-layout puts it in the new map frame)" },
                     "layout": { "type": "string", "description": "ArcGIS Pro: exact layout name for atlas, layout and export instead of the active layout" },
                     "activate": { "type": "boolean", "description": "Open the new map or layout view (for create-map, create-layout)" },
@@ -634,8 +635,9 @@ fn tool_definitions() -> Value {
                     "limit": { "type": "integer", "description": "Maximum number of atlas pages to export" },
                     "overwrite": { "type": "boolean", "description": "Overwrite existing atlas output files (default: false Safe Mode)" },
                     "pattern": { "type": "string", "description": "Keyword/wildcard filter e.g. 'clip' or '*_sa' (for tools)" },
-                    "tool": { "type": "string", "description": "Exact ArcPy tool name e.g. Buffer_analysis or Slope_sa (for tool-usage or run-gp)" },
-                    "args": { "type": "array", "items": { "type": "string" }, "description": "Positional tool arguments in order (for run-gp)" }
+                    "tool": { "type": "string", "description": "Exact ArcPy tool name e.g. Buffer_analysis or Slope_sa (for tool-usage or run-gp), or the model/tool name in the toolbox (for model-info, model-run)" },
+                    "args": { "type": "array", "items": { "type": "string" }, "description": "Positional tool arguments in order (for run-gp)" },
+                    "params": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Named model parameters, e.g. {\"Cell_Size\": \"30\"} (for model-run; names from model-info)" }
                 },
                 "required": ["action"]
             }
@@ -956,13 +958,13 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_summary" => str_arg(args, "out").is_none(),
         "geokit_gp" => matches!(
             str_arg(args, "action"),
-            Some("info" | "values" | "tools" | "tool-usage")
+            Some("info" | "values" | "tools" | "tool-usage" | "model-info")
         ),
         "geokit_layout" => matches!(str_arg(args, "action"), Some("list")),
         "geokit_map_links" => matches!(str_arg(args, "action"), Some("broken-links")),
         "geokit_live" => matches!(
             str_arg(args, "action"),
-            Some("ping" | "layers" | "layer-info" | "tools" | "tool-usage")
+            Some("ping" | "layers" | "layer-info" | "tools" | "tool-usage" | "model-info")
         ),
         "geokit_daemon" => matches!(str_arg(args, "action"), Some("status")),
         "geokit_accuracy" => {
@@ -1175,6 +1177,46 @@ fn is_dangerous_gp_tool(tool: &str) -> bool {
     .any(|p| base.starts_with(p))
         || base == "importtoolbox"
         || (base.starts_with("execute") && base.contains("sql"))
+}
+
+/// `params` object of `model-run` as repeated `--param NAME=VALUE`.
+fn push_model_params(args: &Value, cli_args: &mut Vec<String>) {
+    if let Some(obj) = args.get("params").and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            let val = match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            cli_args.extend(["--param".into(), format!("{k}={val}")]);
+        }
+    }
+}
+
+/// Toolboxes the owner lets agents import, `;`-separated (paths contain `:` on Windows).
+const MCP_TRUSTED_TOOLBOXES_ENV: &str = "GEOKIT_MCP_TRUSTED_TOOLBOXES";
+
+/// S5 gate for `model-info` / `model-run` from an agent: importing a toolbox runs its
+/// Python (.pyt, script tools, Calculate Value), so only toolboxes the owner listed in
+/// GEOKIT_MCP_TRUSTED_TOOLBOXES are accepted, unless GEOKIT_MCP_ALLOW_RUN_GP=1.
+pub(crate) fn check_toolbox_for_agent(toolbox: &std::path::Path) -> Result<(), String> {
+    if mcp_allow_run_gp() {
+        return Ok(());
+    }
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    let wanted = canon(toolbox);
+    let trusted = std::env::var(MCP_TRUSTED_TOOLBOXES_ENV).unwrap_or_default();
+    let listed = trusted
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .any(|t| wanted.is_some() && canon(std::path::Path::new(t)) == wanted);
+    if listed {
+        return Ok(());
+    }
+    Err(format!(
+        "Blocked toolbox {} over MCP: importing a toolbox can run arbitrary Python (.pyt,          script tools, Calculate Value), so agents may only use toolboxes the owner listed in          {MCP_TRUSTED_TOOLBOXES_ENV} (`;`-separated paths) in the MCP server environment.          Or run `geokit gp model-info` / `model-run` yourself in a terminal.",
+        toolbox.display()
+    ))
 }
 
 fn mcp_allow_run_gp() -> bool {
@@ -1498,6 +1540,7 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             if let Some(lim) = args.get("limit").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--limit".into(), lim.to_string()]);
             }
+            push_model_params(args, &mut cli_args);
             if action == "values" || bool_arg(args, "json") {
                 cli_args.push("--json".into());
             }
@@ -2110,6 +2153,7 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     }
                 }
             }
+            push_model_params(args, &mut cli_args);
         }
         "geokit_toolbox" => {
             let (Some(tb_name), Some(out)) = (str_arg(args, "name"), str_arg(args, "out")) else {

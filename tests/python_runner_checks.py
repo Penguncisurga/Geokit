@@ -1589,6 +1589,54 @@ def stop_bridge():
     print("[OK] Pro toolbox Start reloads the installed bridge and frees the old port first")
 
 
+def check_gp_model_param_matching():
+    """gp model-run: NAME=VALUE pairs are matched to the tool's parameters before anything runs."""
+    import tempfile
+
+    params = [
+        {"name": "in_features", "type": "Required", "direction": "Input", "default": None},
+        {"name": "distance", "type": "Required", "direction": "Input", "default": "100 Meters"},
+        {"name": "dissolve", "type": "Optional", "direction": "Input", "default": "NONE"},
+        {"name": "out_features", "type": "Required", "direction": "Output", "default": None},
+        {"name": "result_count", "type": "Derived", "direction": "Output", "default": None},
+    ]
+    for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py"):
+        with tempfile.TemporaryDirectory() as tmp:
+            with _stub_runner(rel, tmp) as mod:
+                kw, ins, outs = mod._model_kwargs(
+                    params, ["IN_FEATURES=a.shp", "out_features = b.shp"], lambda v: "ABS:" + v)
+                assert kw == {"in_features": "ABS:a.shp", "out_features": "ABS: b.shp"}, (rel, kw)
+                assert ins == ["ABS:a.shp"] and outs == ["ABS: b.shp"], (rel, ins, outs)
+                for pairs, needle in (
+                    (["jarak=5", "in_features=a", "out_features=b"], "Unknown parameter 'jarak'"),
+                    (["result_count=3", "in_features=a", "out_features=b"], "derived output"),
+                    (["in_features=a", "In_Features=b", "out_features=c"], "given twice"),
+                    (["in_features"], "NAME=VALUE"),
+                    (["distance=5"], "Missing required parameter(s): in_features, out_features"),
+                ):
+                    try:
+                        mod._model_kwargs(params, pairs)
+                        raise AssertionError("%s: %r was accepted" % (rel, pairs))
+                    except ValueError as exc:
+                        assert needle in str(exc), (rel, pairs, str(exc))
+                bad = os.path.join(tmp, "model.zip")
+                open(bad, "w").close()
+                for path, needle in ((bad, ".atbx, .tbx or .pyt"), (os.path.join(tmp, "x.atbx"), "not found")):
+                    try:
+                        mod._import_model_toolbox(path)
+                        raise AssertionError("%s: toolbox %s was accepted" % (rel, path))
+                    except ValueError as exc:
+                        assert needle in str(exc), (rel, str(exc))
+    # The live Pro bridge carries a copy of the same helpers: they must not drift apart.
+    def block(rel):
+        src = open(os.path.join(ROOT, rel), encoding="utf-8").read()
+        end = "def _handle_model" if "bridge" in rel else "def _checkout_model_extensions"
+        return src[src.index("_MODEL_TOOLBOX_EXTS = ("):src.index(end)].rstrip()
+    assert block("scripts/arcpy_runner.py") == block("scripts/arcgis_pro_live_bridge.py"),         "model helpers differ between arcpy_runner.py and the Pro bridge"
+    assert block("scripts/arcpy_runner.py") == block("scripts/arcmap_runner.py"), "model helpers differ between the runners"
+    print("[OK] gp model-run matches NAME=VALUE parameters and refuses bad ones (Pro + ArcMap runners, bridge copy in sync)")
+
+
 def check_bridge_fingerprint():
     """`ping` reports bridge_fingerprint: FNV-1a 64 of the bridge file, CRLF read as LF.
 
@@ -1639,5 +1687,6 @@ if __name__ == "__main__":
     check_pro_layer_fields_off_main_thread()
     check_pro_unique_style_line_width_and_class_order()
     check_pro_toolbox_start_reloads_bridge()
+    check_gp_model_param_matching()
     check_bridge_fingerprint()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

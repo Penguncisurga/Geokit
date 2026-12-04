@@ -195,6 +195,30 @@ pub enum LiveCommand {
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
+    /// ArcGIS Pro: list the models / script tools of a toolbox (.atbx, .tbx, .pyt) and their parameters
+    ModelInfo {
+        /// Toolbox file (.atbx, .tbx or .pyt)
+        toolbox: PathBuf,
+        /// Only this tool (name as listed, e.g. Model1)
+        tool: Option<String>,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// ArcGIS Pro: run a ModelBuilder model or script tool in the open project and add its outputs to the map
+    ModelRun {
+        /// Toolbox file (.atbx, .tbx or .pyt)
+        toolbox: PathBuf,
+        /// Tool name as listed by `geokit live model-info` (e.g. Model1)
+        tool: String,
+        /// Parameter as NAME=VALUE, repeatable (names from `geokit live model-info`)
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        params: Vec<String>,
+        /// Do not add the outputs to the map
+        #[arg(long)]
+        no_add: bool,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
     /// Select features live in ArcMap using an SQL WHERE clause (e.g. "KELAS = 'Hutan'")
     Select {
         /// Layer name in ArcMap
@@ -1058,9 +1082,16 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
         *t = (clean(map), clean(layout));
     }
     // S5: also enforced here so a `pipeline run` step started by MCP cannot bypass it.
-    if let LiveCommand::RunGp { tool, .. } = &cmd {
-        if crate::commands::mcp::running_under_mcp() {
-            crate::commands::mcp::check_gp_tool_for_agent(tool).map_err(anyhow::Error::msg)?;
+    if crate::commands::mcp::running_under_mcp() {
+        match &cmd {
+            LiveCommand::RunGp { tool, .. } => {
+                crate::commands::mcp::check_gp_tool_for_agent(tool).map_err(anyhow::Error::msg)?
+            }
+            LiveCommand::ModelInfo { toolbox, .. } | LiveCommand::ModelRun { toolbox, .. } => {
+                crate::commands::mcp::check_toolbox_for_agent(toolbox)
+                    .map_err(anyhow::Error::msg)?
+            }
+            _ => {}
         }
     }
     let resp = match cmd {
@@ -1251,6 +1282,48 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                     "orientation": orientation,
                     "margin_mm": margin_mm,
                     "activate": activate,
+                }),
+            )?
+        }
+        LiveCommand::ModelInfo {
+            toolbox,
+            tool,
+            port,
+        } => {
+            crate::commands::gp::check_model_toolbox(&toolbox)?;
+            send_live_request(
+                port,
+                &json!({ "action": "model_info", "toolbox": abs_string(&toolbox), "tool": tool }),
+            )?
+        }
+        LiveCommand::ModelRun {
+            toolbox,
+            tool,
+            params,
+            no_add,
+            port,
+        } => {
+            crate::commands::gp::check_model_toolbox(&toolbox)?;
+            crate::commands::gp::check_model_params(&tool, &params)?;
+            // ArcGIS Pro resolves relative paths against its own folder, not this shell's.
+            let params: Vec<String> = params
+                .iter()
+                .map(|p| match p.split_once('=') {
+                    Some((k, v)) if crate::gis::is_explicit_path_arg(v) => {
+                        format!("{}={}", k.trim(), abs_string(Path::new(v.trim())))
+                    }
+                    _ => p.clone(),
+                })
+                .collect();
+            send_live_request(
+                port,
+                &json!({
+                    "action": "model_run",
+                    "toolbox": abs_string(&toolbox),
+                    "tool": tool,
+                    "params": params,
+                    "add_to_map": !no_add,
+                    "overwrite": crate::engine::overwrite_enabled(),
                 }),
             )?
         }

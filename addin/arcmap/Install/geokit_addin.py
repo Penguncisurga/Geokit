@@ -195,6 +195,12 @@ def _handle_command_on_ui_thread(req):
             "port": PORT,
         }
 
+    if action in ("model_info", "model_run"):
+        return {
+            "ok": False,
+            "error": "live model-info / model-run are ArcGIS Pro only. For ArcMap run `geokit --engine arcmap gp model-info` / `gp model-run` (headless).",
+        }
+
     if action in ("create_map", "create_layout", "activate_view"):
         return {
             "ok": False,

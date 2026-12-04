@@ -485,6 +485,161 @@ def _handle_views(action, req):
     return {"ok": True, "created": "layout", "name": lyt.name, "map": m.name, "page_mm": [w, h], "margin_mm": margin}
 
 
+# --- live model-info / model-run (same helpers as the arcpy runner) ---
+_MODEL_TOOLBOX_EXTS = (".atbx", ".tbx", ".pyt")
+
+
+def _import_model_toolbox(path):
+    """Import a .atbx/.tbx/.pyt and return (module, alias); ValueError if it cannot be used."""
+    path = (path or "").strip()
+    if not path or not os.path.exists(path):
+        raise ValueError("Toolbox not found: %s" % path)
+    if os.path.splitext(path)[1].lower() not in _MODEL_TOOLBOX_EXTS:
+        raise ValueError("Toolbox must be a .atbx, .tbx or .pyt file: %s" % path)
+    try:
+        tb = arcpy.ImportToolbox(path)
+    except Exception as exc:
+        raise ValueError("Could not import toolbox %s: %s" % (path, exc))
+    alias = getattr(tb, "__alias__", None) or tb.__name__.split(".")[-1]
+    return tb, alias
+
+
+def _model_tools(tb):
+    return sorted(n for n in dir(tb) if not n.startswith("_") and callable(getattr(tb, n, None)))
+
+
+def _model_params(alias, tool):
+    rows = []
+    for p in arcpy.GetParameterInfo("%s_%s" % (tool, alias)) or []:
+        flt = getattr(p, "filter", None)
+        choices = None
+        if flt is not None and getattr(flt, "type", "") == "ValueList" and flt.list:
+            choices = [str(c) for c in flt.list]
+        datatype = p.datatype
+        if isinstance(datatype, (list, tuple)):
+            datatype = " | ".join(str(d) for d in datatype)
+        default = p.valueAsText
+        if default is not None and default.strip() in ("", "#"):
+            default = None  # "#" is ArcGIS for "no value"
+        rows.append({
+            "name": p.name,
+            "label": p.displayName,
+            "datatype": datatype,
+            "type": p.parameterType,
+            "direction": p.direction,
+            "default": default,
+            "choices": choices,
+        })
+    return rows
+
+
+def _model_pick_tool(tb, tool):
+    tools = _model_tools(tb)
+    if tool not in tools:
+        raise ValueError("Tool '%s' is not in this toolbox. Tools: %s" % (tool, ", ".join(tools) or "(none)"))
+    return tool
+
+
+def _model_kwargs(params, pairs, fix_value=None):
+    """Match NAME=VALUE pairs to the tool's parameters by name, ignoring case.
+
+    Returns (kwargs, inputs, outputs); ValueError names an unknown, derived, repeated
+    or missing required parameter before anything runs.
+    """
+    by_name = dict((p["name"].lower(), p) for p in params)
+    kwargs = {}
+    for pair in pairs:
+        name, sep, value = pair.partition("=")
+        name = name.strip()
+        if not sep or not name:
+            raise ValueError("Parameter must be NAME=VALUE: %s" % pair)
+        p = by_name.get(name.lower())
+        if p is None:
+            known = ", ".join(q["name"] for q in params) or "(none)"
+            raise ValueError("Unknown parameter '%s'. Parameters: %s" % (name, known))
+        if p["type"] == "Derived":
+            raise ValueError("Parameter '%s' is a derived output and cannot be set." % p["name"])
+        if p["name"] in kwargs:
+            raise ValueError("Parameter '%s' is given twice." % p["name"])
+        kwargs[p["name"]] = fix_value(value) if fix_value else value
+    missing = [p["name"] for p in params
+               if p["type"] == "Required" and p["name"] not in kwargs and not p["default"]]
+    if missing:
+        raise ValueError("Missing required parameter(s): %s" % ", ".join(missing))
+    inputs = [kwargs[p["name"]] for p in params if p["direction"] != "Output" and p["name"] in kwargs]
+    outputs = [kwargs[p["name"]] for p in params if p["direction"] == "Output" and p["name"] in kwargs]
+    return kwargs, inputs, outputs
+
+
+def _handle_model(action, req):
+    """model_info / model_run: ModelBuilder models and script tools of a toolbox (`geokit live model-*`)."""
+    try:
+        tb, alias = _import_model_toolbox(req.get("toolbox"))
+        want = (req.get("tool") or "").strip()
+        if action == "model_info":
+            tools = [_model_pick_tool(tb, want)] if want else _model_tools(tb)
+            return {"ok": True, "toolbox": req.get("toolbox"), "alias": alias,
+                    "tools": [{"tool": t, "params": _model_params(alias, t)} for t in tools]}
+        _model_pick_tool(tb, want)
+        params = _model_params(alias, want)
+        kwargs, inputs, outputs = _model_kwargs(params, req.get("params") or [])
+        overwrite = bool(req.get("overwrite", False))
+        norm = lambda p: os.path.normcase(os.path.abspath(str(p)))
+        for out in outputs:
+            if any(norm(out) == norm(i) for i in inputs if isinstance(i, str)):
+                raise ValueError(f"Refusing to overwrite input/reference dataset: {out}")
+            if not overwrite and arcpy.Exists(out):
+                raise ValueError(f"Output already exists: {out}. Pass --overwrite to replace it.")
+        m = _get_aprx_and_map(req)[1] if req.get("add_to_map", True) else None
+    except (ValueError, RuntimeError) as exc:
+        return {"ok": False, "error": str(exc)}
+    for ext in ("Spatial", "3D", "Network"):
+        try:
+            if arcpy.CheckExtension(ext) == "Available":
+                arcpy.CheckOutExtension(ext)
+        except Exception:
+            pass
+    prev_ow = arcpy.env.overwriteOutput
+    arcpy.env.overwriteOutput = overwrite
+    try:
+        res = getattr(tb, want)(**kwargs)
+    except Exception as exc:
+        return {"ok": False, "error": f"Model '{want}' failed: {arcpy.GetMessages(2) or exc}" + _locked_output_hint(m, outputs)}
+    finally:
+        arcpy.env.overwriteOutput = prev_ow
+    outs = [str(res.getOutput(i)) for i in range(res.outputCount)]
+    added, not_added = [], []
+    for out in outputs:
+        if m is None or not arcpy.Exists(out):
+            continue
+        try:
+            added.append(m.addDataFromPath(out).name)
+        except Exception as exc:
+            not_added.append(f"{out}: {exc}")
+    return {"ok": True, "tool": want, "outputs": [o for o in outs if o], "messages": res.getMessages(),
+            "map": m.name if m is not None else None, "added": added, "not_added": not_added}
+
+
+def _locked_output_hint(m, outputs):
+    """Pro locks a dataset shown in a map, so overwriting it fails with ERROR 000464: name the layer."""
+    if m is None or not outputs:
+        return ""
+    norm = lambda p: os.path.normcase(os.path.abspath(str(p)))
+    wanted = {norm(o) for o in outputs if isinstance(o, str)}
+    used = []
+    for lyr in m.listLayers():
+        try:
+            if lyr.supports("DATASOURCE") and norm(lyr.dataSource) in wanted:
+                used.append(lyr.name)
+        except Exception:
+            continue
+    if not used:
+        return ""
+    names = ", ".join(f"'{n}'" for n in used)
+    return (f" The output is shown in map '{m.name}' as {names}, and ArcGIS Pro locks it: remove that layer "
+            f"first (geokit live remove <name>) or write to a new output.")
+
+
 def _handle_request(req):
     action = req.get("action", "")
     if action == "ping":
@@ -508,6 +663,8 @@ def _handle_request(req):
         }
     if action in ("create_map", "create_layout", "activate_view"):
         return _handle_views(action, req)
+    if action in ("model_info", "model_run"):
+        return _handle_model(action, req)
     aprx, m = _get_aprx_and_map(req)
 
     if action == "list_layers":
