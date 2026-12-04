@@ -1591,6 +1591,59 @@ def stop_bridge():
     print("[OK] Pro toolbox Start reloads the installed bridge and frees the old port first")
 
 
+def check_pro_esri_layout_pure_helpers():
+    """Esri templates come from the user's ArcGIS Pro install: never bundled, found by name."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gk_pro_layout_esri", os.path.join(ROOT, "scripts", "arcgis_pro_layout_esri.py"))
+    esri = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(esri)
+
+    # Esri Master Agreement Attachment B: no .pagx in the repository.
+    for dp, dn, fn in os.walk(ROOT):
+        dn[:] = [d for d in dn if d not in (".git", "target")]
+        bundled = [f for f in fn if f.lower().endswith(".pagx")]
+        assert not bundled, "Esri template bundled in the repo: %s" % os.path.join(dp, bundled[0])
+
+    install = os.path.join("C:", os.sep, "Pro")
+    folders = esri.template_folders(install)
+    assert folders == [os.path.join(install, "Resources", "LayoutTemplates", "en-US"),
+                       os.path.join(install, "Resources", "ArcToolBox", "Templates", "ExportWebMapTemplates")]
+    listing = {folders[0]: ["Title Bar A4 Landscape.pagx", "readme.txt"],
+               folders[1]: ["A4 Portrait.pagx", "Title Bar A4 Landscape.pagx", "List.rptt"]}
+    found = esri.available_templates(folders, listdir=lambda f: listing[f], isdir=lambda f: f in listing)
+    assert sorted(found) == ["A4 Portrait", "Title Bar A4 Landscape"]
+    assert found["Title Bar A4 Landscape"].startswith(folders[0]), "first folder must win a name clash"
+    assert esri.find_template(found, "title bar a4 landscape.PAGX")[0] == "Title Bar A4 Landscape"
+    try:
+        esri.find_template(found, "A0 Landscape")
+        raise AssertionError("an unknown template must not fall back to another one")
+    except ValueError as exc:
+        assert "A4 Portrait, Title Bar A4 Landscape" in str(exc), exc
+    assert esri.available_templates([os.path.join(install, "missing")], isdir=lambda f: False) == {}
+
+    name = esri.layout_name("Summary A4 Portrait", "Map - 3")
+    assert name == "GeoKit Esri - Summary A4 Portrait - Map - 3"
+    # Only fields the template has an element for are filled; the rest are reported.
+    upd, skipped = esri.text_updates({"title": "PETA X", "author": "Satrio", "source": None},
+                                     ["Map Title", "Service Layer Credits", "Year"])
+    assert upd == [("Map Title", "PETA X")] and skipped == ["author"], (upd, skipped)
+    upd, skipped = esri.text_updates({"title": "T", "author": "A", "source": "S"},
+                                     ["Title", "Author", "Credits", "{Date}"])
+    assert upd == [("Title", "T"), ("Author", "A"), ("Credits", "S")] and skipped == []
+    assert esri.padded(0, 0, 100, 50) == (-8.0, -4.0, 108.0, 54.0)
+    assert esri.union_extent([(0, 0, 1, 1), (-2, 0.5, 0.5, 3)]) == (-2, 0, 1, 3)
+    assert esri.union_extent([]) is None
+
+    bridge = open(os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"), encoding="utf-8").read()
+    assert 'ESRI_LAYOUT_PREFIX = "%s - "' % esri.LAYOUT_PREFIX in bridge, "bridge Esri prefix drifted"
+    assert '"geokit_pro_layout_esri", "build_esri_layout"' in bridge
+    live = open(os.path.join(ROOT, "src", "commands", "live.rs"), encoding="utf-8").read()
+    assert 'join("geokit_pro_layout_esri.py")' in live, "install-pro-bridge must ship the Esri importer"
+    print("[OK] Pro Esri layout templates (from the Pro install, never bundled; found by name; text targets)")
+
+
 def check_pro_perkabig_layout_pure_helpers():
     """The Pro PerKaBIG generator's arcpy-free half: page geometry, scales, texts, legend rules."""
     import importlib.util
@@ -1800,6 +1853,7 @@ if __name__ == "__main__":
     check_pro_unique_style_line_width_and_class_order()
     check_pro_toolbox_start_reloads_bridge()
     check_pro_perkabig_layout_pure_helpers()
+    check_pro_esri_layout_pure_helpers()
     check_gp_model_param_matching()
     check_bridge_fingerprint()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

@@ -338,6 +338,8 @@ geokit live labels "Batas Administrasi Desa" --show true --field NAMOBJ --halo t
 geokit live layout --template perkabig --paper a4 --title "PETA KERAWANAN BENCANA" --region "WILAYAH STUDI" --author "Laboratorium SIG" --inset-petunjuk ./batas_kabupaten.shp --inset-layer ./batas_provinsi.shp --grid-mode dual --north-style big --source "1. DEM SRTM 30m & Pengolahan GeoKit" --zoom-layer batas_studi --hide-legend "hillshade,Basemap" --grid true
 geokit live select "Batas Administrasi Desa" --where "KELAS = 'Hutan'"
 geokit live export --out ./peta_perkabig.png --dpi 300
+# A layout template from your own ArcGIS Pro install (not bundled with GeoKit; an unknown name lists the available ones)
+geokit live layout --template esri --esri-name "Title Bar A4 Landscape" --map Map3 --title "PETA LOKASI" --zoom-layer batas_studi
 geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./atlas_out --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN"
 geokit live save --out ./peta_kerja.mxd
 

@@ -593,7 +593,8 @@ fn tool_definitions() -> Value {
                     "scale": { "type": "string", "description": "Target scale or 'auto' to snap to standard scale (for zoom)" },
                     "halo": { "type": "boolean", "description": "White halo around labels (for labels, default: true)" },
                     "font_size": { "type": "number", "description": "Label font size in pt (for labels)" },
-                    "template": { "type": "string", "enum": ["perkabig"], "description": "Built-in PerKaBIG No. 3/2016 7-section layout generator (for layout)" },
+                    "template": { "type": "string", "enum": ["perkabig", "esri"], "description": "Layout generator (for layout): perkabig (PerKaBIG No. 3/2016 7-section layout) or esri (a template imported from the user's own ArcGIS Pro installation, named by esri_name; ArcGIS Pro only)" },
+                    "esri_name": { "type": "string", "description": "Esri template for template=esri: .pagx file name without extension, e.g. 'Title Bar A4 Landscape', 'Summary A4 Portrait', 'A3 Landscape'; an unknown name returns the list this ArcGIS Pro has" },
                     "paper": { "type": "string", "enum": ["a4", "a3", "a2", "a1", "a0"], "description": "Paper size for create-layout and the perkabig layout: a4 (default), a3, a2, a1 or a0 (perkabig a2 is ArcGIS Pro only)" },
                     "region": { "type": "string", "description": "Region / study area name (bold header line 3, e.g. 'KABUPATEN KENDAL')" },
                     "sheet_number": { "type": "string", "description": "Optional BIG sheet number in blue (e.g. 'Lembar: 33.24.01.2001')" },
@@ -2064,6 +2065,9 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(tpl) = str_arg(args, "template") {
                 cli_args.extend(["--template".into(), tpl.into()]);
+            }
+            if let Some(en) = str_arg(args, "esri_name") {
+                cli_args.extend(["--esri-name".into(), en.into()]);
             }
             if let Some(pp) = str_arg(args, "paper") {
                 cli_args.extend(["--paper".into(), pp.into()]);
