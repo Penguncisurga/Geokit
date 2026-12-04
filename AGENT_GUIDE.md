@@ -1,4 +1,4 @@
-# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v2.19.1`)
+# GeoKit AI Agent Playbook (`AGENT_GUIDE.md` — `v3.0.0`)
 
 > Standard Operating Procedures (SOP) for AI assistants (Claude, Antigravity, Cursor, Codex, Gemini) controlling ArcGIS Pro, ArcMap 10.x, and GDAL via **`geokit`** CLI or **`geokit mcp`** (**26 MCP tools** + 3 built-in SOP prompts).
 

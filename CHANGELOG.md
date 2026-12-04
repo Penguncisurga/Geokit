@@ -4,7 +4,7 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.0.0] - 2026-12-04
 
 ### Added
 - **Run ModelBuilder Models and Script Tools from a Toolbox (`geokit gp model-info`, `gp model-run`, `live model-info`, `live model-run`)**: `model-info <toolbox> [tool]` lists the models and script tools of a `.atbx`, `.tbx` or `.pyt` with their parameters (name, data type, required/optional/derived, input/output, default, choices; `--json`). `model-run <toolbox> <tool> --param NAME=VALUE ...` runs one by parameter name: unknown, derived, repeated and missing required parameters are refused before anything runs, relative paths are made absolute, and an existing output is kept unless `--overwrite` is given. Works headless on ArcGIS Pro and ArcMap 10.x (`--engine arcmap`); `geokit live model-run` runs it inside the open ArcGIS Pro project and adds the outputs to the target map (`--map`, or `--no-add`). Importing a toolbox runs its Python, so over MCP (`geokit_gp` / `geokit_live` actions `model-info`, `model-run`, parameter `params`) agents may only use toolboxes the owner lists in `GEOKIT_MCP_TRUSTED_TOOLBOXES` (`;`-separated), unless `GEOKIT_MCP_ALLOW_RUN_GP=1`.

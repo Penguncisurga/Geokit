@@ -24,7 +24,7 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("GEOKIT_LIVE_PORT", "9877"))
 # geokit version this bridge ships with; `geokit live ping` / `doctor` warn on mismatch.
 # Keep equal to Cargo.toml and addin/arcmap/config.xml (tests/python_runner_checks.py).
-BRIDGE_VERSION = "2.19.1"
+BRIDGE_VERSION = "3.0.0"
 
 
 def _source_fingerprint():
