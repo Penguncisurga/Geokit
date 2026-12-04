@@ -3874,21 +3874,38 @@ def cmd_hydro_usle_write(payload):
     pairs = payload["rasters"]
     inputs = payload.get("inputs") or []
     overwrite = _is_overwrite(payload)
-    for _, out in pairs:
+    for _, out, *_ in pairs:
         err = _check_safe_output(out, inputs, overwrite)
         if err:
             print(err, file=sys.stderr)
             return 1
     with arcpy.EnvManager(compression="LZW"):
-        for src, out in pairs:
+        for src, out, *rest in pairs:
             parent = os.path.dirname(out)
             if parent:
                 os.makedirs(parent, exist_ok=True)
             if overwrite and arcpy.Exists(out):
                 arcpy.management.Delete(out)
             arcpy.management.CopyRaster(src, out)
+            labels = rest[0] if rest else None
+            if labels:
+                _write_class_labels(out, labels)
             print(f"OK Raster -> {out}")
     return 0
+
+
+def _write_class_labels(raster, labels):
+    """Legend text per pixel value in the attribute table (KELAS), so a unique-value legend
+    shows the class names instead of 1..5."""
+    # CopyRaster carries the work raster's table; rebuilding it on the copy fails (ERROR 000049).
+    if "value" not in {f.name.lower() for f in arcpy.ListFields(raster)}:
+        arcpy.management.BuildRasterAttributeTable(raster)
+    arcpy.management.AddField(raster, "KELAS", "TEXT", field_length=40)
+    names = {int(v): str(t) for v, t in labels}
+    with arcpy.da.UpdateCursor(raster, ["Value", "KELAS"]) as cur:
+        for row in cur:
+            row[1] = names.get(int(row[0]), str(row[0]))
+            cur.updateRow(row)
 
 
 def cmd_hydro_flood_inundation(payload):

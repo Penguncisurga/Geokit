@@ -9,7 +9,10 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::usle::{RMethod, SdrMethod, LS_GREGORY, LS_THRESHOLD_PCT, LS_WS, TBE_CODES};
+use super::usle::{
+    RMethod, SdrMethod, EROSION_CLASS_NAMES, LS_GREGORY, LS_THRESHOLD_PCT, LS_WS, TBE_CODES,
+    TBE_NAMES,
+};
 use super::usle_report::{self as report, round, RSource};
 
 /// Lower bounds (inclusive) of erosion classes II..V (P.32/2009 Tabel 17, owner decision).
@@ -357,6 +360,37 @@ pub(crate) fn compute_payload(
     })
 }
 
+/// Legend text per pixel value, written to the raster attribute table as KELAS. Erosion
+/// classes have no names in P.32/2009 (Tabel 17 gives numerals and t/ha/yr ranges only);
+/// TBE names are from p. 53.
+pub(crate) fn raster_labels(name: &str) -> Option<Vec<(u8, String)>> {
+    match name {
+        "class" => Some(
+            EROSION_CLASS_NAMES
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let range = match i {
+                        0 => format!("< {}", CLASS_BREAKS[0]),
+                        4 => format!("> {}", CLASS_BREAKS[3]),
+                        _ => format!("{}-{}", CLASS_BREAKS[i - 1], CLASS_BREAKS[i]),
+                    };
+                    (i as u8 + 1, format!("{c}: {range} t/ha/th"))
+                })
+                .collect(),
+        ),
+        "tbe" => Some(
+            TBE_CODES
+                .iter()
+                .zip(TBE_NAMES)
+                .enumerate()
+                .map(|(i, (c, n))| (i as u8 + 1, format!("{c} {n}")))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
 /// TBE matrix as code indices 1..5 (`TBE_CODES`), rows = solum, columns = erosion class.
 pub(crate) fn tbe_matrix_codes() -> Vec<Vec<u8>> {
     (0..4)
@@ -439,7 +473,11 @@ pub fn run(r: &UsleRasterRun) -> Result<()> {
                 let src = stats.work.get(*name).with_context(|| {
                     format!("ArcGIS Pro did not return the work raster '{name}'")
                 })?;
-                Ok(json!([src, crate::engine::abs_string(dst)]))
+                Ok(json!([
+                    src,
+                    crate::engine::abs_string(dst),
+                    raster_labels(name)
+                ]))
             })
             .collect::<Result<Vec<Value>>>()?;
         crate::engine::run_arcpy_job(
@@ -737,6 +775,18 @@ mod tests {
                 .map(|v| v.ends_with("das.shp")),
             Some(true)
         );
+    }
+
+    #[test]
+    fn legend_labels_follow_p32_tabel_17() {
+        let class = raster_labels("class").unwrap();
+        assert_eq!(class[0], (1, "I: < 15 t/ha/th".to_string()));
+        assert_eq!(class[1], (2, "II: 15-60 t/ha/th".to_string()));
+        assert_eq!(class[4], (5, "V: > 480 t/ha/th".to_string()));
+        let tbe = raster_labels("tbe").unwrap();
+        assert_eq!(tbe[0], (1, "SR-0 Sangat Ringan".to_string()));
+        assert_eq!(tbe[4], (5, "SB-IV Sangat Berat".to_string()));
+        assert!(raster_labels("a").is_none());
     }
 
     #[test]
