@@ -456,16 +456,16 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup (out optional for both; cn is read-only without out and raster_out).",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn"] },
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle"] },
                     "dem": { "type": "string", "description": "Input DEM raster path (required for delineate, basin, flood-inundation)" },
                     "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance and cn: optional .csv/.md/.json report or folder" },
                     "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance). For cn: polygon .shp/.geojson in a projected metric CRS, .csv with an area column in hectares, or an integer land-cover raster .tif/.img (ArcGIS Pro, needs hsg_layer)" },
                     "hsg_layer": { "type": "string", "description": "Raster cn: soil groups as an integer raster or polygons (polygons need hsg_field)" },
-                    "raster_out": { "type": "string", "description": "Raster cn: folder for cn.tif and q_mm.tif" },
+                    "raster_out": { "type": "string", "description": "Raster cn: folder for cn.tif and q_mm.tif. Raster usle: folder for the USLE rasters" },
                     "rain_mm": { "type": "number", "description": "Design storm rainfall depth P in mm (required for cn)" },
                     "cn_field": { "type": "string", "description": "Attribute holding CN (ARC II) (for cn; instead of lulc_field+hsg_field)" },
                     "lulc_field": { "type": "string", "description": "Land-cover class attribute (for cn; for a raster, its attribute-table field with class names, default the pixel value)" },
@@ -475,7 +475,32 @@ fn tool_definitions() -> Value {
                     "dual_hsg": { "type": "string", "enum": ["drained", "undrained"], "description": "How to read dual soil groups; required when they occur (for cn)" },
                     "arc": { "type": "integer", "enum": [1, 2, 3], "description": "Antecedent runoff condition (default 2, for cn)" },
                     "ia_ratio": { "type": "number", "description": "Initial abstraction ratio Ia/S (default 0.2, for cn)" },
-                    "area_field": { "type": "string", "description": "CSV input area column in hectares (default AREA_HA, for cn)" },
+                    "area_field": { "type": "string", "description": "CSV input area column in hectares (default AREA_HA, for cn and usle)" },
+                    "r_field": { "type": "string", "description": "Attribute with rainfall erosivity R (for usle; raster usle: numeric field of the r polygons)" },
+                    "r": { "type": ["number", "string"], "description": "One R value for all units (for usle; raster usle: a number, a raster, or polygons with r_field)" },
+                    "ls": { "type": "string", "description": "Raster usle: ready LS raster; sets the grid" },
+                    "slope_length": { "type": ["number", "string"], "description": "Raster usle with dem: slope length L in m as a number, a raster, or polygons with slope_length_field" },
+                    "slope_length_field": { "type": "string", "description": "Raster usle: numeric field of the slope_length polygons" },
+                    "k": { "type": ["number", "string"], "description": "Raster usle: K as a number, a raster, or polygons with k_field" },
+                    "c": { "type": ["number", "string"], "description": "Raster usle: C 0-1 as a number, a raster, or polygons with c_field" },
+                    "p": { "type": ["number", "string"], "description": "Raster usle: P 0-1 as a number, a raster, or polygons with p_field" },
+                    "solum": { "type": ["number", "string"], "description": "Raster usle: soil depth in cm as a number, a raster, or polygons with solum_field; gives TBE" },
+                    "subbasins": { "type": "string", "description": "Raster usle: sub-catchment polygons, named by subbasin_field" },
+                    "t": { "type": ["number", "string"], "description": "Raster usle: tolerated erosion T t/ha/yr (P.61/2014 Tabel 4) as a number, a raster, or polygons with t_field; gives the erosion index IE = A/T, classes Sangat rendah-Sangat tinggi" },
+                    "t_field": { "type": "string", "description": "Raster usle: numeric field of the t polygons" },
+                    "soil_depth": { "type": ["number", "string"], "description": "Raster usle: soil thickness cm as a number, a raster, or polygons with soil_depth_field; checks t against P.61/2014 Tabel 4" },
+                    "soil_depth_field": { "type": "string", "description": "Raster usle: numeric field of the soil_depth polygons" },
+                    "r_csv": { "type": "string", "description": "CSV of 12 long-term mean months MONTH, RAIN_CM (+ RAIN_DAYS, MAXP_CM for bols); R summed over the year (for usle, with r_method)" },
+                    "r_method": { "type": "string", "enum": ["bols", "lenvain"], "description": "Monthly R formula for r_csv (for usle)" },
+                    "k_field": { "type": "string", "description": "Soil erodibility K attribute (for usle)" },
+                    "ls_field": { "type": "string", "description": "Slope length and steepness LS attribute (for usle)" },
+                    "c_field": { "type": "string", "description": "Cover management C attribute 0-1 (for usle)" },
+                    "p_field": { "type": "string", "description": "Conservation practice P attribute 0-1 (for usle)" },
+                    "solum_field": { "type": "string", "description": "Soil depth attribute in cm; gives the erosion hazard class TBE (for usle)" },
+                    "subbasin_field": { "type": "string", "description": "Sub-catchment attribute for sediment yield (for usle; default all units as one)" },
+                    "id_field": { "type": "string", "description": "Unit id attribute for the report (for usle)" },
+                    "sdr": { "type": "string", "enum": ["vanoni", "boyce", "usda"], "description": "Sediment delivery ratio formula; no sediment yield without it (for usle)" },
+                    "bulk_density": { "type": "number", "description": "Soil bulk density g/cm3 for soil loss in mm/yr (default 1.2, for usle with sdr)" },
                     "method": { "type": "string", "enum": ["mock", "thornthwaite"], "description": "Water-balance method (for water-balance)" },
                     "area_km2": { "type": "number", "description": "Catchment area in km2 (required for water-balance method mock)" },
                     "m_pct": { "type": "number", "description": "Mock exposed surface m in percent 0-100 (default 30; calibrate)" },
@@ -494,7 +519,7 @@ fn tool_definitions() -> Value {
                     "threshold": { "type": "integer", "description": "Stream accumulation threshold (for delineate)" },
                     "pour_point": { "type": "string", "description": "Optional outlet point shapefile (for delineate)" },
                     "levels": { "type": "string", "description": "Comma-separated water-level scenarios in meters e.g. '0.5,1.0,1.5' (for flood-inundation)" },
-                    "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation)" },
+                    "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation); raster usle: compute only inside these polygons" },
                     "polygons": { "type": "boolean", "description": "Export dissolved flood polygons with AREA_HA (default: true, for flood-inundation)" },
                     "table": { "type": "string", "description": "Optional summary report path (.md/.csv/.json, for flood-inundation)" },
                     "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
@@ -955,13 +980,27 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         }
         "geokit_agri" => str_arg(args, "out").is_none(),
         "geokit_hydro" => {
-            matches!(str_arg(args, "action"), Some("water-balance" | "cn"))
-                && str_arg(args, "out").is_none()
+            matches!(
+                str_arg(args, "action"),
+                Some("water-balance" | "cn" | "usle")
+            ) && str_arg(args, "out").is_none()
                 && str_arg(args, "raster_out").is_none()
         }
         _ => false,
     }
 }
+
+/// usle arguments that are a number, a raster or a polygon layer.
+const USLE_FACTOR_KEYS: [&str; 8] = [
+    "r",
+    "slope_length",
+    "k",
+    "c",
+    "p",
+    "solum",
+    "t",
+    "soil_depth",
+];
 
 fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), String> {
     if std::env::var("GEOKIT_WORKSPACE_ROOT")
@@ -1012,7 +1051,20 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "lookup",
         "hsg_layer",
         "raster_out",
+        "r_csv",
+        "subbasins",
     ];
+    // usle factors: a string that is not a number is a raster or polygon path.
+    if tool_name == "geokit_hydro" {
+        for k in USLE_FACTOR_KEYS.iter().copied().chain(["ls"]) {
+            let Some(p) = str_arg(args, k) else { continue };
+            if p.trim().replace(',', ".").parse::<f64>().is_ok() {
+                continue;
+            }
+            crate::gis::validate_within_workspace_root(std::path::Path::new(p))
+                .map_err(|e| e.to_string())?;
+        }
+    }
     for k in path_keys {
         // In geokit_db, `table` is a PostgreSQL SQL table name rather than a filesystem path.
         if k == "table" && tool_name == "geokit_db" {
@@ -1707,6 +1759,62 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(v) = args.get("ia_ratio").and_then(|v| v.as_f64()) {
                 cli_args.extend(["--ia-ratio".into(), v.to_string()]);
+            }
+        }
+        "geokit_hydro" if str_arg(args, "action") == Some("usle") => {
+            let raster = str_arg(args, "dem").is_some() || str_arg(args, "ls").is_some();
+            cli_args.extend(["hydro".into(), "usle".into()]);
+            match str_arg(args, "input") {
+                Some(input) => cli_args.push(input.into()),
+                None if raster => {}
+                None => {
+                    return (
+                        "Missing required argument for usle: input (or dem/ls for the raster mode)"
+                            .into(),
+                        true,
+                    )
+                }
+            }
+            cli_args.push("--json".into());
+            for key in [
+                "dem",
+                "ls",
+                "slope_length_field",
+                "t_field",
+                "soil_depth_field",
+                "subbasins",
+                "aoi",
+                "raster_out",
+                "r_field",
+                "r_csv",
+                "r_method",
+                "k_field",
+                "ls_field",
+                "c_field",
+                "p_field",
+                "solum_field",
+                "subbasin_field",
+                "id_field",
+                "sdr",
+                "area_field",
+                "out",
+            ] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+            // `--flag=value`, so a negative number reaches the range checks instead of clap.
+            if let Some(v) = args.get("bulk_density").and_then(|v| v.as_f64()) {
+                cli_args.push(format!("--bulk-density={v}"));
+            }
+            // A number, a raster or a polygon layer.
+            for key in USLE_FACTOR_KEYS {
+                let v = match args.get(key) {
+                    Some(Value::Number(n)) => n.to_string(),
+                    Some(Value::String(t)) => t.clone(),
+                    _ => continue,
+                };
+                cli_args.push(format!("--{}={v}", key.replace('_', "-")));
             }
         }
         "geokit_coastal" => {
