@@ -26,6 +26,7 @@ def check_syntax():
     py3_files = [
         "scripts/arcpy_runner.py",
         "scripts/arcgis_pro_live_bridge.py",
+        "scripts/arcgis_pro_layout_perkabig.py",
         "addin/arcmap/build_addin.py",
     ]
     for rel in py3_files:
@@ -299,6 +300,7 @@ def check_pyflakes_and_runner_stubs():
         ("scripts/arcpy_runner.py", False),
         ("scripts/arcmap_runner.py", True),
         ("scripts/arcgis_pro_live_bridge.py", False),
+        ("scripts/arcgis_pro_layout_perkabig.py", False),
         ("addin/arcmap/Install/geokit_addin.py", True),
         ("addin/arcmap/Install/com_core.py", True),
         ("addin/arcmap/Install/symbology.py", True),
@@ -1589,6 +1591,277 @@ def stop_bridge():
     print("[OK] Pro toolbox Start reloads the installed bridge and frees the old port first")
 
 
+def check_pro_sni_layout_specs():
+    """RBI (SNI 6502) and KLHK (Perdirjen PKTL P.6/2017) numbers and page geometry."""
+    import importlib.util
+
+    def load(name, rel):
+        spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "scripts", rel))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    sp = load("gk_sni_specs", "arcgis_pro_layout_sni_specs.py")
+    # The SNI values as written (Docs/GEOKIT_RISET_SNI_RBI_GEOLOGI_HASIL.md).
+    assert sp.rbi_spec(25000)["tick_m"] == 1000 and sp.rbi_spec(25000)["label_m"] == 5000
+    assert sp.rbi_spec(250000)["tick_m"] == 10000 and sp.rbi_spec(250000)["label_m"] == 50000
+    assert sp.rbi_spec(10000)["tick_m"] == 200 and sp.rbi_spec(10000)["page"] == (59.5, 54.5)
+    assert [sp.rbi_spec(k)["graticule_s"] for k in (10000, 25000, 50000, 250000)] == [600, 30, 60, 600]
+    assert [sp.rbi_spec(k)["contour_m"] for k in (10000, 25000, 50000, 250000)] == [5.0, 12.5, 25.0, 100.0]
+    for bad in (100000, 0, None):
+        try:
+            sp.rbi_spec(bad)
+            raise AssertionError("RBI scale %r must be refused" % bad)
+        except ValueError as exc:
+            assert "SNI 6502" in str(exc)
+    k = sp.klhk_spec(100000)
+    assert k["format"] == "50k" and k["graticule_s"] == 600, k
+    assert sp.klhk_spec(250000)["face"] == (66.65, 44.49) and sp.klhk_spec(25000)["graticule_s"] == 150
+
+    # RBI: the Lampiran D boxes stay on the page, the column right of the face, the row below it.
+    g = sp.rbi_geometry((82.5, 52.5))
+    fx1, fy1, fx2, fy2 = g["face"]
+    assert abs(fx1 - 1.2) < 1e-9 and abs(fy2 - (52.5 - 1.2)) < 1e-9
+    for key, (x1, y1, x2, y2) in g["items"].items():
+        assert 0 < x1 < x2 <= 82.5 and 0 < y1 < y2 <= 52.5, (key, x1, y1, x2, y2)
+    assert all(g["items"][i][0] > fx2 for i in (1, "2", "3", 4, 5, 6, 7, 8, 9, 10))
+    assert all(g["items"][i][3] < fy1 for i in (11, 12, 13, 14, 15, 16))
+    assert g["items"][1][3] > g["items"][10][3], "item 1 is at the top of the column"
+    assert abs(sp.rbi_geometry((29.7, 21.0))["s"] - 1.0) < 1e-9
+
+    # KLHK Tabel 3: face, 1 cm gap and 16.5 cm panel, centred; Gambar 11 adds a 15 cm row.
+    g = sp.klhk_geometry(sp.klhk_spec(50000), "sni", False)
+    fx1, fy1, fx2, fy2 = g["face"]
+    px1, py1, px2, py2 = g["panel"]
+    assert g["page"] == (80.0, 60.0) and g["factor"] == 1.0
+    assert abs((fx2 - fx1) - 55.6) < 1e-9 and abs((fy2 - fy1) - 55.6) < 1e-9
+    assert abs((px1 - fx2) - 1.0) < 1e-9 and abs((px2 - px1) - 16.5) < 1e-9
+    assert abs(fx1 - (80.0 - px2)) < 1e-9 and abs(fy1 - (60.0 - fy2)) < 1e-9, "centred"
+    assert g["signature_row"] is None and abs(g["items"][16][1] - py1) < 1e-9
+    g = sp.klhk_geometry(sp.klhk_spec(250000), "sni", True)
+    assert g["page"] == (90.0, 66.0) and abs(g["signature_row"][3] - (g["face"][1] - 1.0)) < 1e-9
+    g = sp.klhk_geometry(sp.klhk_spec(50000), "a3", False)
+    assert abs(g["factor"] - min(42.0 / 80.0, 29.7 / 60.0)) < 1e-9 and g["page"] == (42.0, 29.7)
+    assert sp.snap_scale(50000 / g["factor"]) == 125000
+    try:
+        sp.page_size("a5", (1, 1))
+        raise AssertionError("unknown paper must be refused")
+    except ValueError:
+        pass
+
+    # Perdirjen p. 24 area decimals; convergence; texts.
+    assert sp.area_text(1234.4) == "1.234 ha" and sp.area_text(500) == "500 ha"
+    assert sp.area_text(123.456) == "123,46 ha" and sp.area_text(12.3456) == "12,346 ha"
+    assert sp.area_text(49.9996) == "50,000 ha"  # below 50 keeps 3 decimals even when it rounds up
+    assert abs(sp.grid_convergence_deg(111.0, 0.0, 111.0)) < 1e-12
+    assert abs(sp.grid_convergence_deg(112.0, -7.0, 111.0) - (-0.12188)) < 1e-4
+    assert sp.dms_text(-0.12188) == "0°07'19\" B" and sp.dms_text(0.5) == "0°30'00\" T"
+    assert sp.interval_text(150) == "2'30\"" and sp.interval_text(1200) == "20'"
+    assert sp.interval_text(30) == '30"' and sp.interval_text(15) == '15"'
+    assert sp.contour_text(12.5) == "12,5 m" and sp.utm_wkid(110.4, -7.0) == 32749
+
+    sni = load("gk_sni_layout", "arcgis_pro_layout_sni.py")
+    bridge = open(os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"), encoding="utf-8").read()
+    geo = load("gk_geologi_layout", "arcgis_pro_layout_geologi.py")
+    prefixes = [sni.LAYOUT_PREFIX[k] for k in ("rbi", "klhk")] + [geo.LAYOUT_PREFIX]
+    want = "SNI_LAYOUT_PREFIXES = (%s)" % ", ".join('"%s - "' % p for p in prefixes)
+    assert want in bridge, "bridge RBI/KLHK/Geologi prefixes drifted"
+    assert geo.INSET.startswith(geo.LAYOUT_PREFIX + " - ")
+    assert geo.TITLES[4] == ("KORELASI SATUAN PETA", "CORRELATION MAP UNITS"), "SNI Gambar 7 wording"
+    assert set(geo.TITLES) | {2, 3, 13} == set(sp.GEOLOGI_ITEMS), "every Gambar 7 item has a title"
+
+    # SNI 13-4691-1998: 2.7 grid intervals, 2.5.2 paper, Gambar 7 boxes on a portrait page.
+    assert [sp.geologi_spec(k)["grid_s"] for k in (25000, 50000, 100000, 250000)] == [15, 30, 60, 60]
+    assert all(v["label_s"] % v["grid_s"] == 0 for v in sp.GEOLOGI_SPECS.values()), "labels on grid lines"
+    for bad in (10000, 500000):
+        try:
+            sp.geologi_spec(bad)
+            raise AssertionError("geological scale %r must be refused" % bad)
+        except ValueError as exc:
+            assert "SNI 13-4691-1998" in str(exc)
+    g = sp.geologi_geometry("sni")
+    assert g["page"] == (65.0, 100.0)
+    fx1, fy1, fx2, fy2 = g["face"]
+    for key, (x1, y1, x2, y2) in g["items"].items():
+        assert 0 < x1 < x2 < 65.0 and 0 < y1 < y2 < 100.0, (key, x1, y1, x2, y2)
+        overlap = x1 < fx2 and x2 > fx1 and y1 < fy2 and y2 > fy1
+        assert not overlap, "item %s overlaps the map face" % key
+    assert all(g["items"][i][0] > fx2 for i in (4, 5, 6)), "legend column right of the face"
+    assert all(g["items"][i][3] < fy1 for i in (7, 8, 9, 10, 11, 12, 13, 14)), "rows under the face"
+    assert sp.geologi_geometry("a3")["page"] == (29.7, 42.0), "A sizes turn upright"
+    assert sni._north_text(None, None).count("(diisi manual)") == 1
+    live = open(os.path.join(ROOT, "src", "commands", "live.rs"), encoding="utf-8").read()
+    for f in ("geokit_pro_layout_sni.py", "geokit_pro_layout_sni_specs.py", "geokit_pro_layout_geologi.py"):
+        assert '"%s"' % f in live, "install-pro-bridge must ship " + f
+    assert "RBI_SCALES: [u32; 4] = [10_000, 25_000, 50_000, 250_000]" in live
+    assert "KLHK_SCALES: [u32; 4] = [25_000, 50_000, 100_000, 250_000]" in live
+    assert "GEOLOGI_SCALES: [u32; 4] = [25_000, 50_000, 100_000, 250_000]" in live
+    print("[OK] Pro RBI/KLHK/Geologi layout specs (SNI 6502, Perdirjen P.6/2017, SNI 13-4691-1998)")
+
+
+def check_pro_esri_layout_pure_helpers():
+    """Esri templates come from the user's ArcGIS Pro install: never bundled, found by name."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gk_pro_layout_esri", os.path.join(ROOT, "scripts", "arcgis_pro_layout_esri.py"))
+    esri = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(esri)
+
+    # Esri Master Agreement Attachment B: no .pagx in the repository.
+    for dp, dn, fn in os.walk(ROOT):
+        dn[:] = [d for d in dn if d not in (".git", "target")]
+        bundled = [f for f in fn if f.lower().endswith(".pagx")]
+        assert not bundled, "Esri template bundled in the repo: %s" % os.path.join(dp, bundled[0])
+
+    install = os.path.join("C:", os.sep, "Pro")
+    folders = esri.template_folders(install)
+    assert folders == [os.path.join(install, "Resources", "LayoutTemplates", "en-US"),
+                       os.path.join(install, "Resources", "ArcToolBox", "Templates", "ExportWebMapTemplates")]
+    listing = {folders[0]: ["Title Bar A4 Landscape.pagx", "readme.txt"],
+               folders[1]: ["A4 Portrait.pagx", "Title Bar A4 Landscape.pagx", "List.rptt"]}
+    found = esri.available_templates(folders, listdir=lambda f: listing[f], isdir=lambda f: f in listing)
+    assert sorted(found) == ["A4 Portrait", "Title Bar A4 Landscape"]
+    assert found["Title Bar A4 Landscape"].startswith(folders[0]), "first folder must win a name clash"
+    assert esri.find_template(found, "title bar a4 landscape.PAGX")[0] == "Title Bar A4 Landscape"
+    try:
+        esri.find_template(found, "A0 Landscape")
+        raise AssertionError("an unknown template must not fall back to another one")
+    except ValueError as exc:
+        assert "A4 Portrait, Title Bar A4 Landscape" in str(exc), exc
+    assert esri.available_templates([os.path.join(install, "missing")], isdir=lambda f: False) == {}
+
+    name = esri.layout_name("Summary A4 Portrait", "Map - 3")
+    assert name == "GeoKit Esri - Summary A4 Portrait - Map - 3"
+    # Only fields the template has an element for are filled; the rest are reported.
+    upd, skipped = esri.text_updates({"title": "PETA X", "author": "Satrio", "source": None},
+                                     ["Map Title", "Service Layer Credits", "Year"])
+    assert upd == [("Map Title", "PETA X")] and skipped == ["author"], (upd, skipped)
+    upd, skipped = esri.text_updates({"title": "T", "author": "A", "source": "S"},
+                                     ["Title", "Author", "Credits", "{Date}"])
+    assert upd == [("Title", "T"), ("Author", "A"), ("Credits", "S")] and skipped == []
+    assert esri.padded(0, 0, 100, 50) == (-8.0, -4.0, 108.0, 54.0)
+    assert esri.union_extent([(0, 0, 1, 1), (-2, 0.5, 0.5, 3)]) == (-2, 0, 1, 3)
+    assert esri.union_extent([]) is None
+
+    bridge = open(os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"), encoding="utf-8").read()
+    assert 'ESRI_LAYOUT_PREFIX = "%s - "' % esri.LAYOUT_PREFIX in bridge, "bridge Esri prefix drifted"
+    assert '"geokit_pro_layout_esri", "build_esri_layout"' in bridge
+    live = open(os.path.join(ROOT, "src", "commands", "live.rs"), encoding="utf-8").read()
+    assert '("geokit_pro_layout_esri.py", PRO_ESRI_LAYOUT_SCRIPT)' in live, "install-pro-bridge must ship the Esri importer"
+    print("[OK] Pro Esri layout templates (from the Pro install, never bundled; found by name; text targets)")
+
+
+def check_pro_perkabig_layout_pure_helpers():
+    """The Pro PerKaBIG generator's arcpy-free half: page geometry, scales, texts, legend rules."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gk_pro_layout", os.path.join(ROOT, "scripts", "arcgis_pro_layout_perkabig.py"))
+    lay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lay)
+
+    # Same A3 geometry as the ArcMap generator: 8 cm panel at s=1.414 on the right.
+    g = lay.page_geometry("a3", "utm")
+    assert g["page"] == (42.0, 29.7)
+    px1, py1, px2, py2 = g["panel"]
+    assert abs((px2 - px1) - 8.0 * 1.414) < 1e-9 and abs(px2 - (42.0 - 0.72 * 1.414)) < 1e-9
+    nx1, _, nx2, _ = g["neat"]
+    mx1, _, mx2, _ = g["map"]
+    assert abs((mx1 - nx1) - 1.08 * 1.414) < 1e-9 and nx2 < px1
+    assert lay.page_geometry("a3", "none")["map"] == g["neat"]
+    # An unknown paper is refused, not silently drawn as A4.
+    try:
+        lay.page_geometry("bogus", "utm")
+        raise AssertionError("unknown paper accepted")
+    except ValueError as exc:
+        assert "a4, a3, a2, a1 or a0" in str(exc)
+    # Landscape: every panel section spans the whole panel width.
+    assert g["x_info"] == g["x_legend"] == g["x_side"] == (px1, px2) and not g["portrait"]
+    # A2 (owner decision 2026-12-04, GeoKit addition like A4/A3): 59.4 x 42.0 cm, factor 2.
+    a2 = lay.page_geometry("a2", "utm")
+    assert a2["page"] == (59.4, 42.0) and a2["s"] == 2.0
+    assert lay.paper_label("a2", "landscape") == "A2 Landscape (59.4 x 42.0 cm)"
+    assert lay.paper_label("a4", "portrait") == "A4 Portrait (21.0 x 29.7 cm)"
+    # Portrait (owner decision 2026-12-04): map face on top, full width; the panel below in three
+    # columns (info | legend | insets + source); every section inside its column and the panel.
+    for paper in ("a4", "a2", "a0"):
+        pg = lay.page_geometry(paper, "utm", "portrait")
+        pw, ph = pg["page"]
+        assert pw < ph and pg["portrait"]
+        qx1, qy1, qx2, qy2 = pg["panel"]
+        n1, ny1, n2, ny2 = pg["neat"]
+        assert (n1, n2) == (qx1, qx2) and ny1 > qy2 and ny2 < ph
+        cols = [pg["x_info"], pg["x_legend"], pg["x_side"]]
+        assert cols[0][0] == qx1 and cols[2][1] == qx2
+        assert all(abs(c[1] - d[0]) < 1e-9 for c, d in zip(cols, cols[1:]))
+        low = lay.lower_sections(pg, True)
+        assert qy1 <= low["org"][0] < low["org"][1] == low["projection"][0] < pg["north_scale"][0]
+        assert pg["north_scale"][1] == pg["header"][0] and pg["header"][1] == qy2
+        assert low["footer"] == (qy1, pg["insets"][0]) and pg["insets"][1] == qy2
+        assert qy1 < low["legend"][0] < low["legend"][1] < qy2
+        boxes = lay.inset_boxes(pg, True, True)
+        assert all(pg["x_side"][0] < b[2][0] < b[2][2] < pg["x_side"][1] for b in boxes)
+        # Without insets the source and note take the whole side column, from its top.
+        assert lay.lower_sections(pg, False)["footer"] == (qy1, qy2)
+        # The info column is narrower than the landscape panel: scale bar labels on divisions only.
+        slot = (pg["x_info"][1] - pg["x_info"][0]) - 2.0 * pg["s"]
+        assert lay.scalebar_label_frequency(slot, pg["s"]) == "Divisions"
+    land = lay.page_geometry("a0", "utm")
+    assert lay.scalebar_label_frequency((land["x_info"][1] - land["x_info"][0]) - 2.0 * land["s"],
+                                        land["s"]) is None
+    assert lay.lower_sections(land, False)["footer"] == lay.lower_sections(land, True)["footer"]
+    head_bot = g["header"][0]
+    assert g["insets"][1] == g["north_scale"][0] < head_bot < py2
+
+    # Two insets split the band side by side; one inset takes it alone; none -> nothing.
+    both = lay.inset_boxes(g, True, True)
+    assert [b[1] for b in both] == ["PETUNJUK LETAK PETA", "DIAGRAM LOKASI"]
+    assert both[0][2][2] < both[1][2][0]
+    assert len(lay.inset_boxes(g, False, True)) == 1 and lay.inset_boxes(g, False, False) == []
+
+    assert lay.snap_scale(61234) == 75000 and lay.snap_scale(5000) == 5000
+    assert lay.snap_scale(5e7) == lay.STD_SCALES[-1]
+    assert lay.nice_grid_interval(75000) == 5000.0 and lay.nice_grid_interval(1e6) == 50000.0
+    assert abs(lay.nice_dms_interval(75000) - 2.0 / 60.0) < 1e-12
+    assert lay.scale_text(75000) == "SKALA 1 : 75.000"
+    use_m, div, bar = lay.select_scalebar_division(75000, 6.0)
+    assert not use_m and div == 1.0 and bar <= 6.0 * 0.78
+    assert lay.wrap_text("PETA PERUBAHAN GARIS PANTAI", 26) == "PETA PERUBAHAN GARIS\nPANTAI"
+
+    assert lay.projection_text("WGS_1984_UTM_Zone_49S", "D_WGS_1984", "utm") == [
+        ("Proyeksi", "UTM Zona 49S"), ("Sistem Grid", "Grid UTM (Meter)"), ("Datum Horizontal", "WGS 1984")]
+    # PerKaBIG 3/2016 Tabel 1-2: 1:2.500 is an official scale (village <= 10 km2 on A1/A0).
+    assert lay.STD_SCALES[0] == 2500 and lay.snap_scale(2167) == 2500 and lay.snap_scale(2600) == 5000
+    # A grid on a CRS that is not UTM is not called UTM (owner decision 2026-12-04).
+    assert lay.is_utm("WGS_1984_UTM_Zone_49S") and not lay.is_utm("WGS_1984_Web_Mercator_Auxiliary_Sphere")
+    assert lay.projection_text("WGS_1984_Web_Mercator_Auxiliary_Sphere", "D_WGS_1984", "utm")[1] == (
+        "Sistem Grid", "Grid Proyeksi (Meter)")
+    assert lay.projection_text("WGS_1984_Web_Mercator_Auxiliary_Sphere", "D_WGS_1984", "dual")[1] == (
+        "Sistem Grid", "Grid Proyeksi & Gratikul Geografi")
+
+    # Legend and scale bar sizes from the A4 style grow with the paper factor; unset values stay unset.
+    class _Cim(object):
+        pass
+    o = _Cim()
+    o.labelWidth, o.itemGap, o.patchGap = 72.0, 5.0, None
+    lay.scale_props(o, ("labelWidth", "itemGap", "patchGap", "missing"), 4.0)
+    assert (o.labelWidth, o.itemGap, o.patchGap) == (288.0, 20.0, None) and not hasattr(o, "missing")
+
+    # Extent fitting keeps the center and only grows to the frame's aspect.
+    ext = lay.fit_extent_to_frame((0.0, 0.0, 100.0, 100.0), 20.0, 10.0)
+    assert ext == (-50.0, 0.0, 150.0, 100.0)
+
+    # Legend: categorized layers show their name over the classes; a single symbol shows one row.
+    assert lay.legend_item_style("UniqueValueRenderer") == (True, True)
+    assert lay.legend_item_style("GraduatedColorsRenderer") == (True, True)
+    assert lay.legend_item_style("SimpleRenderer") == (False, True)
+    # The bridge finds the main map of a GeoKit PerKaBIG layout view by this name prefix.
+    bridge = open(os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"), encoding="utf-8").read()
+    assert 'PERKABIG_LAYOUT_PREFIX = "%s - "' % lay.LAYOUT_PREFIX in bridge, "bridge PerKaBIG prefix drifted"
+    print("[OK] Pro PerKaBIG layout helpers (geometry, scales, texts, legend rules)")
+
+
 def check_gp_model_param_matching():
     """gp model-run: NAME=VALUE pairs are matched to the tool's parameters before anything runs."""
     import tempfile
@@ -1687,6 +1960,9 @@ if __name__ == "__main__":
     check_pro_layer_fields_off_main_thread()
     check_pro_unique_style_line_width_and_class_order()
     check_pro_toolbox_start_reloads_bridge()
+    check_pro_perkabig_layout_pure_helpers()
+    check_pro_esri_layout_pure_helpers()
+    check_pro_sni_layout_specs()
     check_gp_model_param_matching()
     check_bridge_fingerprint()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

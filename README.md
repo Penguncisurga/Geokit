@@ -334,10 +334,17 @@ geokit live style batas_kab --preset boundary --outline-style admin-kab --outlin
 geokit live style dem_kendal --mode raster --preset terrain
 geokit live order sungai --position top
 geokit live labels "Batas Administrasi Desa" --show true --field NAMOBJ --halo true --font-size 8.5
-# Full 7-section PerKaBIG No. 3/2016 Pro layout (A4/A3/A1/A0, dual official insets, Indonesian 'U' North Arrow, RBI dual-grid blue ticks!)
+# Full 7-section PerKaBIG No. 3/2016 Pro layout (A4/A3/A1/A0, A2 and --orientation portrait on Pro, dual official insets, Indonesian 'U' North Arrow, RBI dual-grid blue ticks!)
 geokit live layout --template perkabig --paper a4 --title "PETA KERAWANAN BENCANA" --region "WILAYAH STUDI" --author "Laboratorium SIG" --inset-petunjuk ./batas_kabupaten.shp --inset-layer ./batas_provinsi.shp --grid-mode dual --north-style big --source "1. DEM SRTM 30m & Pengolahan GeoKit" --zoom-layer batas_studi --hide-legend "hillshade,Basemap" --grid true
 geokit live select "Batas Administrasi Desa" --where "KELAS = 'Hutan'"
 geokit live export --out ./peta_perkabig.png --dpi 300
+# A layout template from your own ArcGIS Pro install (not bundled with GeoKit; an unknown name lists the available ones)
+geokit live layout --template esri --esri-name "Title Bar A4 Landscape" --map Map3 --title "PETA LOKASI" --zoom-layer batas_studi
+# RBI sheet (SNI 6502, 1:10.000-1:250.000) and KLHK map (Perdirjen PKTL P.6/2017) on the official paper size
+geokit live layout --template rbi --scale 25000 --map Map3 --zoom-layer batas_studi
+geokit live layout --template klhk --scale 50000 --map Map3 --title "PETA AREAL KERJA" --area-layer batas_studi --signature-parties
+# Geological map (SNI 13-4691-1998, portrait 65x100 cm) with your unit layer and cross-section picture
+geokit live layout --template geologi --scale 50000 --map Map3 --region "DAERAH STUDI" --unit-layer satuan_batuan --section-image ./penampang.png
 geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./atlas_out --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN"
 geokit live save --out ./peta_kerja.mxd
 
