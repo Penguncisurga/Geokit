@@ -9,7 +9,6 @@ generator (`addin/arcmap/Install/layout_perkabig.py`): the same page geometry, t
 The first half is plain Python (page geometry, intervals, texts) so it can be tested
 without arcpy; the second half builds the layout in the current project.
 """
-import math
 
 PAPER_SPECS = {
     "a4": (29.7, 21.0, 1.000),
