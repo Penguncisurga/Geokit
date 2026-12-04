@@ -1591,6 +1591,87 @@ def stop_bridge():
     print("[OK] Pro toolbox Start reloads the installed bridge and frees the old port first")
 
 
+def check_pro_sni_layout_specs():
+    """RBI (SNI 6502) and KLHK (Perdirjen PKTL P.6/2017) numbers and page geometry."""
+    import importlib.util
+
+    def load(name, rel):
+        spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "scripts", rel))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    sp = load("gk_sni_specs", "arcgis_pro_layout_sni_specs.py")
+    # The SNI values as written (Docs/GEOKIT_RISET_SNI_RBI_GEOLOGI_HASIL.md).
+    assert sp.rbi_spec(25000)["tick_m"] == 1000 and sp.rbi_spec(25000)["label_m"] == 5000
+    assert sp.rbi_spec(250000)["tick_m"] == 10000 and sp.rbi_spec(250000)["label_m"] == 50000
+    assert sp.rbi_spec(10000)["tick_m"] == 200 and sp.rbi_spec(10000)["page"] == (59.5, 54.5)
+    assert [sp.rbi_spec(k)["graticule_s"] for k in (10000, 25000, 50000, 250000)] == [600, 30, 60, 600]
+    assert [sp.rbi_spec(k)["contour_m"] for k in (10000, 25000, 50000, 250000)] == [5.0, 12.5, 25.0, 100.0]
+    for bad in (100000, 0, None):
+        try:
+            sp.rbi_spec(bad)
+            raise AssertionError("RBI scale %r must be refused" % bad)
+        except ValueError as exc:
+            assert "SNI 6502" in str(exc)
+    k = sp.klhk_spec(100000)
+    assert k["format"] == "50k" and k["graticule_s"] == 600, k
+    assert sp.klhk_spec(250000)["face"] == (66.65, 44.49) and sp.klhk_spec(25000)["graticule_s"] == 150
+
+    # RBI: the Lampiran D boxes stay on the page, the column right of the face, the row below it.
+    g = sp.rbi_geometry((82.5, 52.5))
+    fx1, fy1, fx2, fy2 = g["face"]
+    assert abs(fx1 - 1.2) < 1e-9 and abs(fy2 - (52.5 - 1.2)) < 1e-9
+    for key, (x1, y1, x2, y2) in g["items"].items():
+        assert 0 < x1 < x2 <= 82.5 and 0 < y1 < y2 <= 52.5, (key, x1, y1, x2, y2)
+    assert all(g["items"][i][0] > fx2 for i in (1, "2", "3", 4, 5, 6, 7, 8, 9, 10))
+    assert all(g["items"][i][3] < fy1 for i in (11, 12, 13, 14, 15, 16))
+    assert g["items"][1][3] > g["items"][10][3], "item 1 is at the top of the column"
+    assert abs(sp.rbi_geometry((29.7, 21.0))["s"] - 1.0) < 1e-9
+
+    # KLHK Tabel 3: face, 1 cm gap and 16.5 cm panel, centred; Gambar 11 adds a 15 cm row.
+    g = sp.klhk_geometry(sp.klhk_spec(50000), "sni", False)
+    fx1, fy1, fx2, fy2 = g["face"]
+    px1, py1, px2, py2 = g["panel"]
+    assert g["page"] == (80.0, 60.0) and g["factor"] == 1.0
+    assert abs((fx2 - fx1) - 55.6) < 1e-9 and abs((fy2 - fy1) - 55.6) < 1e-9
+    assert abs((px1 - fx2) - 1.0) < 1e-9 and abs((px2 - px1) - 16.5) < 1e-9
+    assert abs(fx1 - (80.0 - px2)) < 1e-9 and abs(fy1 - (60.0 - fy2)) < 1e-9, "centred"
+    assert g["signature_row"] is None and abs(g["items"][16][1] - py1) < 1e-9
+    g = sp.klhk_geometry(sp.klhk_spec(250000), "sni", True)
+    assert g["page"] == (90.0, 66.0) and abs(g["signature_row"][3] - (g["face"][1] - 1.0)) < 1e-9
+    g = sp.klhk_geometry(sp.klhk_spec(50000), "a3", False)
+    assert abs(g["factor"] - min(42.0 / 80.0, 29.7 / 60.0)) < 1e-9 and g["page"] == (42.0, 29.7)
+    assert sp.snap_scale(50000 / g["factor"]) == 125000
+    try:
+        sp.page_size("a5", (1, 1))
+        raise AssertionError("unknown paper must be refused")
+    except ValueError:
+        pass
+
+    # Perdirjen p. 24 area decimals; convergence; texts.
+    assert sp.area_text(1234.4) == "1.234 ha" and sp.area_text(500) == "500 ha"
+    assert sp.area_text(123.456) == "123,46 ha" and sp.area_text(12.3456) == "12,346 ha"
+    assert sp.area_text(49.9996) == "50,000 ha"  # below 50 keeps 3 decimals even when it rounds up
+    assert abs(sp.grid_convergence_deg(111.0, 0.0, 111.0)) < 1e-12
+    assert abs(sp.grid_convergence_deg(112.0, -7.0, 111.0) - (-0.12188)) < 1e-4
+    assert sp.dms_text(-0.12188) == "0°07'19\" B" and sp.dms_text(0.5) == "0°30'00\" T"
+    assert sp.interval_text(150) == "2'30\"" and sp.interval_text(1200) == "20'"
+    assert sp.contour_text(12.5) == "12,5 m" and sp.utm_wkid(110.4, -7.0) == 32749
+
+    sni = load("gk_sni_layout", "arcgis_pro_layout_sni.py")
+    bridge = open(os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"), encoding="utf-8").read()
+    want = "SNI_LAYOUT_PREFIXES = (%s)" % ", ".join('"%s - "' % sni.LAYOUT_PREFIX[k] for k in ("rbi", "klhk"))
+    assert want in bridge, "bridge RBI/KLHK prefixes drifted"
+    assert sni._north_text(None, None).count("(diisi manual)") == 1
+    live = open(os.path.join(ROOT, "src", "commands", "live.rs"), encoding="utf-8").read()
+    for f in ("geokit_pro_layout_sni.py", "geokit_pro_layout_sni_specs.py"):
+        assert '"%s"' % f in live, "install-pro-bridge must ship " + f
+    assert "RBI_SCALES: [u32; 4] = [10_000, 25_000, 50_000, 250_000]" in live
+    assert "KLHK_SCALES: [u32; 4] = [25_000, 50_000, 100_000, 250_000]" in live
+    print("[OK] Pro RBI/KLHK layout specs (SNI 6502 and Perdirjen P.6/2017 values, geometry, area texts)")
+
+
 def check_pro_esri_layout_pure_helpers():
     """Esri templates come from the user's ArcGIS Pro install: never bundled, found by name."""
     import importlib.util
@@ -1640,7 +1721,7 @@ def check_pro_esri_layout_pure_helpers():
     assert 'ESRI_LAYOUT_PREFIX = "%s - "' % esri.LAYOUT_PREFIX in bridge, "bridge Esri prefix drifted"
     assert '"geokit_pro_layout_esri", "build_esri_layout"' in bridge
     live = open(os.path.join(ROOT, "src", "commands", "live.rs"), encoding="utf-8").read()
-    assert 'join("geokit_pro_layout_esri.py")' in live, "install-pro-bridge must ship the Esri importer"
+    assert '("geokit_pro_layout_esri.py", PRO_ESRI_LAYOUT_SCRIPT)' in live, "install-pro-bridge must ship the Esri importer"
     print("[OK] Pro Esri layout templates (from the Pro install, never bundled; found by name; text targets)")
 
 
@@ -1854,6 +1935,7 @@ if __name__ == "__main__":
     check_pro_toolbox_start_reloads_bridge()
     check_pro_perkabig_layout_pure_helpers()
     check_pro_esri_layout_pure_helpers()
+    check_pro_sni_layout_specs()
     check_gp_model_param_matching()
     check_bridge_fingerprint()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

@@ -292,6 +292,9 @@ geokit live select "Batas Administrasi Desa" --where "KELAS = 'Hutan'"
 geokit live export --out ./peta_perkabig.png --dpi 300
 # Template layout dari instalasi ArcGIS Pro Anda sendiri (tidak dibundel GeoKit; nama yang salah menampilkan daftar yang tersedia)
 geokit live layout --template esri --esri-name "Title Bar A4 Landscape" --map Map3 --title "PETA LOKASI" --zoom-layer batas_studi
+# Lembar RBI (SNI 6502, 1:10.000-1:250.000) dan peta KLHK (Perdirjen PKTL P.6/2017) pada ukuran kertas resmi
+geokit live layout --template rbi --scale 25000 --map Map3 --zoom-layer batas_studi
+geokit live layout --template klhk --scale 50000 --map Map3 --title "PETA AREAL KERJA" --area-layer batas_studi --signature-parties
 geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./atlas_out --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN"
 geokit live save --out ./peta_kerja.mxd
 
