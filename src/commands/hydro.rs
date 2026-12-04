@@ -131,6 +131,55 @@ pub enum HydroCommand {
         #[arg(long)]
         json: bool,
     },
+    /// SCS Curve Number runoff (NEH-630 Ch.10 / TR-55) from land-cover polygons or a class table, no ArcGIS needed
+    Cn {
+        /// Land units: polygon .shp / .geojson in a projected metric CRS (area from geometry) or a .csv with an area column in hectares
+        input: PathBuf,
+        /// Design storm rainfall depth P in mm
+        #[arg(long)]
+        rain_mm: f64,
+        /// Attribute that already holds CN (ARC II); otherwise use --lulc-field + --hsg-field
+        #[arg(long, conflicts_with_all = ["lulc_field", "hsg_field", "preset", "lookup"])]
+        cn_field: Option<String>,
+        /// Land-cover class attribute (KLHK class names for --preset klhk-tr55)
+        #[arg(long, requires = "hsg_field")]
+        lulc_field: Option<String>,
+        /// Hydrologic soil group attribute (A, B, C, D, A/D, B/D, C/D)
+        #[arg(long, requires = "lulc_field")]
+        hsg_field: Option<String>,
+        /// Built-in class-to-CN table (klhk-tr55: GeoKit draft assumption, see report notes)
+        #[arg(long)]
+        preset: Option<String>,
+        /// CSV class,a,b,c,d[,source] with CN (ARC II) per HSG; overrides the preset
+        #[arg(long)]
+        lookup: Option<PathBuf>,
+        /// How to read dual groups A/D, B/D, C/D (required when they occur)
+        #[arg(long, value_enum)]
+        dual_hsg: Option<CnDualHsg>,
+        /// Antecedent runoff condition: 1 (dry), 2 (average, tables), 3 (wet)
+        #[arg(long, default_value = "2", value_parser = ["1", "2", "3"])]
+        arc: String,
+        /// Initial abstraction ratio Ia/S (TR-55 tables assume 0.2)
+        #[arg(long, default_value_t = 0.2)]
+        ia_ratio: f64,
+        /// CSV input only: area column in hectares
+        #[arg(long, default_value = "AREA_HA")]
+        area_field: String,
+        /// Report output: .csv, .md or .json file, or a folder (writes curve_number.csv/.md/.json)
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Print the full result as JSON to stdout
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CnDualHsg {
+    /// Drained: use the first letter (A/D -> A)
+    Drained,
+    /// Undrained: use D
+    Undrained,
 }
 
 #[derive(Debug, Serialize)]
@@ -186,12 +235,15 @@ pub fn run(
 ) -> Result<()> {
     let cmd = match cmd {
         HydroCommand::WaterBalance { .. } => return run_water_balance(cmd),
+        HydroCommand::Cn { .. } => return run_cn(cmd),
         other => other,
     };
     let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
 
     let payload = match cmd {
-        HydroCommand::WaterBalance { .. } => unreachable!("handled above"),
+        HydroCommand::WaterBalance { .. } | HydroCommand::Cn { .. } => {
+            unreachable!("handled above")
+        }
         HydroCommand::Delineate {
             dem,
             out,
@@ -361,6 +413,71 @@ fn run_water_balance(cmd: HydroCommand) -> Result<()> {
             pet: col_pet,
             days: col_days,
         },
+        out,
+        json,
+        overwrite: crate::engine::overwrite_enabled(),
+    })
+}
+
+fn run_cn(cmd: HydroCommand) -> Result<()> {
+    use super::curve_number::{Arc, DualHsg};
+    use super::curve_number_report::{self as cn_report, CnRun, CnSource};
+    let HydroCommand::Cn {
+        input,
+        rain_mm,
+        cn_field,
+        lulc_field,
+        hsg_field,
+        preset,
+        lookup,
+        dual_hsg,
+        arc,
+        ia_ratio,
+        area_field,
+        out,
+        json,
+    } = cmd
+    else {
+        unreachable!("run_cn only takes HydroCommand::Cn");
+    };
+    let arc = match arc.as_str() {
+        "1" => Arc::I,
+        "3" => Arc::III,
+        _ => Arc::II,
+    };
+    let source = match (cn_field, lulc_field, hsg_field) {
+        (Some(field), _, _) => CnSource::Field(field),
+        (None, Some(lulc_field), Some(hsg_field)) => {
+            if let Some(p) = &preset {
+                cn_report::check_preset(p)?;
+            }
+            if preset.is_none() && lookup.is_none() {
+                bail!("--lulc-field needs --preset klhk-tr55 and/or --lookup <csv>.");
+            }
+            CnSource::Classes {
+                lulc_field,
+                hsg_field,
+                preset: preset.is_some(),
+                lookup: match &lookup {
+                    Some(p) => cn_report::load_lookup(p)?,
+                    None => Vec::new(),
+                },
+                dual: dual_hsg.map(|d| match d {
+                    CnDualHsg::Drained => DualHsg::Drained,
+                    CnDualHsg::Undrained => DualHsg::Undrained,
+                }),
+            }
+        }
+        _ => bail!("Give --cn-field, or --lulc-field with --hsg-field."),
+    };
+    cn_report::run(&CnRun {
+        input,
+        rain_mm,
+        arc,
+        ia_ratio,
+        source,
+        lookup_path: lookup,
+        area_field,
         out,
         json,
         overwrite: crate::engine::overwrite_enabled(),

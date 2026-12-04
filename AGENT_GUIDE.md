@@ -98,6 +98,9 @@ geokit fetch worldcover --aoi ./work/batas_wgs84.shp --year 2021 --clip-aoi --ou
 
 # 2. Watershed delineation, terrain, morphometry (TWI/TPI/Curvature), & BIG contours
 geokit hydro delineate ./work/dem/dem_aoi_clipped.tif --out ./output/das --threshold 1000
+# SCS-CN runoff for a 100 mm design storm (land cover x soil group polygons in UTM).
+# klhk-tr55 is a draft assumption: mangrove/swamp classes need --lookup; report every CN source used.
+geokit hydro cn ./work/lahan_tanah_utm.shp --rain-mm 100 --lulc-field PL --hsg-field HSG --preset klhk-tr55 --lookup ./work/cn_lahan_basah.csv --dual-hsg undrained --out ./output/cn
 geokit raster terrain ./work/dem/dem_aoi_clipped.tif --out ./output/terrain --all
 geokit raster morphometry ./work/dem/dem_aoi_clipped.tif --out ./output/morph --all
 geokit raster contour ./work/dem/dem_aoi_clipped.tif --interval 25 --index-every 4 --out ./output/kontur.shp

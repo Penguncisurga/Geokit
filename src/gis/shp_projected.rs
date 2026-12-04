@@ -68,7 +68,7 @@ pub fn shapefile_metric_crs(shp: &Path) -> Result<MetricCrs> {
     let prj = shp.with_extension("prj");
     let Ok(text) = fs::read_to_string(&prj) else {
         bail!(
-            "{} has no .prj file, so its units cannot be checked. Shoreline analysis needs a projected CRS in metres. {PROJECT_HINT}",
+            "{} has no .prj file, so its units cannot be checked. This analysis needs a projected CRS in metres. {PROJECT_HINT}",
             shp.display()
         );
     };
@@ -77,7 +77,7 @@ pub fn shapefile_metric_crs(shp: &Path) -> Result<MetricCrs> {
         PrjCrs::Utm(z, s) => Ok(utm(z, s, Some(text))),
         PrjCrs::Dgn95Tm3(cm) => Ok(tm3(cm, Some(text))),
         PrjCrs::Geographic => bail!(
-            "{} is in a geographic CRS (degrees). Shoreline analysis needs metres. {PROJECT_HINT}",
+            "{} is in a geographic CRS (degrees). This analysis needs metres. {PROJECT_HINT}",
             shp.display()
         ),
         PrjCrs::WebMercator => bail!(
@@ -125,7 +125,7 @@ fn geojson_metric_crs(path: &Path, doc: &Value) -> Result<MetricCrs> {
             path.display()
         ),
         None => bail!(
-            "{} has no \"crs\" member, so it is taken as WGS 84 degrees (RFC 7946). Shoreline analysis needs metres. {PROJECT_HINT}",
+            "{} has no \"crs\" member, so it is taken as WGS 84 degrees (RFC 7946). This analysis needs metres. {PROJECT_HINT}",
             path.display()
         ),
     }
@@ -162,14 +162,33 @@ pub fn read_lines_projected(path: &Path) -> Result<(Vec<LineFeature>, MetricCrs)
 
 fn read_shp_lines(path: &Path) -> Result<(Vec<LineFeature>, MetricCrs)> {
     let crs = shapefile_metric_crs(path)?;
+    let feats = read_shp_parts(
+        path,
+        &[3, 13, 23],
+        "polyline",
+        "Baselines and shorelines must be lines.",
+    )?;
+    let out = feats
+        .into_iter()
+        .map(|(props, parts)| LineFeature { props, parts })
+        .collect();
+    Ok((out, crs))
+}
+
+/// One `.shp` record: attributes + parts.
+type ShpRecord = (Map<String, Value>, Vec<Vec<Pt>>);
+
+/// Records of a polyline or polygon `.shp` (`types` = accepted shape types) as attribute map +
+/// parts, in the file's own coordinates. Deleted records (dBASE `*`) are skipped.
+fn read_shp_parts(path: &Path, types: &[i32], kind: &str, hint: &str) -> Result<Vec<ShpRecord>> {
     let shp = fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
     if shp.len() < 100 {
         bail!("Invalid shapefile: {}", path.display());
     }
     let layer_type = read_i32(&shp, 32);
-    if !matches!(layer_type, 3 | 13 | 23) {
+    if !types.contains(&layer_type) {
         bail!(
-            "{} is not a polyline shapefile (shape type {layer_type}). Baselines and shorelines must be lines.",
+            "{} is not a {kind} shapefile (shape type {layer_type}). {hint}",
             path.display()
         );
     }
@@ -190,7 +209,7 @@ fn read_shp_lines(path: &Path) -> Result<(Vec<LineFeature>, MetricCrs)> {
         let slot = records.get(idx);
         idx += 1;
         let deleted = matches!(slot, Some(None));
-        if !deleted && matches!(read_i32(&shp, pos), 3 | 13 | 23) && len >= 44 {
+        if !deleted && types.contains(&read_i32(&shp, pos)) && len >= 44 {
             let num_parts = read_i32(&shp, pos + 36).max(0) as usize;
             let num_points = read_i32(&shp, pos + 40).max(0) as usize;
             let parts_off = pos + 44;
@@ -215,12 +234,122 @@ fn read_shp_lines(path: &Path) -> Result<(Vec<LineFeature>, MetricCrs)> {
                     })
                     .collect();
                 let props = slot.and_then(|o| o.clone()).unwrap_or_default();
-                out.push(LineFeature { props, parts });
+                out.push((props, parts));
             }
         }
         pos += len;
     }
+    Ok(out)
+}
+
+/// Signed shoelace area of a ring (positive when counter-clockwise).
+pub fn ring_signed_area(ring: &[Pt]) -> f64 {
+    if ring.len() < 3 {
+        return 0.0;
+    }
+    let n = ring.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+/// A polygon feature's attributes and its planar area (m2, in the layer's projected CRS).
+#[derive(Debug, Clone)]
+pub struct PolygonArea {
+    pub props: Map<String, Value>,
+    pub area_m2: f64,
+}
+
+/// Polygon attributes and areas of a `.shp` or `.geojson` in a projected CRS in metres.
+pub fn read_polygon_areas(path: &Path) -> Result<(Vec<PolygonArea>, MetricCrs)> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "shp" => {
+            let crs = shapefile_metric_crs(path)?;
+            let feats = read_shp_parts(
+                path,
+                &[5, 15, 25],
+                "polygon",
+                "Land-cover units must be polygons.",
+            )?;
+            // Shapefile outer rings run clockwise and holes counter-clockwise, so the negated sum
+            // of the signed ring areas is the polygon's area with its holes removed.
+            let out = feats
+                .into_iter()
+                .map(|(props, parts)| PolygonArea {
+                    props,
+                    area_m2: -parts.iter().map(|r| ring_signed_area(r)).sum::<f64>(),
+                })
+                .collect();
+            Ok((out, crs))
+        }
+        "geojson" | "json" => read_geojson_polygon_areas(path),
+        _ => bail!(
+            "Unsupported polygon file {} (use .shp or .geojson).",
+            path.display()
+        ),
+    }
+}
+
+/// GeoJSON polygon area: first ring outer, the rest holes (RFC 7946), whatever their winding.
+fn polygon_rings_area(rings: &[Vec<Pt>]) -> f64 {
+    let mut it = rings.iter().map(|r| ring_signed_area(r).abs());
+    let outer = it.next().unwrap_or(0.0);
+    outer - it.sum::<f64>()
+}
+
+fn read_geojson_polygon_areas(path: &Path) -> Result<(Vec<PolygonArea>, MetricCrs)> {
+    let doc: Value = serde_json::from_str(&super::read_text_no_bom(path)?)
+        .with_context(|| format!("Invalid GeoJSON: {}", path.display()))?;
+    let crs = geojson_metric_crs(path, &doc)?;
+    let rings = |v: &Value| -> Option<Vec<Vec<Pt>>> { v.as_array()?.iter().map(coords).collect() };
+    let mut out = Vec::new();
+    for f in geojson_features(path, &doc)? {
+        let g = &f["geometry"];
+        let area = match g["type"].as_str() {
+            Some("Polygon") => rings(&g["coordinates"]).map(|r| polygon_rings_area(&r)),
+            Some("MultiPolygon") => g["coordinates"].as_array().and_then(|polys| {
+                polys
+                    .iter()
+                    .map(|p| rings(p).map(|r| polygon_rings_area(&r)))
+                    .sum::<Option<f64>>()
+            }),
+            None if g.is_null() => continue,
+            other => bail!(
+                "{}: geometry type {:?} is not a polygon. Land-cover units must be Polygon or MultiPolygon.",
+                path.display(),
+                other.unwrap_or("?")
+            ),
+        };
+        let Some(area_m2) = area else {
+            bail!("{}: a polygon has invalid coordinates.", path.display());
+        };
+        let props = f["properties"].as_object().cloned().unwrap_or_default();
+        out.push(PolygonArea { props, area_m2 });
+    }
     Ok((out, crs))
+}
+
+fn geojson_features<'a>(path: &Path, doc: &'a Value) -> Result<Vec<&'a Value>> {
+    match doc["type"].as_str() {
+        Some("FeatureCollection") => Ok(doc["features"]
+            .as_array()
+            .map(|a| a.iter().collect())
+            .unwrap_or_default()),
+        Some("Feature") => Ok(vec![doc]),
+        _ => bail!(
+            "{} must be a FeatureCollection or a Feature.",
+            path.display()
+        ),
+    }
 }
 
 fn coords(v: &Value) -> Option<Vec<Pt>> {
@@ -234,19 +363,8 @@ fn read_geojson_lines(path: &Path) -> Result<(Vec<LineFeature>, MetricCrs)> {
     let doc: Value = serde_json::from_str(&super::read_text_no_bom(path)?)
         .with_context(|| format!("Invalid GeoJSON: {}", path.display()))?;
     let crs = geojson_metric_crs(path, &doc)?;
-    let features: Vec<&Value> = match doc["type"].as_str() {
-        Some("FeatureCollection") => doc["features"]
-            .as_array()
-            .map(|a| a.iter().collect())
-            .unwrap_or_default(),
-        Some("Feature") => vec![&doc],
-        _ => bail!(
-            "{} must be a FeatureCollection or a Feature.",
-            path.display()
-        ),
-    };
     let mut out = Vec::new();
-    for f in features {
+    for f in geojson_features(path, &doc)? {
         let g = &f["geometry"];
         let parts = match g["type"].as_str() {
             Some("LineString") => coords(&g["coordinates"]).map(|c| vec![c]),
@@ -381,6 +499,97 @@ mod tests {
         assert_eq!(feats[1].parts[0].len(), 3);
         assert_eq!(feats[0].props["TR_ID"].as_f64(), Some(1.0));
         assert!((feats[0].props["EPR_MYR"].as_f64().unwrap() + 1.5).abs() < 1e-9);
+    }
+
+    /// One Polygon record (shape type 5) with the given rings, plus .shx/.dbf/.prj.
+    fn write_one_polygon(shp: &Path, rings: &[Vec<Pt>], row: Map<String, Value>) {
+        let n: usize = rings.iter().map(Vec::len).sum();
+        let words = ((44 + 4 * rings.len() + 16 * n) / 2) as i32;
+        let bbox: [f64; 4] = [0.0, 0.0, 100.0, 100.0];
+        let mut rec = Vec::new();
+        rec.extend_from_slice(&1_i32.to_be_bytes());
+        rec.extend_from_slice(&words.to_be_bytes());
+        rec.extend_from_slice(&5_i32.to_le_bytes());
+        for v in bbox {
+            rec.extend_from_slice(&v.to_le_bytes());
+        }
+        rec.extend_from_slice(&(rings.len() as i32).to_le_bytes());
+        rec.extend_from_slice(&(n as i32).to_le_bytes());
+        let mut start = 0;
+        for r in rings {
+            rec.extend_from_slice(&(start as i32).to_le_bytes());
+            start += r.len();
+        }
+        for p in rings.iter().flatten() {
+            rec.extend_from_slice(&p[0].to_le_bytes());
+            rec.extend_from_slice(&p[1].to_le_bytes());
+        }
+        let mut all = write_shp_header(5, 100 + rec.len(), bbox);
+        all.extend_from_slice(&rec);
+        fs::write(shp, all).unwrap();
+        let mut shx = write_shp_header(5, 108, bbox);
+        shx.extend_from_slice(&50_i32.to_be_bytes());
+        shx.extend_from_slice(&words.to_be_bytes());
+        fs::write(shp.with_extension("shx"), shx).unwrap();
+        write_dbf(shp, &[row]).unwrap();
+        fs::write(shp.with_extension("prj"), utm_prj_wkt(49, true)).unwrap();
+    }
+
+    #[test]
+    fn polygon_areas_subtract_holes_in_shp_and_geojson() {
+        let dir = tempfile::tempdir().unwrap();
+        let shp = dir.path().join("lahan.shp");
+        // ESRI: outer ring clockwise, hole counter-clockwise. 100 x 100 m minus 50 x 50 m.
+        let outer = vec![
+            [0.0, 0.0],
+            [0.0, 100.0],
+            [100.0, 100.0],
+            [100.0, 0.0],
+            [0.0, 0.0],
+        ];
+        let hole = vec![
+            [25.0, 25.0],
+            [75.0, 25.0],
+            [75.0, 75.0],
+            [25.0, 75.0],
+            [25.0, 25.0],
+        ];
+        let row = json!({"PL": "Sawah"}).as_object().unwrap().clone();
+        write_one_polygon(&shp, &[outer, hole], row);
+        let (feats, crs) = read_polygon_areas(&shp).unwrap();
+        assert_eq!(crs.key, "UTM49S");
+        assert_eq!(feats.len(), 1);
+        assert!(
+            (feats[0].area_m2 - 7_500.0).abs() < 1e-6,
+            "{}",
+            feats[0].area_m2
+        );
+        assert_eq!(feats[0].props["PL"], "Sawah");
+
+        let gj = dir.path().join("lahan.geojson");
+        let ring =
+            |x0: f64, s: f64| json!([[x0, 0.0], [x0 + s, 0.0], [x0 + s, s], [x0, s], [x0, 0.0]]);
+        let doc = json!({"type": "FeatureCollection",
+        "crs": {"type": "name", "properties": {"name": "EPSG:32749"}},
+        "features": [
+            {"type": "Feature", "properties": {"PL": "A"},
+             "geometry": {"type": "Polygon", "coordinates": [ring(0.0, 100.0), ring(25.0, 50.0)]}},
+            {"type": "Feature", "properties": {"PL": "B"},
+             "geometry": {"type": "MultiPolygon", "coordinates": [[ring(0.0, 10.0)], [ring(500.0, 20.0)]]}}
+        ]});
+        fs::write(&gj, doc.to_string()).unwrap();
+        let (feats, _) = read_polygon_areas(&gj).unwrap();
+        assert!(
+            (feats[0].area_m2 - 7_500.0).abs() < 1e-6,
+            "{}",
+            feats[0].area_m2
+        );
+        assert!(
+            (feats[1].area_m2 - 500.0).abs() < 1e-6,
+            "{}",
+            feats[1].area_m2
+        );
+        assert_eq!(feats[1].props["PL"], "B");
     }
 
     #[test]
