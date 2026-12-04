@@ -3745,7 +3745,57 @@ def _zonal_rows(zones, a_path, table):
         return [(int(v), int(n), float(s), float(m)) for v, n, s, m in cur]
 
 
-def _usle_subbasins(spec, a_path, work, cell_w):
+def _t_mismatch(table, t, depth, work):
+    """Cells whose T lies outside the P.61/2014 Tabel 4 range for their soil thickness."""
+    from arcpy.sa import Con
+
+    bad = Con(t >= 0, 0, 0)
+    for row in table:
+        in_bin = None
+        if row["depth_lo"] is not None:
+            lo = float(row["depth_lo"])
+            in_bin = depth >= lo if row["depth_lo_incl"] else depth > lo
+        if row["depth_hi"] is not None:
+            hi_v = float(row["depth_hi"])
+            hi = depth <= hi_v if row["depth_hi_incl"] else depth < hi_v
+            in_bin = hi if in_bin is None else in_bin & hi
+        outside = t <= float(row["t_lo"])
+        if row["t_hi"] is not None:
+            outside = outside | (t > float(row["t_hi"]))
+        bad = bad + Con(in_bin & outside, 1, 0)
+    path = os.path.join(work, "t_mismatch.tif")
+    bad.save(path)
+    return _value_counts(path).get("1", 0)
+
+
+def _usle_ie(spec, t, depth, work, work_out):
+    """Erosion index IE = A / T per cell and its class (P.61/2014 Tabel 5, upper bounds
+    inclusive), the sum of T over the cells with A, and the Tabel 4 check with soil depth."""
+    from arcpy.sa import Con, Int, IsNull, Raster
+
+    has_a = IsNull(Raster(work_out["a"])) == 0
+    t_path = os.path.join(work, "t_on_a.tif")
+    Con(has_a, t).save(t_path)
+    t_r = Raster(t_path)
+    (Raster(work_out["a"]) / t_r).save(work_out["ie"])
+    ie = Raster(work_out["ie"])
+    cls = Con(ie > float(spec["breaks"][0]), 2, 1)
+    for b in spec["breaks"][1:]:
+        cls = cls + Con(ie > float(b), 1, 0)
+    Int(cls).save(work_out["ie_class"])
+    rows = _zonal_rows(work_out["class"], t_path, os.path.join(work, "t_stats.dbf"))
+    out = {
+        "ie_class_cells": _value_counts(work_out["ie_class"]),
+        "t_sum": sum(s for _, _, s, _ in rows),
+        "t_path": t_path,
+        "t_mismatch_cells": None,
+    }
+    if depth is not None:
+        out["t_mismatch_cells"] = _t_mismatch(spec["t_table"], t_r, Con(has_a, depth), work)
+    return out
+
+
+def _usle_subbasins(spec, a_path, work, cell_w, t_path=None):
     poly, field = spec["polygons"], spec["field"]
     if str(field).lower() not in {f.name.lower() for f in arcpy.ListFields(poly)}:
         raise ValueError(f"Field '{field}' not found in {poly}.")
@@ -3753,10 +3803,32 @@ def _usle_subbasins(spec, a_path, work, cell_w):
     arcpy.conversion.PolygonToRaster(poly, field, zones, "CELL_CENTER", "", cell_w)
     names = _raster_text_map(zones, field)
     rows = _zonal_rows(zones, a_path, os.path.join(work, "sub_stats.dbf"))
+    t_by = {}
+    if t_path:
+        t_by = {v: s for v, _, s, _ in _zonal_rows(zones, t_path, os.path.join(work, "sub_t.dbf"))}
     return [
-        {"name": (names or {}).get(v) or str(v), "cells": n, "a_sum": s}
+        {"name": (names or {}).get(v) or str(v), "cells": n, "a_sum": s, "t_sum": t_by.get(v)}
         for v, n, s, _ in rows
     ]
+
+
+def _usle_aoi(aoi, work, cell_w):
+    """AOI polygons on the grid (the caller sets the environment): raster with data inside."""
+    if not aoi:
+        return None
+    d = arcpy.Describe(aoi)
+    if getattr(d, "shapeType", "") != "Polygon":
+        raise ValueError(f"--aoi {aoi} must be a polygon layer.")
+    out = os.path.join(work, "aoi.tif")
+    arcpy.conversion.PolygonToRaster(aoi, d.OIDFieldName, out, "CELL_CENTER", "", cell_w)
+    return out
+
+
+def _inside(mask, r):
+    """`r` inside the AOI (NoData outside), or `r` itself without an AOI."""
+    from arcpy.sa import Con, IsNull, Raster
+
+    return r if mask is None else Con(IsNull(Raster(mask)) == 0, r)
 
 
 def cmd_hydro_usle_compute(payload):
@@ -3778,17 +3850,21 @@ def cmd_hydro_usle_compute(payload):
         )
         return 1
     cell_w, cell_h = float(desc.meanCellWidth), float(desc.meanCellHeight)
-    work_out = {k: os.path.join(work, f"{k}.tif") for k in ("a", "class", "tbe")}
+    work_out = {k: os.path.join(work, f"{k}.tif") for k in ("a", "class", "tbe", "ie", "ie_class")}
     ranges = {}
     try:
         with arcpy.EnvManager(snapRaster=grid, extent=grid, cellSize=grid, outputCoordinateSystem=sr):
+            mask = _usle_aoi(payload.get("aoi"), work, cell_w)
             facs = {}
-            for name in ("R", "K", "C", "P", "SOLUM"):
+            for name in ("R", "K", "C", "P", "SOLUM", "T", "SOIL_DEPTH"):
                 spec = payload["factors"].get(name)
                 if spec is not None:
                     facs[name] = _usle_factor(name, spec, work, cell_w)
             if "dem" in grid_spec:
                 ls_path, length = _usle_ls(grid, payload["ls_p32"], work, cell_w)
+                if mask is not None:
+                    _inside(mask, Raster(ls_path)).save(os.path.join(work, "ls_aoi.tif"))
+                    ls_path = os.path.join(work, "ls_aoi.tif")
                 work_out["ls"] = ls_path
                 if not isinstance(length, float):
                     facs["L"] = length
@@ -3801,9 +3877,13 @@ def cmd_hydro_usle_compute(payload):
                 facs["LS"] = ls
             for name, f in facs.items():
                 if not isinstance(f, float):
+                    # Ranges inside the AOI only: values outside it are never used.
+                    if mask is not None:
+                        f = _inside(mask, f)
+                        f.save(os.path.join(work, f"range_{name.lower()}.tif"))
                     arcpy.management.CalculateStatistics(f)
                     ranges[name] = [_props_float(f, "MINIMUM"), _props_float(f, "MAXIMUM")]
-            a = facs["R"] * facs["K"] * ls * facs["C"] * facs["P"]
+            a = _inside(mask, facs["R"] * facs["K"] * ls * facs["C"] * facs["P"])
             a.save(work_out["a"])
             cls = _usle_class(Raster(work_out["a"]), payload["class_breaks"])
             cls.save(work_out["class"])
@@ -3811,13 +3891,20 @@ def cmd_hydro_usle_compute(payload):
                 _usle_tbe(Raster(work_out["class"]), facs["SOLUM"], payload, work_out["tbe"])
             else:
                 del work_out["tbe"]
+            ie_stats = {}
+            if payload.get("ie"):
+                ie_stats = _usle_ie(payload["ie"], facs["T"], facs.get("SOIL_DEPTH"), work, work_out)
+            else:
+                del work_out["ie"], work_out["ie_class"]
             null_path = os.path.join(work, "grid_null.tif")
-            IsNull(grid).save(null_path)
+            _inside(mask, IsNull(grid)).save(null_path)
             grid_cells = _value_counts(null_path).get("0", 0)
             rows = _zonal_rows(work_out["class"], work_out["a"], os.path.join(work, "class_stats.dbf"))
             subs = None
             if payload.get("subbasins"):
-                subs = _usle_subbasins(payload["subbasins"], work_out["a"], work, cell_w)
+                subs = _usle_subbasins(
+                    payload["subbasins"], work_out["a"], work, cell_w, ie_stats.get("t_path")
+                )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -3834,6 +3921,9 @@ def cmd_hydro_usle_compute(payload):
         "tbe_cells": _value_counts(work_out["tbe"]) if "tbe" in work_out else None,
         "factor_range": ranges,
         "subbasins": subs,
+        "ie_class_cells": ie_stats.get("ie_class_cells"),
+        "t_sum": ie_stats.get("t_sum"),
+        "t_mismatch_cells": ie_stats.get("t_mismatch_cells"),
         "work": work_out,
     }
     with open(payload["result_json"], "w", encoding="utf-8") as fh:
@@ -3847,21 +3937,38 @@ def cmd_hydro_usle_write(payload):
     pairs = payload["rasters"]
     inputs = payload.get("inputs") or []
     overwrite = _is_overwrite(payload)
-    for _, out in pairs:
+    for _, out, *_ in pairs:
         err = _check_safe_output(out, inputs, overwrite)
         if err:
             print(err, file=sys.stderr)
             return 1
     with arcpy.EnvManager(compression="LZW"):
-        for src, out in pairs:
+        for src, out, *rest in pairs:
             parent = os.path.dirname(out)
             if parent:
                 os.makedirs(parent, exist_ok=True)
             if overwrite and arcpy.Exists(out):
                 arcpy.management.Delete(out)
             arcpy.management.CopyRaster(src, out)
+            labels = rest[0] if rest else None
+            if labels:
+                _write_class_labels(out, labels)
             print(f"OK Raster -> {out}")
     return 0
+
+
+def _write_class_labels(raster, labels):
+    """Legend text per pixel value in the attribute table (KELAS), so a unique-value legend
+    shows the class names instead of 1..5."""
+    # CopyRaster carries the work raster's table; rebuilding it on the copy fails (ERROR 000049).
+    if "value" not in {f.name.lower() for f in arcpy.ListFields(raster)}:
+        arcpy.management.BuildRasterAttributeTable(raster)
+    arcpy.management.AddField(raster, "KELAS", "TEXT", field_length=40)
+    names = {int(v): str(t) for v, t in labels}
+    with arcpy.da.UpdateCursor(raster, ["Value", "KELAS"]) as cur:
+        for row in cur:
+            row[1] = names.get(int(row[0]), str(row[0]))
+            cur.updateRow(row)
 
 
 def cmd_hydro_flood_inundation(payload):

@@ -439,6 +439,25 @@ fn usle_raster_mode_validates_before_arcgis_runs() {
     let e = err(&[units_s, "--ls", ls_s]);
     assert!(e.contains("cannot be used with"), "{e}");
 
+    // Erosion index: T > 0, --soil-depth needs --t, raster mode only.
+    let e = err(&[&grid[..], &["--c", "0.1", "--t", "0"]].concat());
+    assert!(e.contains("T = 0 must be > 0"), "{e}");
+    let e = err(&[&grid[..], &["--c", "0.1", "--soil-depth", "120"]].concat());
+    assert!(e.contains("--t"), "{e}");
+    let e = err(&[units_s, "--r", "960", "--t", "5"]);
+    assert!(e.contains("for the raster mode"), "{e}");
+
+    // --aoi: raster mode only, must exist.
+    let e = err(&[units_s, "--r", "960", "--aoi", units_s]);
+    assert!(e.contains("--aoi"), "{e}");
+    let no_aoi = dir.path().join("das_tidak_ada.shp");
+    let e = err(&[
+        &grid[..],
+        &["--c", "0.1", "--aoi", no_aoi.to_str().unwrap()],
+    ]
+    .concat());
+    assert!(e.contains("does not exist"), "{e}");
+
     // Safe Mode: an existing A raster is refused before ArcGIS runs.
     let ras = dir.path().join("raster");
     fs::create_dir_all(&ras).unwrap();
@@ -457,6 +476,7 @@ fn usle_raster_mode_validates_before_arcgis_runs() {
     fs::write(&c_out, b"x").unwrap();
     for extra in [
         vec!["--c", c_out.to_str().unwrap()],
+        vec!["--c", "0.1", "--aoi", c_out.to_str().unwrap()],
         vec![
             "--c",
             "0.1",

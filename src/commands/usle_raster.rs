@@ -9,7 +9,11 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::usle::{RMethod, SdrMethod, LS_GREGORY, LS_THRESHOLD_PCT, LS_WS, TBE_CODES};
+use super::usle::{
+    RMethod, SdrMethod, EROSION_CLASS_NAMES, LS_GREGORY, LS_THRESHOLD_PCT, LS_WS, TBE_CODES,
+    TBE_NAMES,
+};
+use super::usle_ie;
 use super::usle_report::{self as report, round, RSource};
 
 /// Lower bounds (inclusive) of erosion classes II..V (P.32/2009 Tabel 17, owner decision).
@@ -20,6 +24,8 @@ pub const A_RASTER: &str = "usle_a_ton_ha_yr.tif";
 pub const CLASS_RASTER: &str = "erosion_class.tif";
 pub const TBE_RASTER: &str = "tbe_class.tif";
 pub const LS_RASTER: &str = "ls.tif";
+pub const IE_RASTER: &str = "indeks_erosi.tif";
+pub const IE_CLASS_RASTER: &str = "indeks_erosi_kelas.tif";
 
 /// One USLE factor: a constant, a raster, or polygons with a numeric field.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,7 +112,11 @@ pub struct UsleRasterRun {
     pub c: Factor,
     pub p: Factor,
     pub solum: Option<Factor>,
+    /// Tolerated erosion T (t/ha/yr) for the erosion index (P.61/2014).
+    pub t: Option<Factor>,
+    pub soil_depth: Option<Factor>,
     pub subbasins: Option<(PathBuf, String)>,
+    pub aoi: Option<PathBuf>,
     pub sdr: Option<SdrMethod>,
     pub bulk_density: f64,
     pub raster_out: Option<PathBuf>,
@@ -130,8 +140,11 @@ pub struct RasterArgs {
     pub c: (Option<String>, Option<String>),
     pub p: (Option<String>, Option<String>),
     pub solum: (Option<String>, Option<String>),
+    pub t: (Option<String>, Option<String>),
+    pub soil_depth: (Option<String>, Option<String>),
     pub ls_field: Option<String>,
     pub subbasins: Option<(PathBuf, String)>,
+    pub aoi: Option<PathBuf>,
     pub sdr: Option<SdrMethod>,
     pub bulk_density: f64,
     pub raster_out: Option<PathBuf>,
@@ -176,10 +189,16 @@ pub fn from_args(a: RasterArgs) -> Result<UsleRasterRun> {
         (None, Some((path, method))) if a.r_field.is_none() => RRaster::Csv(RSource::Csv { path, method }),
         _ => bail!("Give R as --r <number|raster|polygons> (polygons with --r-field), or --r-csv <csv> --r-method bols|lenvain."),
     };
-    let solum = match a.solum {
-        (None, None) => None,
-        s => Some(required_factor(s, "solum")?),
+    let optional = |pair: (Option<String>, Option<String>), flag: &str| match pair {
+        (None, None) => Ok(None),
+        s => required_factor(s, flag).map(Some),
     };
+    let solum = optional(a.solum, "solum")?;
+    let t = optional(a.t, "t")?;
+    let soil_depth = optional(a.soil_depth, "soil-depth")?;
+    if soil_depth.is_some() && t.is_none() {
+        bail!("--soil-depth only checks --t against P.61/2014 Tabel 4: give --t (tolerated erosion, t/ha/yr).");
+    }
     Ok(UsleRasterRun {
         ls,
         r,
@@ -187,7 +206,10 @@ pub fn from_args(a: RasterArgs) -> Result<UsleRasterRun> {
         c: required_factor(a.c, "c")?,
         p: required_factor(a.p, "p")?,
         solum,
+        t,
+        soil_depth,
         subbasins: a.subbasins,
+        aoi: a.aoi,
         sdr: a.sdr,
         bulk_density: a.bulk_density,
         raster_out: a.raster_out,
@@ -217,6 +239,14 @@ pub(crate) struct Stats {
     /// Min and max of every factor that is not a constant.
     pub factor_range: BTreeMap<String, [f64; 2]>,
     pub subbasins: Option<Vec<SubbasinStat>>,
+    /// With --t: cells per IE class 1..5, sum of T over cells with A, cells with T outside
+    /// Tabel 4 for their soil thickness (with --soil-depth).
+    #[serde(default)]
+    pub ie_class_cells: Option<BTreeMap<String, u64>>,
+    #[serde(default)]
+    pub t_sum: Option<f64>,
+    #[serde(default)]
+    pub t_mismatch_cells: Option<u64>,
     /// Rasters in the work folder, by name.
     pub work: BTreeMap<String, String>,
 }
@@ -226,6 +256,8 @@ pub(crate) struct SubbasinStat {
     pub name: String,
     pub cells: u64,
     pub a_sum: f64,
+    #[serde(default)]
+    pub t_sum: Option<f64>,
 }
 
 fn factors(r: &UsleRasterRun) -> Vec<(&'static str, &Factor)> {
@@ -239,6 +271,12 @@ fn factors(r: &UsleRasterRun) -> Vec<(&'static str, &Factor)> {
     if let Some(s) = &r.solum {
         v.push(("SOLUM", s));
     }
+    if let Some(t) = &r.t {
+        v.push(("T", t));
+    }
+    if let Some(d) = &r.soil_depth {
+        v.push(("SOIL_DEPTH", d));
+    }
     v
 }
 
@@ -249,6 +287,9 @@ fn input_paths(r: &UsleRasterRun) -> Vec<&Path> {
     }];
     v.extend(factors(r).iter().filter_map(|(_, f)| f.path()));
     if let Some((p, _)) = &r.subbasins {
+        v.push(p);
+    }
+    if let Some(p) = &r.aoi {
         v.push(p);
     }
     if let RRaster::Csv(RSource::Csv { path, .. }) = &r.r {
@@ -265,6 +306,10 @@ fn raster_targets(r: &UsleRasterRun, dir: &Path) -> Vec<(&'static str, PathBuf)>
     if matches!(r.ls, LsSource::Dem { .. }) {
         v.push(("ls", dir.join(LS_RASTER)));
     }
+    if r.t.is_some() {
+        v.push(("ie", dir.join(IE_RASTER)));
+        v.push(("ie_class", dir.join(IE_CLASS_RASTER)));
+    }
     v
 }
 
@@ -277,6 +322,9 @@ fn check_constants(r: &UsleRasterRun) -> Result<()> {
             }
             if matches!(name, "C" | "P") && *v > 1.0 {
                 bail!("{name} = {v} is above 1 (P.32/2009: C from 0.001 to 1.0; P is a ratio to no conservation).");
+            }
+            if name == "T" && *v <= 0.0 {
+                bail!("T = {v} must be > 0: the erosion index divides by it.");
             }
         }
     }
@@ -291,6 +339,9 @@ pub(crate) fn check_ranges(stats: &Stats) -> Result<()> {
     for (name, [lo, hi]) in &stats.factor_range {
         if *lo < 0.0 {
             bail!("{name} has cells below 0 (min {lo}): every USLE factor must be >= 0.");
+        }
+        if name == "T" && *lo <= 0.0 {
+            bail!("T has cells at or below 0 (min {lo}): the erosion index divides by T.");
         }
         if matches!(name.as_str(), "C" | "P") && *hi > 1.0 {
             bail!("{name} has cells above 1 (max {hi}): P.32/2009 gives C from 0.001 to 1.0 and P as a ratio to no conservation.");
@@ -338,16 +389,52 @@ pub(crate) fn compute_payload(
             "C": r.c.payload(),
             "P": r.p.payload(),
             "SOLUM": r.solum.as_ref().map(Factor::payload),
+            "T": r.t.as_ref().map(Factor::payload),
+            "SOIL_DEPTH": r.soil_depth.as_ref().map(Factor::payload),
         },
+        "ie": r.t.as_ref().map(|_| usle_ie::runner_spec()),
         "class_breaks": CLASS_BREAKS,
         // Solum rows of Tabel 17: > 90 -> 0, >= 60 -> 1, >= 30 -> 2, else 3 (owner decision).
         "solum_rules": [[">", 90.0, 0], [">=", 60.0, 1], [">=", 30.0, 2]],
         "solum_default_row": 3,
         "tbe_matrix": tbe_matrix_codes(),
+        "aoi": r.aoi.as_deref().map(crate::engine::abs_string),
         "subbasins": r.subbasins.as_ref().map(|(p, f)| json!({ "polygons": crate::engine::abs_string(p), "field": f })),
         "work_dir": work.display().to_string(),
         "result_json": result_json.display().to_string(),
     })
+}
+
+/// Legend text per pixel value, written to the raster attribute table as KELAS. Erosion
+/// classes have no names in P.32/2009 (Tabel 17 gives numerals and t/ha/yr ranges only);
+/// TBE names are from p. 53.
+pub(crate) fn raster_labels(name: &str) -> Option<Vec<(u8, String)>> {
+    match name {
+        "class" => Some(
+            EROSION_CLASS_NAMES
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let range = match i {
+                        0 => format!("< {}", CLASS_BREAKS[0]),
+                        4 => format!("> {}", CLASS_BREAKS[3]),
+                        _ => format!("{}-{}", CLASS_BREAKS[i - 1], CLASS_BREAKS[i]),
+                    };
+                    (i as u8 + 1, format!("{c}: {range} t/ha/th"))
+                })
+                .collect(),
+        ),
+        "tbe" => Some(
+            TBE_CODES
+                .iter()
+                .zip(TBE_NAMES)
+                .enumerate()
+                .map(|(i, (c, n))| (i as u8 + 1, format!("{c} {n}")))
+                .collect(),
+        ),
+        "ie_class" => Some(usle_ie::labels()),
+        _ => None,
+    }
 }
 
 /// TBE matrix as code indices 1..5 (`TBE_CODES`), rows = solum, columns = erosion class.
@@ -432,7 +519,11 @@ pub fn run(r: &UsleRasterRun) -> Result<()> {
                 let src = stats.work.get(*name).with_context(|| {
                     format!("ArcGIS Pro did not return the work raster '{name}'")
                 })?;
-                Ok(json!([src, crate::engine::abs_string(dst)]))
+                Ok(json!([
+                    src,
+                    crate::engine::abs_string(dst),
+                    raster_labels(name)
+                ]))
             })
             .collect::<Result<Vec<Value>>>()?;
         crate::engine::run_arcpy_job(
@@ -476,21 +567,21 @@ pub(crate) fn build_payload(
         .as_ref()
         .filter(|_| r.solum.is_some())
         .map(|m| report::tbe_rows(&cells_of(m), area));
+    let groups = catchments(r, s, cell_ha);
     let sediment = r.sdr.map(|method| {
-        let mut groups: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-        match &s.subbasins {
-            Some(rows) => {
-                for b in rows {
-                    let g = groups.entry(b.name.clone()).or_default();
-                    g.0 += b.cells as f64 * cell_ha;
-                    g.1 += b.a_sum * cell_ha;
-                }
-            }
-            None => {
-                groups.insert("(whole grid)".into(), (area, erosion));
-            }
-        }
-        report::sediment_table(&groups, method, r.bulk_density)
+        let by: BTreeMap<String, (f64, f64)> = groups
+            .iter()
+            .map(|(k, (ha, a, _))| (k.clone(), (*ha, *a)))
+            .collect();
+        report::sediment_table(&by, method, r.bulk_density)
+    });
+    let erosion_index = r.t.as_ref().map(|t| {
+        let by: BTreeMap<String, (f64, f64)> = groups
+            .iter()
+            .map(|(k, (_, a, tt))| (k.clone(), (*a, *tt)))
+            .collect();
+        let ie_cells = s.ie_class_cells.clone().unwrap_or_default();
+        usle_ie::section(&cells_of(&ie_cells), area, &by, t.describe())
     });
     let mut factors_info = serde_json::Map::new();
     for (name, f) in factors(r) {
@@ -511,10 +602,12 @@ pub(crate) fn build_payload(
         },
         "erosion_classes": classes,
         "tbe": tbe,
+        "erosion_index": erosion_index,
         "sediment": sediment,
         "raster": {
             "grid": grid_path(r).display().to_string(),
             "cell_size_m": format!("{} x {}", s.cell_w, s.cell_h),
+            "aoi": r.aoi.as_ref().map(|p| p.display().to_string()),
             "grid_cells": s.grid_cells,
             "cells_with_a": s.a_cells,
             "factors": Value::Object(factors_info),
@@ -526,6 +619,38 @@ pub(crate) fn build_payload(
             "notes": notes(r, s),
         },
     })
+}
+
+/// Per catchment (sub-catchments, else the AOI or the whole grid): area ha, erosion t/yr and
+/// tolerated erosion t/yr (sum of T over the cells with A).
+fn catchments(r: &UsleRasterRun, s: &Stats, cell_ha: f64) -> BTreeMap<String, (f64, f64, f64)> {
+    let mut groups: BTreeMap<String, (f64, f64, f64)> = BTreeMap::new();
+    match &s.subbasins {
+        Some(rows) => {
+            for b in rows {
+                let g = groups.entry(b.name.clone()).or_default();
+                g.0 += b.cells as f64 * cell_ha;
+                g.1 += b.a_sum * cell_ha;
+                g.2 += b.t_sum.unwrap_or(0.0) * cell_ha;
+            }
+        }
+        None => {
+            let label = if r.aoi.is_some() {
+                "(AOI)"
+            } else {
+                "(whole grid)"
+            };
+            groups.insert(
+                label.into(),
+                (
+                    s.a_cells as f64 * cell_ha,
+                    s.a_sum * cell_ha,
+                    s.t_sum.unwrap_or(0.0) * cell_ha,
+                ),
+            );
+        }
+    }
+    groups
 }
 
 fn notes(r: &UsleRasterRun, s: &Stats) -> Vec<String> {
@@ -564,6 +689,9 @@ fn notes(r: &UsleRasterRun, s: &Stats) -> Vec<String> {
             ));
         }
     }
+    if r.aoi.is_some() {
+        n.push("Only cells inside --aoi (by cell centre) are computed; areas, classes and sediment yield are within it.".into());
+    }
     let missing = s.grid_cells.saturating_sub(s.a_cells);
     if missing > 0 {
         n.push(format!(
@@ -574,6 +702,11 @@ fn notes(r: &UsleRasterRun, s: &Stats) -> Vec<String> {
             } else {
                 ""
             }
+        ));
+    }
+    if r.t.is_some() {
+        n.extend(usle_ie::notes(
+            s.t_mismatch_cells.map(|c| c as f64 * cell_ha),
         ));
     }
     n.push(report::sdr_note(
@@ -589,141 +722,5 @@ fn notes(r: &UsleRasterRun, s: &Stats) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run_cfg() -> UsleRasterRun {
-        UsleRasterRun {
-            ls: LsSource::Dem {
-                dem: "dem.tif".into(),
-                slope_length: Factor::Value(50.0),
-            },
-            r: RRaster::Factor(Factor::Value(1500.0)),
-            k: Factor::Polygons {
-                path: "tanah.shp".into(),
-                field: "K".into(),
-            },
-            c: Factor::Raster("c.tif".into()),
-            p: Factor::Value(1.0),
-            solum: Some(Factor::Value(100.0)),
-            subbasins: None,
-            sdr: Some(SdrMethod::Vanoni),
-            bulk_density: 1.2,
-            raster_out: None,
-            out: None,
-            json: true,
-            overwrite: false,
-            override_propy: None,
-        }
-    }
-
-    fn stats() -> Stats {
-        let m = |v: &[(u8, u64)]| v.iter().map(|(k, n)| (k.to_string(), *n)).collect();
-        Stats {
-            crs_label: "WGS 84 / UTM zone 49S".into(),
-            cell_w: 10.0,
-            cell_h: 10.0,
-            grid_cells: 1200,
-            a_cells: 1000,
-            a_sum: 50_000.0,
-            a_max: 900.0,
-            class_cells: m(&[(1, 400), (2, 300), (3, 200), (5, 100)]),
-            tbe_cells: Some(m(&[(1, 400), (2, 300), (3, 200), (5, 100)])),
-            factor_range: [
-                ("K".to_string(), [0.1, 0.8]),
-                ("C".to_string(), [0.01, 1.0]),
-            ]
-            .into_iter()
-            .collect(),
-            subbasins: None,
-            work: BTreeMap::new(),
-        }
-    }
-
-    #[test]
-    fn factor_parse_number_raster_polygons() {
-        assert_eq!(
-            Factor::parse("0,25", None, "k").unwrap(),
-            Factor::Value(0.25)
-        );
-        assert_eq!(
-            Factor::parse("k.TIF", None, "k").unwrap(),
-            Factor::Raster("k.TIF".into())
-        );
-        assert_eq!(
-            Factor::parse("tanah.shp", Some("K"), "k").unwrap(),
-            Factor::Polygons {
-                path: "tanah.shp".into(),
-                field: "K".into()
-            }
-        );
-        assert!(Factor::parse("tanah.shp", None, "k")
-            .unwrap_err()
-            .to_string()
-            .contains("--k-field"));
-        assert!(Factor::parse("0.3", Some("K"), "k").is_err());
-        assert!(Factor::parse("k.tif", Some("K"), "k").is_err());
-    }
-
-    #[test]
-    fn tbe_matrix_codes_match_tabel_17() {
-        // Rows: Dalam, Sedang, Dangkal, Sangat dangkal; codes 1=SR-0 .. 5=SB-IV.
-        assert_eq!(
-            tbe_matrix_codes(),
-            vec![
-                vec![1, 2, 3, 4, 5],
-                vec![2, 3, 4, 5, 5],
-                vec![3, 4, 5, 5, 5],
-                vec![4, 5, 5, 5, 5],
-            ]
-        );
-    }
-
-    #[test]
-    fn payload_from_cell_counts() {
-        let r = run_cfg();
-        let s = stats();
-        check_ranges(&s).unwrap();
-        let p = build_payload(&r, &s, json!({"source": "value"}), None);
-        // 1000 cells of 0.01 ha; erosion = sum(A) * cell_ha.
-        assert_eq!(p["summary"]["area_ha"], 10.0);
-        assert_eq!(p["summary"]["erosion_t_yr"], 500.0);
-        assert_eq!(p["summary"]["mean_a_t_ha_yr"], 50.0);
-        assert_eq!(p["erosion_classes"][3]["area_ha"], 0.0);
-        assert_eq!(p["erosion_classes"][4]["area_pct"], 10.0);
-        assert_eq!(p["tbe"][2]["area_ha"], 2.0);
-        let sed = &p["sediment"]["subbasins"][0];
-        assert_eq!(sed["subbasin"], "(whole grid)");
-        let sdr = 0.4724 * 0.1f64.powf(-0.125);
-        assert!((sed["sdr"].as_f64().unwrap() - (sdr * 1e4).round() / 1e4).abs() < 1e-9);
-        let notes = p["provenance"]["notes"].to_string();
-        assert!(notes.contains("K reaches 0.8"), "{notes}");
-        assert!(notes.contains("2.00 ha of grid cells"), "{notes}");
-        assert!(notes.contains("not recommended"), "{notes}");
-        assert!(report::render_csv(&p)
-            .starts_with("GROUP,CLASS,AREA_HA,AREA_PCT\nerosion_class,I,4.0,40.0\n"));
-        assert!(report::render_markdown(&p).contains("## Raster"));
-    }
-
-    #[test]
-    fn ranges_refuse_negative_and_ratios_above_one() {
-        let mut s = stats();
-        s.factor_range.insert("P".into(), [0.0, 1.2]);
-        assert!(check_ranges(&s)
-            .unwrap_err()
-            .to_string()
-            .contains("P has cells above 1"));
-        let mut s = stats();
-        s.factor_range.insert("L".into(), [-1.0, 10.0]);
-        assert!(check_ranges(&s)
-            .unwrap_err()
-            .to_string()
-            .contains("below 0"));
-        let mut s = stats();
-        s.a_cells = 0;
-        assert!(check_ranges(&s).is_err());
-        let mut r = run_cfg();
-        r.c = Factor::Value(1.5);
-        assert!(check_constants(&r).is_err());
-    }
-}
+#[path = "usle_raster_tests.rs"]
+mod tests;

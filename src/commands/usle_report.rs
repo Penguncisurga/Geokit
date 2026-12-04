@@ -451,6 +451,19 @@ fn summary_text(p: &Value) -> String {
         }
         t.push('\n');
     }
+    for r in p["erosion_index"]["catchments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        t.push_str(&format!(
+            "  Erosion index {}: IE {} -> {} (score {})\n",
+            r["catchment"].as_str().unwrap_or(""),
+            r["ie"],
+            r["class"].as_str().unwrap_or(""),
+            r["score"]
+        ));
+    }
     if let Some(rows) = p["sediment"]["subbasins"].as_array() {
         for r in rows {
             t.push_str(&format!(
@@ -534,6 +547,7 @@ fn render_class_csv(p: &Value) -> String {
     for (group, key, rows) in [
         ("erosion_class", "class", &p["erosion_classes"]),
         ("tbe", "tbe", &p["tbe"]),
+        ("erosion_index", "class", &p["erosion_index"]["classes"]),
     ] {
         for r in rows.as_array().into_iter().flatten() {
             out.push_str(&format!(
@@ -557,6 +571,55 @@ fn md_table(out: &mut String, header: &[&str], rows: Vec<Vec<String>>) {
         let cells: Vec<String> = r.iter().map(|c| c.replace('|', "\\|")).collect();
         out.push_str(&format!("| {} |\n", cells.join(" | ")));
     }
+}
+
+fn render_erosion_index(out: &mut String, ie: &Value) {
+    let Some(classes) = ie["classes"].as_array() else {
+        return;
+    };
+    out.push_str(&format!(
+        "\n## Erosion index ({}; T = {})\n\n",
+        ie["source"].as_str().unwrap_or(""),
+        cell(&ie["t"])
+    ));
+    md_table(
+        out,
+        &["Class", "Area (ha)", "Area (%)"],
+        classes
+            .iter()
+            .map(|r| vec![cell(&r["class"]), cell(&r["area_ha"]), cell(&r["area_pct"])])
+            .collect(),
+    );
+    out.push('\n');
+    md_table(
+        out,
+        &[
+            "Catchment",
+            "Erosion (t/yr)",
+            "Tolerated (t/yr)",
+            "IE",
+            "Class",
+            "Score",
+        ],
+        ie["catchments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                [
+                    "catchment",
+                    "erosion_t_yr",
+                    "tolerated_t_yr",
+                    "ie",
+                    "class",
+                    "score",
+                ]
+                .iter()
+                .map(|k| cell(&r[*k]))
+                .collect()
+            })
+            .collect(),
+    );
 }
 
 pub fn render_markdown(p: &Value) -> String {
@@ -597,6 +660,7 @@ pub fn render_markdown(p: &Value) -> String {
                 .collect(),
         );
     }
+    render_erosion_index(&mut out, &p["erosion_index"]);
     if let Some(rows) = p["sediment"]["subbasins"].as_array() {
         out.push_str(&format!(
             "\n## Sediment yield ({})\n\n",

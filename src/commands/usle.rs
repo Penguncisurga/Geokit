@@ -163,6 +163,8 @@ const TBE_MATRIX: [[&str; 5]; 4] = [
 
 /// All TBE codes from lightest to heaviest.
 pub const TBE_CODES: [&str; 5] = ["SR-0", "R-I", "S-II", "B-III", "SB-IV"];
+/// TBE names, in `TBE_CODES` order (P.32/2009 p. 53, Keterangan of Tabel 17).
+pub const TBE_NAMES: [&str; 5] = ["Sangat Ringan", "Ringan", "Sedang", "Berat", "Sangat Berat"];
 
 pub fn tbe(solum_cm: f64, a: f64) -> &'static str {
     TBE_MATRIX[solum_row(solum_cm)][erosion_class(a) - 1]

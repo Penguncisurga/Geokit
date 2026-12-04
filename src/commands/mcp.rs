@@ -486,6 +486,10 @@ fn tool_definitions() -> Value {
                     "p": { "type": ["number", "string"], "description": "Raster usle: P 0-1 as a number, a raster, or polygons with p_field" },
                     "solum": { "type": ["number", "string"], "description": "Raster usle: soil depth in cm as a number, a raster, or polygons with solum_field; gives TBE" },
                     "subbasins": { "type": "string", "description": "Raster usle: sub-catchment polygons, named by subbasin_field" },
+                    "t": { "type": ["number", "string"], "description": "Raster usle: tolerated erosion T t/ha/yr (P.61/2014 Tabel 4) as a number, a raster, or polygons with t_field; gives the erosion index IE = A/T, classes Sangat rendah-Sangat tinggi" },
+                    "t_field": { "type": "string", "description": "Raster usle: numeric field of the t polygons" },
+                    "soil_depth": { "type": ["number", "string"], "description": "Raster usle: soil thickness cm as a number, a raster, or polygons with soil_depth_field; checks t against P.61/2014 Tabel 4" },
+                    "soil_depth_field": { "type": "string", "description": "Raster usle: numeric field of the soil_depth polygons" },
                     "r_csv": { "type": "string", "description": "CSV of 12 long-term mean months MONTH, RAIN_CM (+ RAIN_DAYS, MAXP_CM for bols); R summed over the year (for usle, with r_method)" },
                     "r_method": { "type": "string", "enum": ["bols", "lenvain"], "description": "Monthly R formula for r_csv (for usle)" },
                     "k_field": { "type": "string", "description": "Soil erodibility K attribute (for usle)" },
@@ -515,7 +519,7 @@ fn tool_definitions() -> Value {
                     "threshold": { "type": "integer", "description": "Stream accumulation threshold (for delineate)" },
                     "pour_point": { "type": "string", "description": "Optional outlet point shapefile (for delineate)" },
                     "levels": { "type": "string", "description": "Comma-separated water-level scenarios in meters e.g. '0.5,1.0,1.5' (for flood-inundation)" },
-                    "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation)" },
+                    "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation); raster usle: compute only inside these polygons" },
                     "polygons": { "type": "boolean", "description": "Export dissolved flood polygons with AREA_HA (default: true, for flood-inundation)" },
                     "table": { "type": "string", "description": "Optional summary report path (.md/.csv/.json, for flood-inundation)" },
                     "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
@@ -979,7 +983,16 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
 }
 
 /// usle arguments that are a number, a raster or a polygon layer.
-const USLE_FACTOR_KEYS: [&str; 6] = ["r", "slope_length", "k", "c", "p", "solum"];
+const USLE_FACTOR_KEYS: [&str; 8] = [
+    "r",
+    "slope_length",
+    "k",
+    "c",
+    "p",
+    "solum",
+    "t",
+    "soil_depth",
+];
 
 fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), String> {
     if std::env::var("GEOKIT_WORKSPACE_ROOT")
@@ -1759,7 +1772,10 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 "dem",
                 "ls",
                 "slope_length_field",
+                "t_field",
+                "soil_depth_field",
                 "subbasins",
+                "aoi",
                 "raster_out",
                 "r_field",
                 "r_csv",
