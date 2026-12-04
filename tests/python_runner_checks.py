@@ -1609,7 +1609,47 @@ def check_pro_perkabig_layout_pure_helpers():
     mx1, _, mx2, _ = g["map"]
     assert abs((mx1 - nx1) - 1.08 * 1.414) < 1e-9 and nx2 < px1
     assert lay.page_geometry("a3", "none")["map"] == g["neat"]
-    assert lay.page_geometry("bogus", "utm")["page"] == (29.7, 21.0)
+    # An unknown paper is refused, not silently drawn as A4.
+    try:
+        lay.page_geometry("bogus", "utm")
+        raise AssertionError("unknown paper accepted")
+    except ValueError as exc:
+        assert "a4, a3, a2, a1 or a0" in str(exc)
+    # Landscape: every panel section spans the whole panel width.
+    assert g["x_info"] == g["x_legend"] == g["x_side"] == (px1, px2) and not g["portrait"]
+    # A2 (owner decision 2026-12-04, GeoKit addition like A4/A3): 59.4 x 42.0 cm, factor 2.
+    a2 = lay.page_geometry("a2", "utm")
+    assert a2["page"] == (59.4, 42.0) and a2["s"] == 2.0
+    assert lay.paper_label("a2", "landscape") == "A2 Landscape (59.4 x 42.0 cm)"
+    assert lay.paper_label("a4", "portrait") == "A4 Portrait (21.0 x 29.7 cm)"
+    # Portrait (owner decision 2026-12-04): map face on top, full width; the panel below in three
+    # columns (info | legend | insets + source); every section inside its column and the panel.
+    for paper in ("a4", "a2", "a0"):
+        pg = lay.page_geometry(paper, "utm", "portrait")
+        pw, ph = pg["page"]
+        assert pw < ph and pg["portrait"]
+        qx1, qy1, qx2, qy2 = pg["panel"]
+        n1, ny1, n2, ny2 = pg["neat"]
+        assert (n1, n2) == (qx1, qx2) and ny1 > qy2 and ny2 < ph
+        cols = [pg["x_info"], pg["x_legend"], pg["x_side"]]
+        assert cols[0][0] == qx1 and cols[2][1] == qx2
+        assert all(abs(c[1] - d[0]) < 1e-9 for c, d in zip(cols, cols[1:]))
+        low = lay.lower_sections(pg, True)
+        assert qy1 <= low["org"][0] < low["org"][1] == low["projection"][0] < pg["north_scale"][0]
+        assert pg["north_scale"][1] == pg["header"][0] and pg["header"][1] == qy2
+        assert low["footer"] == (qy1, pg["insets"][0]) and pg["insets"][1] == qy2
+        assert qy1 < low["legend"][0] < low["legend"][1] < qy2
+        boxes = lay.inset_boxes(pg, True, True)
+        assert all(pg["x_side"][0] < b[2][0] < b[2][2] < pg["x_side"][1] for b in boxes)
+        # Without insets the source and note take the whole side column, from its top.
+        assert lay.lower_sections(pg, False)["footer"] == (qy1, qy2)
+        # The info column is narrower than the landscape panel: scale bar labels on divisions only.
+        slot = (pg["x_info"][1] - pg["x_info"][0]) - 2.0 * pg["s"]
+        assert lay.scalebar_label_frequency(slot, pg["s"]) == "Divisions"
+    land = lay.page_geometry("a0", "utm")
+    assert lay.scalebar_label_frequency((land["x_info"][1] - land["x_info"][0]) - 2.0 * land["s"],
+                                        land["s"]) is None
+    assert lay.lower_sections(land, False)["footer"] == lay.lower_sections(land, True)["footer"]
     head_bot = g["header"][0]
     assert g["insets"][1] == g["north_scale"][0] < head_bot < py2
 

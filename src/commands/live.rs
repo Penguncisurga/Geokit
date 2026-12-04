@@ -336,7 +336,7 @@ pub enum LiveCommand {
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
-    /// Build a PerKaBIG No. 3/2016 Landscape layout (A4/A3/A1/A0: UTM/DMS grids, North+Scale, Dual Insets, CRS, Author, KETERANGAN, Source) or update layout view/text live
+    /// Build a PerKaBIG No. 3/2016 layout (A4/A3/A1/A0 landscape; A2 and portrait on ArcGIS Pro: UTM/DMS grids, North+Scale, Dual Insets, CRS, Author, KETERANGAN, Source) or update layout view/text live
     Layout {
         /// View mode: layout or data
         #[arg(long)]
@@ -344,9 +344,12 @@ pub enum LiveCommand {
         /// Built-in layout generator: "perkabig" (strict PerKaBIG No. 3 Tahun 2016 7-section layout)
         #[arg(long)]
         template: Option<String>,
-        /// Paper size for perkabig template: a4 (29.7x21.0 cm), a3 (42.0x29.7 cm), a1 (84.1x59.4 cm), or a0 (118.9x84.1 cm)
-        #[arg(long, default_value = "a4")]
+        /// Paper size for perkabig template: a4 (29.7x21.0 cm), a3 (42.0x29.7 cm), a2 (59.4x42.0 cm, ArcGIS Pro only), a1 (84.1x59.4 cm), or a0 (118.9x84.1 cm). PerKaBIG 3/2016 itself sets A0 and A1 landscape only
+        #[arg(long, default_value = "a4", value_parser = ["a4", "a3", "a2", "a1", "a0"])]
         paper: String,
+        /// Page orientation for perkabig template; portrait (ArcGIS Pro only, not in PerKaBIG 3/2016) puts the information panel below the map in three columns
+        #[arg(long, default_value = "landscape", value_parser = ["landscape", "portrait"])]
+        orientation: String,
         /// Map type title text (e.g. "PETA KERAWANAN BENCANA")
         #[arg(long)]
         title: Option<String>,
@@ -502,6 +505,45 @@ pub(crate) fn check_target_support(
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// A2 and portrait PerKaBIG layouts exist in the ArcGIS Pro generator only (owner decision
+/// 2026-12-04); the ArcMap add-in would draw them as A4 landscape.
+fn perkabig_needs_pro(paper: &str, orientation: &str) -> bool {
+    paper == "a2" || orientation == "portrait"
+}
+
+fn check_perkabig_engine(ping: &Value, paper: &str, orientation: &str) -> Result<()> {
+    let app = ping
+        .get("app")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown app");
+    if app != "ArcGIS Pro" {
+        bail!(
+            "PerKaBIG {paper} {orientation} is ArcGIS Pro only; the running bridge is {app}, whose generator makes A4/A3/A1/A0 landscape."
+        );
+    }
+    Ok(())
+}
+
+/// The Pro bridge loads geokit_pro_layout.py from disk: an older copy ignores A2 and portrait.
+fn check_perkabig_result(res: &Value, paper: &str, orientation: &str) -> Result<()> {
+    if res.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Ok(());
+    }
+    let got = res.get("paper").and_then(Value::as_str).unwrap_or("");
+    let want = format!("{} {}", paper.to_uppercase(), {
+        let mut c = orientation.chars();
+        c.next()
+            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+            .unwrap_or_default()
+    });
+    if !got.starts_with(&want) {
+        bail!(
+            "Asked for a PerKaBIG {want} layout but the bridge made '{got}': its geokit_pro_layout.py is older than this GeoKit. Run `geokit live install-pro-bridge` and rerun."
+        );
     }
     Ok(())
 }
@@ -1404,6 +1446,7 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
             view,
             template,
             paper,
+            orientation,
             title,
             region,
             sheet_number,
@@ -1421,31 +1464,45 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
             grid_mode,
             north_style,
             port,
-        } => send_live_request(
-            port,
-            &json!({
-                "action": "layout_update",
-                "view": view,
-                "template": template,
-                "paper": paper,
-                "title": title,
-                "region": region,
-                "sheet_number": sheet_number,
-                "subtitle": subtitle,
-                "source": source,
-                "author": author,
-                "edition": edition,
-                "note": note,
-                "logo": logo.as_deref().map(abs_string),
-                "inset_layer": inset_layer.as_deref().map(abs_string),
-                "inset_petunjuk": inset_petunjuk.as_deref().map(abs_string),
-                "zoom_layer": zoom_layer,
-                "hide_legend": hide_legend,
-                "grid": grid,
-                "grid_mode": grid_mode,
-                "north_style": north_style,
-            }),
-        )?,
+        } => {
+            let perkabig =
+                template.as_deref().map(str::to_lowercase).as_deref() == Some("perkabig");
+            if perkabig && perkabig_needs_pro(&paper, &orientation) {
+                let ping =
+                    send_live_request_with_timeout(port, &json!({ "action": "ping" }), None)?;
+                check_perkabig_engine(&ping, &paper, &orientation)?;
+            }
+            let res = send_live_request(
+                port,
+                &json!({
+                    "action": "layout_update",
+                    "view": view,
+                    "template": template,
+                    "paper": paper,
+                    "orientation": orientation,
+                    "title": title,
+                    "region": region,
+                    "sheet_number": sheet_number,
+                    "subtitle": subtitle,
+                    "source": source,
+                    "author": author,
+                    "edition": edition,
+                    "note": note,
+                    "logo": logo.as_deref().map(abs_string),
+                    "inset_layer": inset_layer.as_deref().map(abs_string),
+                    "inset_petunjuk": inset_petunjuk.as_deref().map(abs_string),
+                    "zoom_layer": zoom_layer,
+                    "hide_legend": hide_legend,
+                    "grid": grid,
+                    "grid_mode": grid_mode,
+                    "north_style": north_style,
+                }),
+            )?;
+            if perkabig {
+                check_perkabig_result(&res, &paper, &orientation)?;
+            }
+            res
+        }
         LiveCommand::RunGp { tool, args, port } => {
             // Same confinement as `gp run` gets in the engine's enrich_payload: the MCP gate only
             // sees its `args` array, while `layer`/`pattern` also land here positionally.
@@ -1523,6 +1580,29 @@ mod tests {
         assert_eq!(code_fingerprint("a\r\nb\n"), "78ed6781f136a14e");
         assert_eq!(code_fingerprint("a\r\nb\n"), code_fingerprint("a\nb\n"));
         assert_eq!(code_fingerprint(""), "cbf29ce484222325");
+    }
+
+    #[test]
+    fn a2_and_portrait_perkabig_need_the_pro_generator() {
+        let pro = json!({ "app": "ArcGIS Pro" });
+        let arcmap = json!({ "app": "ArcMap" });
+        assert!(!perkabig_needs_pro("a4", "landscape"));
+        assert!(perkabig_needs_pro("a2", "landscape") && perkabig_needs_pro("a0", "portrait"));
+        assert!(check_perkabig_engine(&pro, "a2", "portrait").is_ok());
+        let e = check_perkabig_engine(&arcmap, "a4", "portrait")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("ArcGIS Pro only") && e.contains("ArcMap"), "{e}");
+        // An outdated geokit_pro_layout.py ignores the orientation and A2: say so.
+        let old = json!({ "ok": true, "paper": "A4 Landscape (29.7 x 21.0 cm)" });
+        let e = check_perkabig_result(&old, "a4", "portrait")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("install-pro-bridge"), "{e}");
+        let new = json!({ "ok": true, "paper": "A2 Portrait (42.0 x 59.4 cm)" });
+        assert!(check_perkabig_result(&new, "a2", "portrait").is_ok());
+        // Errors from the bridge pass through untouched.
+        assert!(check_perkabig_result(&json!({ "ok": false }), "a2", "portrait").is_ok());
     }
 
     #[test]

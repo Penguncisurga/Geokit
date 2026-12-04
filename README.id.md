@@ -286,7 +286,7 @@ geokit live style batas_kab --preset boundary --outline-style admin-kab --outlin
 geokit live style dem_kendal --mode raster --preset terrain
 geokit live order sungai --position top
 geokit live labels "Batas Administrasi Desa" --show true --field NAMOBJ --halo true --font-size 8.5
-# Layout 7-bagian PerKaBIG No. 3/2016 Pro (A4/A3/A1/A0, 2 inset resmi, Arah Utara 'U' BIG, dual-grid ticks biru RBI!)
+# Layout 7-bagian PerKaBIG No. 3/2016 Pro (A4/A3/A1/A0, A2 dan --orientation portrait di Pro, 2 inset resmi, Arah Utara 'U' BIG, dual-grid ticks biru RBI!)
 geokit live layout --template perkabig --paper a4 --title "PETA KERAWANAN BENCANA" --region "WILAYAH STUDI" --author "Laboratorium SIG" --inset-petunjuk ./batas_kabupaten.shp --inset-layer ./batas_provinsi.shp --grid-mode dual --north-style big --source "1. DEM SRTM 30m & Pengolahan GeoKit" --zoom-layer batas_studi --hide-legend "hillshade,Basemap" --grid true
 geokit live select "Batas Administrasi Desa" --where "KELAS = 'Hutan'"
 geokit live export --out ./peta_perkabig.png --dpi 300

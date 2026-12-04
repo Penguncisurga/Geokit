@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PerKaBIG No. 3 Tahun 2016 landscape layout for ArcGIS Pro (arcpy.mp + CIM).
+"""PerKaBIG No. 3 Tahun 2016 layout for ArcGIS Pro (arcpy.mp + CIM).
 
 Installed next to the Pro bridge as `geokit_pro_layout.py` and called by its
 `layout_update` action with `template: "perkabig"`. It mirrors the ArcMap add-in
@@ -10,17 +10,14 @@ The first half is plain Python (page geometry, intervals, texts) so it can be te
 without arcpy; the second half builds the layout in the current project.
 """
 
+# (width, height) in cm as landscape, and the size factor against A4. PerKaBIG 3/2016 sets A0 and
+# A1 landscape only; A4, A3, A2 and portrait are GeoKit additions (owner decisions 2026-12-04).
 PAPER_SPECS = {
     "a4": (29.7, 21.0, 1.000),
     "a3": (42.0, 29.7, 1.414),
+    "a2": (59.4, 42.0, 2.000),
     "a1": (84.1, 59.4, 2.828),
     "a0": (118.9, 84.1, 4.000),
-}
-PAPER_LABELS = {
-    "a4": "A4 Landscape (29.7 x 21.0 cm)",
-    "a3": "A3 Landscape (42.0 x 29.7 cm)",
-    "a1": "A1 Landscape (84.1 x 59.4 cm)",
-    "a0": "A0 Landscape (118.9 x 84.1 cm)",
 }
 # 1:2.500, 1:5.000 and 1:10.000 are the PerKaBIG 3/2016 scales (Lampiran I Tabel 1-2); the rest
 # are GeoKit's own steps for maps outside the regulation.
@@ -100,6 +97,13 @@ def select_scalebar_division(scale, slot_cm):
     return use_m, best[1], best[2]
 
 
+def scalebar_label_frequency(slot_cm, s):
+    """Labels only on the divisions when the scale bar slot is narrower than the landscape panel's
+    (the portrait info column): the midpoint label would run into its neighbours. None keeps the
+    style's own frequency."""
+    return "Divisions" if slot_cm < 5.0 * s else None
+
+
 def scale_text(scale):
     return "SKALA 1 : %s" % "{:,}".format(int(round(scale))).replace(",", ".") if scale else "SKALA 1 : -"
 
@@ -124,14 +128,37 @@ def projection_text(sr_name, datum_name, grid_mode):
     return [("Proyeksi", proj), ("Sistem Grid", grid), ("Datum Horizontal", datum)]
 
 
-def page_geometry(paper, grid_mode):
-    """Page, frames and panel sections in cm (origin bottom-left), as in the ArcMap generator."""
-    pw, ph, s = PAPER_SPECS.get((paper or "a4").lower(), PAPER_SPECS["a4"])
-    m_out, m_in, gap_p, pw_p = 0.50 * s, 0.72 * s, 0.30 * s, 8.00 * s
-    px, py, ph_p = pw - m_in - pw_p, m_in, ph - 2.0 * m_in
-    nx, ny, nw, nh = m_in, m_in, px - gap_p - m_in, ph - 2.0 * m_in
+def paper_label(paper, orientation):
+    pw, ph, _ = PAPER_SPECS[paper]
+    if orientation == "portrait":
+        pw, ph = ph, pw
+    return "%s %s (%.1f x %.1f cm)" % (paper.upper(), orientation.capitalize(), pw, ph)
+
+
+def page_geometry(paper, grid_mode, orientation="landscape"):
+    """Page, frames and panel sections in cm (origin bottom-left).
+
+    Landscape is the ArcMap generator's geometry: the panel on the right, its sections stacked.
+    Portrait (no PerKaBIG rule; owner decision 2026-12-04): the map face on top at full width and
+    the panel below in three columns: x_info (header, north and scale, projection, publisher),
+    x_legend (KETERANGAN) and x_side (insets, source, note)."""
+    key = (paper or "a4").lower()
+    if key not in PAPER_SPECS:
+        raise ValueError("Unknown paper %r: use a4, a3, a2, a1 or a0." % paper)
+    pw, ph, s = PAPER_SPECS[key]
+    portrait = (orientation or "landscape").lower() == "portrait"
+    if portrait:
+        pw, ph = ph, pw
+    m_out, m_in, gap_p = 0.50 * s, 0.72 * s, 0.30 * s
+    if portrait:
+        px, py, pw_p, ph_p = m_in, m_in, pw - 2.0 * m_in, 8.20 * s
+        nx, ny, nw, nh = m_in, py + ph_p + gap_p, pw - 2.0 * m_in, ph - 2.0 * m_in - ph_p - gap_p
+    else:
+        pw_p = 8.00 * s
+        px, py, ph_p = pw - m_in - pw_p, m_in, ph - 2.0 * m_in
+        nx, ny, nw, nh = m_in, m_in, px - gap_p - m_in, ph - 2.0 * m_in
     m_grid = ((1.35 if grid_mode == "dual" else 1.08) if grid_mode != "none" else 0.0) * s
-    g = {"page": (pw, ph), "s": s, "pad": 0.25 * s,
+    g = {"page": (pw, ph), "s": s, "pad": 0.25 * s, "portrait": portrait,
          "outer": (m_out, m_out, pw - m_out, ph - m_out),
          "neat": (nx, ny, nx + nw, ny + nh),
          "map": (nx + m_grid, ny + m_grid, nx + nw - m_grid, ny + nh - m_grid),
@@ -139,27 +166,38 @@ def page_geometry(paper, grid_mode):
     top = py + ph_p
     g["header"] = (top - 2.45 * s, top)
     g["north_scale"] = (g["header"][0] - 1.95 * s, g["header"][0])
-    g["insets"] = (g["north_scale"][0] - 2.85 * s, g["north_scale"][0])
+    if portrait:
+        col = pw_p / 3.0
+        g["x_info"], g["x_legend"], g["x_side"] = (px, px + col), (px + col, px + 2.0 * col), \
+            (px + 2.0 * col, px + pw_p)
+        g["insets"] = (py + 2.65 * s, top)
+    else:
+        g["x_info"] = g["x_legend"] = g["x_side"] = (px, px + pw_p)
+        g["insets"] = (g["north_scale"][0] - 2.85 * s, g["north_scale"][0])
     return g
 
 
 def lower_sections(g, has_insets):
     """Projection, institution and footer bands; they start below the insets (or the scale)."""
     s = g["s"]
-    top = g["insets"][0] if has_insets else g["north_scale"][0]
+    # Portrait keeps the insets in their own column, so the info column never moves down.
+    top = g["insets"][0] if has_insets and not g["portrait"] else g["north_scale"][0]
     proj = (top - 1.48 * s, top)
     org = (proj[0] - 1.90 * s, proj[0])
     py = g["panel"][1]
     foot = (py, py + 2.65 * s)
+    if g["portrait"] and not has_insets:
+        foot = (py, g["panel"][3])  # source and note fill the side column from its top
+    legend = (py + 0.16 * s, g["panel"][3] - 0.18 * s) if g["portrait"] else \
+        (foot[1] + 0.16 * s, org[0] - 0.18 * s)
     return {"projection": proj, "org": org, "edition_sep": org[0] + 0.44 * s,
-            "footer": foot, "note_sep": py + 1.02 * s,
-            "legend": (foot[1] + 0.16 * s, org[0] - 0.18 * s)}
+            "footer": foot, "note_sep": py + 1.02 * s, "legend": legend}
 
 
 def inset_boxes(g, has_petunjuk, has_diagram):
     """[(frame name, title, (x1, y1, x2, y2))] for the inset band."""
     s, pad = g["s"], g["pad"]
-    px1, _, px2, _ = g["panel"]
+    px1, px2 = g["x_side"]
     bot, top = g["insets"]
     y1, y2 = bot + 0.14 * s, top - 0.46 * s
     if has_petunjuk and has_diagram:
@@ -404,6 +442,9 @@ def _scale_bar(page, mf, scale, x1, x2, y_bot, y_top):
     for ref in (d.labelSymbol, d.unitLabelSymbol):
         if ref is not None and ref.symbol is not None:
             scale_props(ref.symbol, ("height",), s)
+    freq = scalebar_label_frequency(x2 - x1, s)
+    if freq:
+        d.labelFrequency = getattr(arcpy.cim.CIMEnum.ScaleBarFrequency, freq)
     sb.setDefinition(d)
     sb.elementPositionX = (x1 + x2) / 2.0 - sb.elementWidth / 2.0
     page.text((x1 + x2) / 2.0, y_top - 0.24 * s, scale_text(scale), 9.6, "skala_angka", bold=True,
@@ -550,31 +591,35 @@ def _set_grids(arcpy, layout, grids):
 
 def _header(page, g, title, subtitle, region):
     s = page.s
-    px1, _, px2, _ = g["panel"]
+    px1, px2 = g["x_info"]
     cx = (px1 + px2) / 2.0
     bot, top = g["header"]
     mid = (top + bot) / 2.0
     max_w = (px2 - px1) - 0.4 * s
     if region and subtitle:
-        page.text(cx, top - 0.18 * s, wrap_text(title.upper(), 26), 11.0, "lbl_judul", True, "Center", "Top")
+        page.fit_width(page.text(cx, top - 0.18 * s, wrap_text(title.upper(), 26), 11.0, "lbl_judul", True,
+                                 "Center", "Top"), max_w)
         page.text(cx, mid - 0.08 * s, wrap_text(subtitle, 48), 7.2, "lbl_subjudul", True, "Center", "Center")
         page.fit_width(page.text(cx, bot + 0.18 * s, region.upper(), 12.6, "lbl_nama_wilayah", True,
                                  "Center", "Bottom"), max_w)
     elif region:
-        page.text(cx, top - 0.34 * s, wrap_text(title.upper(), 24), 11.8, "lbl_judul", True, "Center", "Top")
+        page.fit_width(page.text(cx, top - 0.34 * s, wrap_text(title.upper(), 24), 11.8, "lbl_judul", True,
+                                 "Center", "Top"), max_w)
         page.fit_width(page.text(cx, bot + 0.34 * s, region.upper(), 13.2, "lbl_nama_wilayah", True,
                                  "Center", "Bottom"), max_w)
     elif subtitle:
-        page.text(cx, top - 0.32 * s, wrap_text(title.upper(), 24), 12.2, "lbl_judul", True, "Center", "Top")
+        page.fit_width(page.text(cx, top - 0.32 * s, wrap_text(title.upper(), 24), 12.2, "lbl_judul", True,
+                                 "Center", "Top"), max_w)
         page.text(cx, bot + 0.28 * s, wrap_text(subtitle, 46), 7.6, "lbl_subjudul", True, "Center", "Bottom")
     else:
-        page.text(cx, mid, wrap_text(title.upper(), 22), 12.8, "lbl_judul", True, "Center", "Center")
+        page.fit_width(page.text(cx, mid, wrap_text(title.upper(), 22), 12.8, "lbl_judul", True, "Center",
+                                 "Center"), max_w)
     page.line(px1, bot, px2, bot, 0.7, "garis_header")
 
 
 def _north_and_scale(page, g, mf, scale, north_style):
     s, pad = page.s, g["pad"]
-    px1, _, px2, _ = g["panel"]
+    px1, px2 = g["x_info"]
     bot, top = g["north_scale"]
     ix = px1 + pad
     if north_style == "classic":
@@ -590,14 +635,23 @@ def _north_and_scale(page, g, mf, scale, north_style):
 
 def _lower_texts(page, g, low, opts):
     s, pad = page.s, g["pad"]
-    px1, _, px2, _ = g["panel"]
+    px1, px2 = g["x_info"]
     ix, cx = px1 + pad, (px1 + px2) / 2.0
     p_bot, p_top = low["projection"]
     # Two columns, so the colons line up in a proportional font.
     rows, p_mid = opts["projection"], (p_bot + p_top) / 2.0
     keys = page.text(ix, p_mid, "\n".join(k for k, _ in rows), 7.2, "lbl_proyeksi", v="Center")
-    page.text(ix + keys.elementWidth + 0.12 * s, p_mid, "\n".join(": " + v for _, v in rows), 7.2,
-              "lbl_proyeksi_nilai", v="Center")
+    gap = 0.12 * s
+    vals = page.text(ix + keys.elementWidth + gap, p_mid, "\n".join(": " + v for _, v in rows), 7.2,
+                     "lbl_proyeksi_nilai", v="Center")
+    room = px2 - pad - ix
+    if keys.elementWidth + gap + vals.elementWidth > room:
+        # Shrink both columns by one factor, so their lines stay level.
+        f = (room - gap) / (keys.elementWidth + vals.elementWidth)
+        for el in (keys, vals):
+            el.textSize = el.textSize * f
+        keys.elementPositionX, keys.elementPositionY = ix, p_mid
+        vals.elementPositionX, vals.elementPositionY = ix + keys.elementWidth + gap, p_mid
     page.line(px1, p_bot, px2, p_bot, 0.7, "garis_proyeksi")
     o_bot, o_top = low["org"]
     page.text(ix, o_top - 0.18 * s, "DIBUAT DAN DITERBITKAN OLEH:", 6.8, "lbl_instansi_hdr", True)
@@ -607,6 +661,8 @@ def _lower_texts(page, g, low, opts):
     page.text(cx, (o_bot + low["edition_sep"]) / 2.0, "%s  |  Hak cipta dilindungi UU" % opts["edition"], 5.9,
               "lbl_hak_cipta", h="Center", v="Center")
     page.line(px1, o_bot, px2, o_bot, 0.7, "garis_instansi")
+    px1, px2 = g["x_side"]
+    ix, max_w = px1 + pad, px2 - px1 - 2.0 * pad
     f_top = low["footer"][1]
     page.line(px1, f_top, px2, f_top, 0.7, "garis_legenda")
     page.text(ix, f_top - 0.14 * s, "SUMBER DATA DAN RIWAYAT PETA:", 6.5, "lbl_sumber_hdr", True)
@@ -674,7 +730,7 @@ def _insets(arcpy, page, g, mf, ext, sr, opts, warnings):
             warnings.append("%s: %s" % (spec[1], exc))
     if made:
         _add_extent_indicators(arcpy, page.lyt, made)
-        page.line(g["panel"][0], g["insets"][0], g["panel"][2], g["insets"][0], 0.7, "garis_inset")
+        page.line(g["x_side"][0], g["insets"][0], g["x_side"][1], g["insets"][0], 0.7, "garis_inset")
     return made, bool(specs)
 
 
@@ -683,6 +739,9 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
     paper = (opts.get("paper") or "a4").lower()
     grid_mode = (opts.get("grid_mode") or "utm").lower() if opts.get("grid", True) else "none"
     north_style = (opts.get("north_style") or "big").lower()
+    orientation = (opts.get("orientation") or "landscape").lower()
+    if orientation not in ("landscape", "portrait"):
+        raise ValueError("Unknown orientation %r: use landscape or portrait." % orientation)
     sr = main_map.spatialReference
     warnings = []
     if grid_mode in ("utm", "dual") and getattr(sr, "type", "") != "Projected":
@@ -693,7 +752,7 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
                         "metres and is labelled 'Grid Proyeksi', not UTM." % sr.name)
     if opts.get("logo"):
         warnings.append("--logo is not supported by the ArcGIS Pro generator yet; the logo was left out.")
-    g = page_geometry(paper, grid_mode)
+    g = page_geometry(paper, grid_mode, orientation)
     lyt = _new_layout(aprx, "%s - %s" % (LAYOUT_PREFIX, main_map.name), *g["page"])
     page = _Page(arcpy, aprx, lyt, g["s"])
     mf, ext, scale = _main_frame(arcpy, lyt, main_map, g, grid_mode, opts)
@@ -701,6 +760,9 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
     page.box(*g["outer"], width=1.4, name="bingkai_luar")
     page.box(*g["neat"], width=0.7, name="bingkai_muka_peta")
     page.box(*g["panel"], width=1.0, name="bingkai_panel_informasi")
+    if g["portrait"]:
+        for i, x in enumerate((g["x_info"][1], g["x_legend"][1])):
+            page.line(x, g["panel"][1], x, g["panel"][3], 0.7, "garis_kolom_%d" % (i + 1))
     _header(page, g, opts.get("title") or "PETA TEMATIK WILAYAH", opts.get("sheet_number") or
             opts.get("subtitle") or "", opts.get("region") or "")
     _north_and_scale(page, g, mf, scale, north_style)
@@ -714,12 +776,12 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
         "source": opts.get("source") or "1. Pengolahan Data Spasial GeoKit.",
         "note": opts.get("note") or DEFAULT_NOTE,
     })
-    px1, _, px2, _ = g["panel"]
+    px1, px2 = g["x_legend"]
     hidden = _legend(page, mf, px1 + g["pad"], low["legend"][0], px2 - g["pad"], low["legend"][1],
                      opts.get("hide_legend") or [])
     lyt.openView()
     return {"ok": True, "template": "perkabig", "engine": "ArcGIS Pro", "layout": lyt.name,
-            "paper": PAPER_LABELS.get(paper, PAPER_LABELS["a4"]), "scale": int(round(scale)),
+            "paper": paper_label(paper, orientation), "orientation": orientation, "scale": int(round(scale)),
             "crs": sr.name, "grid": grid_mode != "none", "grid_mode": grid_mode, "north_style": north_style,
             "inset": INSET_DIAGRAM in made, "inset_petunjuk": INSET_PETUNJUK in made,
             "inset_maps": made, "hidden_legend_items": hidden, "warnings": warnings}
