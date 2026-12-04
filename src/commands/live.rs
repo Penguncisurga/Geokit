@@ -14,6 +14,9 @@ use crate::engine::abs_string;
 const ARCMAP_ADDIN_BYTES: &[u8] = include_bytes!("../../addin/arcmap/geokit-arcmap.esriaddin");
 const PRO_BRIDGE_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_live_bridge.py");
 const PRO_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_perkabig.py");
+/// Source of `Install/geokit_addin.py` inside the embedded .esriaddin
+/// (tests/python_runner_checks.py keeps the two identical).
+const ARCMAP_ADDIN_SOURCE: &str = include_str!("../../addin/arcmap/Install/geokit_addin.py");
 
 #[derive(Debug, Subcommand)]
 pub enum LiveCommand {
@@ -149,9 +152,71 @@ pub enum LiveCommand {
         /// Fractional margin around extent (default: 0.12 = 12% breathing room so polygons never clip frame edges)
         #[arg(long, default_value_t = 0.12)]
         padding: f64,
-        /// Optional scale denominator or "auto" to snap to standard cartographic scales (1:25k, 1:50k, 1:100k, 1:250k)
+        /// Optional scale denominator or "auto" to snap up to the next standard scale (1:5k, 10k, 25k, 50k, 75k, 100k, ... 1:1M)
         #[arg(long)]
         scale: Option<String>,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// ArcGIS Pro: create an empty map in the open project
+    CreateMap {
+        /// Name of the new map (must not exist yet)
+        #[arg(long)]
+        name: String,
+        /// Open the new map's view and make it active
+        #[arg(long)]
+        activate: bool,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// ArcGIS Pro: create a layout page with one map frame showing --map (or the active map), zoomed to its layers
+    CreateLayout {
+        /// Name of the new layout (must not exist yet)
+        #[arg(long)]
+        name: String,
+        /// Paper size (ISO 216)
+        #[arg(long, default_value = "a4", value_parser = ["a4", "a3", "a2", "a1", "a0"])]
+        paper: String,
+        #[arg(long, default_value = "landscape", value_parser = ["landscape", "portrait"])]
+        orientation: String,
+        /// Page margin around the map frame in millimetres
+        #[arg(long, default_value_t = 10.0)]
+        margin_mm: f64,
+        /// Open the new layout's view and make it active
+        #[arg(long)]
+        activate: bool,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// ArcGIS Pro: open a map or layout view by name and make it active
+    Activate {
+        /// Exact name of a map or layout
+        #[arg(long)]
+        name: String,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// ArcGIS Pro: list the models / script tools of a toolbox (.atbx, .tbx, .pyt) and their parameters
+    ModelInfo {
+        /// Toolbox file (.atbx, .tbx or .pyt)
+        toolbox: PathBuf,
+        /// Only this tool (name as listed, e.g. Model1)
+        tool: Option<String>,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// ArcGIS Pro: run a ModelBuilder model or script tool in the open project and add its outputs to the map
+    ModelRun {
+        /// Toolbox file (.atbx, .tbx or .pyt)
+        toolbox: PathBuf,
+        /// Tool name as listed by `geokit live model-info` (e.g. Model1)
+        tool: String,
+        /// Parameter as NAME=VALUE, repeatable (names from `geokit live model-info`)
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        params: Vec<String>,
+        /// Do not add the outputs to the map
+        #[arg(long)]
+        no_add: bool,
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
@@ -394,8 +459,74 @@ pub enum LiveCommand {
     },
 }
 
+/// `--map` / `--layout` of this run; sent with every bridge request except `ping`.
+static TARGET: std::sync::Mutex<(Option<String>, Option<String>)> =
+    std::sync::Mutex::new((None, None));
+/// Whether the running bridge was checked to honour the target (once per process).
+static TARGET_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn target() -> (Option<String>, Option<String>) {
+    TARGET.lock().map(|t| t.clone()).unwrap_or_default()
+}
+
+/// A bridge that ignores `map`/`layout` (ArcMap add-in, older Pro bridge) would act on the active
+/// map instead: refuse before sending anything.
+pub(crate) fn check_target_support(
+    ping: &Value,
+    map: Option<&str>,
+    layout: Option<&str>,
+) -> Result<()> {
+    if ping.get("supports_map_target").and_then(Value::as_bool) != Some(true) {
+        bail!(
+            "This live bridge does not support --map/--layout ({}). They need the ArcGIS Pro bridge of this GeoKit: run `geokit live install-pro-bridge` and restart it in ArcGIS Pro.",
+            ping.get("app").and_then(Value::as_str).unwrap_or("unknown app")
+        );
+    }
+    let names = |key: &str| -> Vec<String> {
+        ping.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for (want, key, what) in [(map, "maps", "Map"), (layout, "layouts", "Layout")] {
+        if let Some(w) = want {
+            let all = names(key);
+            if !all.iter().any(|n| n == w) {
+                bail!(
+                    "{what} '{w}' not found in the open project. {what}s: {}",
+                    all.join(", ")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
-    send_live_request_with_timeout(port, payload, None)
+    let (map, layout) = target();
+    let action = payload.get("action").and_then(Value::as_str);
+    if (map.is_none() && layout.is_none()) || action == Some("ping") {
+        return send_live_request_with_timeout(port, payload, None);
+    }
+    if !TARGET_CHECKED.load(std::sync::atomic::Ordering::Relaxed) {
+        let ping = send_live_request_with_timeout(port, &json!({ "action": "ping" }), None)?;
+        check_target_support(&ping, map.as_deref(), layout.as_deref())?;
+        TARGET_CHECKED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let mut req = payload.clone();
+    if let Some(obj) = req.as_object_mut() {
+        if let Some(m) = map {
+            obj.entry("map").or_insert_with(|| json!(m));
+        }
+        if let Some(l) = layout {
+            obj.entry("layout").or_insert_with(|| json!(l));
+        }
+    }
+    send_live_request_with_timeout(port, &req, None)
 }
 
 /// Pings the live bridge with a short timeout (for `doctor`); None if it does not answer.
@@ -403,24 +534,74 @@ pub(crate) fn ping_live_bridge(port: u16, timeout_secs: u64) -> Option<Value> {
     send_live_request_with_timeout(port, &json!({ "action": "ping" }), Some(timeout_secs)).ok()
 }
 
-/// Version of the running ArcMap add-in / Pro bridge from its ping reply (None before
-/// 2.19, which did not report it) and whether it differs from this binary.
-pub(crate) fn bridge_version_status(ping: &Value) -> (Option<String>, bool) {
-    let running = ping
+/// FNV-1a 64-bit of a script with CRLF read as LF; the ArcMap add-in and the Pro bridge
+/// report the same of their own file as `bridge_fingerprint` in `ping`.
+pub(crate) fn code_fingerprint(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            continue;
+        }
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// The running ArcMap add-in / Pro bridge compared with the copy in this binary.
+pub(crate) struct BridgeStatus {
+    /// geokit version it reports (None before 2.19, which did not report it).
+    pub version: Option<String>,
+    pub version_differs: bool,
+    /// Same version, but its code differs (a build from another branch, or an edited copy).
+    /// False for bridges that do not report a fingerprint.
+    pub code_differs: bool,
+}
+
+impl BridgeStatus {
+    pub fn mismatch(&self) -> bool {
+        self.version_differs || self.code_differs
+    }
+
+    pub fn warning(&self) -> String {
+        let fix =
+            "Run 'geokit live install-addin' (or 'install-pro-bridge') and RESTART ArcMap/Pro \
+                   (in Pro: run 'Start GeoKit Live Bridge' again).";
+        if self.version_differs {
+            format!(
+                "[WARN] Running ArcMap/Pro bridge version ({}) differs from geokit binary ({}). {fix}",
+                self.version.as_deref().unwrap_or("unknown, older than 2.19"),
+                env!("CARGO_PKG_VERSION")
+            )
+        } else {
+            format!(
+                "[WARN] Running ArcMap/Pro bridge reports version {} but its code differs from the \
+                 copy in this geokit binary (installed from another build or edited). {fix}",
+                env!("CARGO_PKG_VERSION")
+            )
+        }
+    }
+}
+
+pub(crate) fn bridge_status(ping: &Value) -> BridgeStatus {
+    let version = ping
         .get("bridge_version")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let mismatch = running.as_deref() != Some(env!("CARGO_PKG_VERSION"));
-    (running, mismatch)
-}
-
-pub(crate) fn bridge_version_warning(running: Option<&str>) -> String {
-    format!(
-        "[WARN] Running ArcMap/Pro bridge version ({}) differs from geokit binary ({}). \
-         Run 'geokit live install-addin' (or 'install-pro-bridge') and RESTART ArcMap/Pro.",
-        running.unwrap_or("unknown, older than 2.19"),
-        env!("CARGO_PKG_VERSION")
-    )
+    let version_differs = version.as_deref() != Some(env!("CARGO_PKG_VERSION"));
+    let expected = match ping.get("app").and_then(|v| v.as_str()) {
+        Some("ArcGIS Pro") => Some(code_fingerprint(PRO_BRIDGE_SCRIPT)),
+        Some("ArcMap") => Some(code_fingerprint(ARCMAP_ADDIN_SOURCE)),
+        _ => None,
+    };
+    let running = ping.get("bridge_fingerprint").and_then(|v| v.as_str());
+    let code_differs =
+        !version_differs && matches!((running, expected.as_deref()), (Some(r), Some(e)) if r != e);
+    BridgeStatus {
+        version,
+        version_differs,
+        code_differs,
+    }
 }
 
 fn send_live_request_with_timeout(
@@ -901,11 +1082,22 @@ fn resolve_live_add_targets_unchecked(raw: &Path) -> Result<Vec<PathBuf>> {
     Ok(vec![path])
 }
 
-pub fn run(cmd: LiveCommand) -> Result<()> {
+pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Result<()> {
+    let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Ok(mut t) = TARGET.lock() {
+        *t = (clean(map), clean(layout));
+    }
     // S5: also enforced here so a `pipeline run` step started by MCP cannot bypass it.
-    if let LiveCommand::RunGp { tool, .. } = &cmd {
-        if crate::commands::mcp::running_under_mcp() {
-            crate::commands::mcp::check_gp_tool_for_agent(tool).map_err(anyhow::Error::msg)?;
+    if crate::commands::mcp::running_under_mcp() {
+        match &cmd {
+            LiveCommand::RunGp { tool, .. } => {
+                crate::commands::mcp::check_gp_tool_for_agent(tool).map_err(anyhow::Error::msg)?
+            }
+            LiveCommand::ModelInfo { toolbox, .. } | LiveCommand::ModelRun { toolbox, .. } => {
+                crate::commands::mcp::check_toolbox_for_agent(toolbox)
+                    .map_err(anyhow::Error::msg)?
+            }
+            _ => {}
         }
     }
     let resp = match cmd {
@@ -913,13 +1105,14 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
         LiveCommand::InstallProBridge { out } => return install_pro_bridge(out.as_deref()),
         LiveCommand::Ping { port } => {
             let mut resp = send_live_request(port, &json!({ "action": "ping" }))?;
-            let (running, mismatch) = bridge_version_status(&resp);
-            if mismatch {
-                eprintln!("{}", bridge_version_warning(running.as_deref()).yellow());
+            let status = bridge_status(&resp);
+            if status.mismatch() {
+                eprintln!("{}", status.warning().yellow());
             }
             if let Some(obj) = resp.as_object_mut() {
-                obj.insert("bridge_version".into(), json!(running));
-                obj.insert("bridge_version_mismatch".into(), json!(mismatch));
+                obj.insert("bridge_version".into(), json!(status.version));
+                obj.insert("bridge_version_mismatch".into(), json!(status.mismatch()));
+                obj.insert("bridge_code_differs".into(), json!(status.code_differs));
             }
             resp
         }
@@ -1067,6 +1260,82 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
             port,
             &json!({ "action": "clear_selection", "layer": layer }),
         )?,
+        LiveCommand::CreateMap {
+            name,
+            activate,
+            port,
+        } => send_live_request(
+            port,
+            &json!({ "action": "create_map", "name": name, "activate": activate }),
+        )?,
+        LiveCommand::CreateLayout {
+            name,
+            paper,
+            orientation,
+            margin_mm,
+            activate,
+            port,
+        } => {
+            if !(margin_mm.is_finite() && margin_mm >= 0.0) {
+                bail!("--margin-mm must be >= 0.");
+            }
+            send_live_request(
+                port,
+                &json!({
+                    "action": "create_layout",
+                    "name": name,
+                    "paper": paper,
+                    "orientation": orientation,
+                    "margin_mm": margin_mm,
+                    "activate": activate,
+                }),
+            )?
+        }
+        LiveCommand::ModelInfo {
+            toolbox,
+            tool,
+            port,
+        } => {
+            crate::commands::gp::check_model_toolbox(&toolbox)?;
+            send_live_request(
+                port,
+                &json!({ "action": "model_info", "toolbox": abs_string(&toolbox), "tool": tool }),
+            )?
+        }
+        LiveCommand::ModelRun {
+            toolbox,
+            tool,
+            params,
+            no_add,
+            port,
+        } => {
+            crate::commands::gp::check_model_toolbox(&toolbox)?;
+            crate::commands::gp::check_model_params(&tool, &params)?;
+            // ArcGIS Pro resolves relative paths against its own folder, not this shell's.
+            let params: Vec<String> = params
+                .iter()
+                .map(|p| match p.split_once('=') {
+                    Some((k, v)) if crate::gis::is_explicit_path_arg(v) => {
+                        format!("{}={}", k.trim(), abs_string(Path::new(v.trim())))
+                    }
+                    _ => p.clone(),
+                })
+                .collect();
+            send_live_request(
+                port,
+                &json!({
+                    "action": "model_run",
+                    "toolbox": abs_string(&toolbox),
+                    "tool": tool,
+                    "params": params,
+                    "add_to_map": !no_add,
+                    "overwrite": crate::engine::overwrite_enabled(),
+                }),
+            )?
+        }
+        LiveCommand::Activate { name, port } => {
+            send_live_request(port, &json!({ "action": "activate_view", "name": name }))?
+        }
         LiveCommand::Export { out, dpi, port } => send_live_request(
             port,
             &json!({ "action": "export_view", "out": abs_string(&out), "dpi": dpi }),
@@ -1246,6 +1515,49 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn code_fingerprint_is_fnv1a_64_with_crlf_as_lf() {
+        // Same vectors as check_bridge_fingerprint in tests/python_runner_checks.py.
+        assert_eq!(code_fingerprint("a"), "af63dc4c8601ec8c");
+        assert_eq!(code_fingerprint("a\r\nb\n"), "78ed6781f136a14e");
+        assert_eq!(code_fingerprint("a\r\nb\n"), code_fingerprint("a\nb\n"));
+        assert_eq!(code_fingerprint(""), "cbf29ce484222325");
+    }
+
+    #[test]
+    fn map_and_layout_targets_need_a_bridge_that_honours_them() {
+        let pro = json!({
+            "app": "ArcGIS Pro",
+            "supports_map_target": true,
+            "maps": ["Map", "Map3"],
+            "layouts": ["Peta Geologi"],
+        });
+        assert!(check_target_support(&pro, Some("Map3"), None).is_ok());
+        assert!(check_target_support(&pro, Some("Map3"), Some("Peta Geologi")).is_ok());
+        // Exact names only: no case folding, no wildcard.
+        let e = check_target_support(&pro, Some("map3"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("Map 'map3' not found") && e.contains("Map, Map3"),
+            "{e}"
+        );
+        let e = check_target_support(&pro, None, Some("Layout"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("Layout 'Layout' not found"), "{e}");
+        // The ArcMap add-in and older Pro bridges ignore `map`: refuse instead of editing the
+        // active map.
+        let arcmap = json!({ "app": "ArcMap", "maps": ["Layers"] });
+        let e = check_target_support(&arcmap, Some("Layers"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("does not support --map") && e.contains("ArcMap"),
+            "{e}"
+        );
+    }
 
     #[test]
     fn test_normalize_explorer_drive_prefix() {

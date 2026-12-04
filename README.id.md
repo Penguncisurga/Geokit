@@ -175,6 +175,10 @@ geokit map broken-links ./04_Projects
 - **`geokit webmap <layer1.shp> [layer2.shp ...] --field KELAS --out <peta.html>`** — Ekspor satu atau banyak shapefile UTM/WGS84 sekaligus menjadi **1 file `.html` peta interaktif multi-layer** (Leaflet + *checkbox layer switcher* + citra satelit + popup + slider transparansi + grafik luas) yang bisa dibuka di HP/browser tanpa install GIS!
 - **`geokit hydro delineate <dem.tif> --out <folder> [--threshold 1000] [--pour-point <outlet.shp>]`** — Pipeline delineasi DAS otomatis: `Fill` → `FlowDirection` → `FlowAccumulation` → `Jaringan Sungai (.shp)` → `Poligon DAS (.shp)`.
 - **`geokit hydro basin <dem.tif> --out <folder>`** — Delineasi otomatis seluruh poligon *Basin* dari DEM tanpa perlu titik outlet.
+- **`geokit hydro cn <tutupan_lahan.shp|.geojson|.csv> --rain-mm <P> --lulc-field PL --hsg-field HSG --preset klhk-tr55 [--lookup <cn.csv>] [--dual-hsg drained|undrained] [--arc 1|2|3] [--out <folder>]`** — Limpasan langsung metode SCS Curve Number (NEH-630 Bab 10 / TR-55) tanpa ArcGIS: CN per kelas × kelompok tanah hidrologi (HSG), CN komposit berbobot luas, tebal limpasan Q dan volumenya. Luas dihitung dari geometri (wajib CRS proyeksi meter) atau dari kolom hektare di CSV; bisa juga langsung `--cn-field`. Preset `klhk-tr55` adalah **asumsi draf** yang terdokumentasi (belum ada regulasi Indonesia yang memetakan kelas KLHK ke CN); sawah memakai CN 85 (SNI 2415:2016 Tabel 8), tambak dan rawa 98, sedangkan hutan mangrove, hutan rawa dan belukar rawa **wajib** diberi CN sendiri lewat `--lookup` (`class,a,b,c,d,source`). Laporan memuat luas dan persentase kelas lahan basah/sawah/tambak beserta rentang Q bila CN-nya diambil dari sumber lain (draf TR-55 vs Krisnayanti dkk. 2021).
+  - **Mode raster (ArcGIS Pro + Spatial Analyst):** `geokit hydro cn <tutupan.tif> --rain-mm 100 --lulc-field PL --hsg-layer <tanah.shp|tanah.tif> --hsg-field HSG --preset klhk-tr55 [--lookup <cn.csv>] --raster-out <folder>` — raster tutupan lahan (integer, CRS proyeksi meter; nama kelas dari tabel atribut `--lulc-field`, atau nilai piksel dicocokkan lewat `--lookup`) digabung dengan HSG (raster atau poligon yang dirasterkan ke grid yang sama). Aturan CN, galat lahan basah, dan laporan sama dengan mode vektor; hasil tambahan `cn.tif` (CN per piksel) dan `q_mm.tif` (tebal limpasan, mm), awan = NoData. Luas sel tutupan lahan yang tidak punya HSG dicatat di laporan. ArcMap 10.x belum didukung.
+- **`geokit hydro usle <satuan_lahan.shp|.geojson|.csv> (--r-field R | --r <nilai> | --r-csv <hujan_bulanan.csv> --r-method bols|lenvain) --k-field K --ls-field LS --c-field C --p-field P [--solum-field SOLUM] [--sdr vanoni|boyce|usda --subbasin-field DAS] [--out <folder>]`** — Prediksi erosi USLE A = R·K·LS·C·P (ton/ha/tahun) per satuan lahan menurut Permenhut P.32/Menhut-II/2009 Bab V (sudah dicabut, tetapi metodenya masih luas dipakai) tanpa ArcGIS. R dari atribut, satu nilai, atau CSV 12 bulan rata-rata jangka panjang (`MONTH`, `RAIN_CM`, untuk Bols juga `RAIN_DAYS`, `MAXP_CM`; minimal 10 tahun data). Hasil per unit: kelas erosi I–V, dan bila `--solum-field` (kedalaman tanah, cm) diberikan, Tingkat Bahaya Erosi (TBE, Tabel 17). Nilai tepat di batas kelas masuk kelas yang lebih tinggi. Dengan `--sdr` (tidak ada default) laporan menambah hasil sedimen per sub-DAS (SDR, ton/tahun, ton/ha/tahun, mm/tahun dengan `--bulk-density`, default 1,2 g/cm3). Laporan CSV/MD/JSON; belum menulis poligon hasil, gabungkan CSV ke poligon lewat `--id-field`.
+  - **Mode raster (ArcGIS Pro + Spatial Analyst):** `geokit --engine arcgis hydro usle --dem dem.tif --slope-length 50 --r 1800 --k tanah.shp --k-field K --c tutupan.shp --c-field C --p 1 --solum 70 --subbasins das.shp --subbasin-field DAS --sdr usda --aoi batas_das.shp --raster-out hasil_raster --out laporan` — A dihitung per sel pada grid DEM (atau raster LS siap pakai lewat `--ls`), wajib CRS terproyeksi meter; `--aoi` membatasi hitungan ke sel yang pusatnya di dalam poligon (mis. batas DAS), sehingga luas, kelas, dan SDR hanya untuk DAS. Setiap faktor (R, K, C, P, solum, panjang lereng) boleh berupa angka, raster, atau poligon dengan atribut angka (`--k-field` dst.). LS dari DEM mengikuti P.32/2009 hal. 45–46: kemiringan ≤ 22% rumus Wischmeier & Smith, > 22% Gregory; panjang lereng L (m) diberikan pengguna. P.32/2009 sendiri menyarankan nomograf dan menyebut rumus ini kurang disarankan; catatan itu ikut di laporan. Raster `usle_a_ton_ha_yr.tif`, `erosion_class.tif`, `tbe_class.tif`, `ls.tif` baru ditulis setelah faktor lolos pemeriksaan (sel negatif, C/P > 1 ditolak). ArcMap 10.x dan GDAL belum didukung. Tambahkan `--t <erosi yang ditoleransi, t/ha/th>` untuk **Indeks Erosi P.61/2014** (IE = A/T): raster `indeks_erosi.tif` dan `indeks_erosi_kelas.tif` berlabel Sangat rendah–Sangat tinggi (Tabel 5), plus IE per DAS (ΣA ÷ ΣT) dengan kelas dan skornya. Nilai T diisi pengguna karena Tabel 4 hanya memberi rentang per tebal tanah; `--soil-depth` (cm) memeriksa T terhadap rentang itu.
 
 ```bash
 # Buat slope, aspect, dan hillshade cepat lewat GDAL
@@ -207,7 +211,7 @@ Kamu bisa mengubah nama folder `organize`, default EPSG untuk `gp project`, defa
 
 ### 6. Built-in MCP Server (`geokit mcp`) & Dukungan ArcMap 10.x (`.mxd`)
 
-`geokit` sudah memiliki **MCP Server** bawaan (`geokit mcp`) via `stdio` dengan **25 tool GIS** (termasuk `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, `geokit_model`, `geokit_db`, dan `geokit_agri`) serta **3 SOP Playbook Prompt bawaan** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — lihat [AGENT_GUIDE.md](AGENT_GUIDE.md)), sehingga AI Agent (Antigravity, Claude Desktop, Cursor, VS Code) bisa mengolah folder bahan mentah menjadi peta analisis lengkap secara otomatis! Mendukung mode *read-only* (`GEOKIT_MCP_READONLY=1`) dan penguncian workspace (`GEOKIT_WORKSPACE_ROOT`). Tool ArcPy yang menghapus/menulis ulang data atau menjalankan Python/SQL bebas (`Delete*`, `Remove*`, `Truncate*`, `ImportToolbox`, `CalculateField`, `CalculateValue`, `Execute*SQL`) diblokir untuk `gp run` / `live run-gp` lewat MCP kecuali `GEOKIT_MCP_ALLOW_RUN_GP=1`; CLI tidak terpengaruh.
+`geokit` sudah memiliki **MCP Server** bawaan (`geokit mcp`) via `stdio` dengan **26 tool GIS** (termasuk `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, `geokit_model`, `geokit_db`, dan `geokit_agri`) serta **3 SOP Playbook Prompt bawaan** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — lihat [AGENT_GUIDE.md](AGENT_GUIDE.md)), sehingga AI Agent (Antigravity, Claude Desktop, Cursor, VS Code) bisa mengolah folder bahan mentah menjadi peta analisis lengkap secara otomatis! Mendukung mode *read-only* (`GEOKIT_MCP_READONLY=1`) dan penguncian workspace (`GEOKIT_WORKSPACE_ROOT`). Tool ArcPy yang menghapus/menulis ulang data atau menjalankan Python/SQL bebas (`Delete*`, `Remove*`, `Truncate*`, `ImportToolbox`, `CalculateField`, `CalculateValue`, `Execute*SQL`) diblokir untuk `gp run` / `live run-gp` lewat MCP kecuali `GEOKIT_MCP_ALLOW_RUN_GP=1`; CLI tidak terpengaruh.
 
 Tambahkan ke konfigurasi MCP client kamu:
 
@@ -289,6 +293,13 @@ geokit live export --out ./peta_perkabig.png --dpi 300
 geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./atlas_out --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN"
 geokit live save --out ./peta_kerja.mxd
 
+# ArcGIS Pro: pilih peta/layout lewat nama persis, bukan tampilan yang sedang aktif
+geokit live --map Map3 layers
+geokit live create-layout --name "Atlas Desa" --paper a3 --orientation landscape --margin-mm 12 --activate   # halaman + satu map frame dari peta aktif (atau --map)
+geokit live --layout "Atlas Desa" atlas Batas_Desa --field NAMOBJ --out-dir ./atlas_desa --format pdf
+geokit live create-map --name "Analisis Banjir" --activate
+geokit live activate --name "Map3"
+
 # Cari & jalankan SEMUA tool di ArcToolbox (otomatis checkout ekstensi Spatial/3D/Network!)
 geokit live tools slope
 geokit live tool-usage Slope_sa
@@ -312,6 +323,16 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit toolbox create GeoKit_DAS --out ./GeoKit_DAS.pyt --template das
   geokit toolbox create Batch_Prep --out ./Batch_Prep.pyt --template batch-prep
   ```
+- **Jalankan model ModelBuilder dan script tool milikmu (`.atbx`, `.tbx`, `.pyt`) dengan parameter bernama:**
+  ```bash
+  # Daftar model dalam toolbox beserta parameternya (nama, tipe, wajib/opsional, default, pilihan)
+  geokit gp model-info ./Analisis.atbx
+  # Jalankan; parameter yang salah nama, dobel, atau wajib tapi kosong ditolak sebelum jalan
+  geokit gp model-run ./Analisis.atbx KesesuaianLahan --param lereng=./slope.tif --param out_raster=./hasil/kesesuaian.tif
+  # ArcGIS Pro live: jalankan di proyek yang terbuka dan tambahkan hasilnya ke Map3
+  geokit live --map Map3 model-run ./Analisis.atbx KesesuaianLahan --param lereng=./slope.tif --param out_raster=./hasil/kesesuaian.tif
+  ```
+  Mengimpor toolbox berarti menjalankan Python di dalamnya, jadi lewat MCP agen hanya boleh memakai toolbox yang terdaftar di `GEOKIT_MCP_TRUSTED_TOOLBOXES` (path dipisah `;`).
 - **Pipeline Resep & ModelBuilder+ (`pipeline.toml` → `.pyt` & Flowchart Bab III):**
   ```bash
   geokit pipeline init --out pipeline.toml

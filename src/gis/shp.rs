@@ -637,7 +637,7 @@ fn signed_ring_area(ring: &[[f64; 2]]) -> f64 {
 
 const WGS84_PRJ_WKT: &str = r#"GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]"#;
 
-fn write_shp_header(shape_type: i32, len_bytes: usize, bbox: [f64; 4]) -> Vec<u8> {
+pub(crate) fn write_shp_header(shape_type: i32, len_bytes: usize, bbox: [f64; 4]) -> Vec<u8> {
     let mut h = vec![0u8; 100];
     h[0..4].copy_from_slice(&9994_i32.to_be_bytes());
     h[24..28].copy_from_slice(&((len_bytes / 2) as i32).to_be_bytes());
@@ -651,6 +651,13 @@ fn write_shp_header(shape_type: i32, len_bytes: usize, bbox: [f64; 4]) -> Vec<u8
 }
 
 fn write_dbf_and_prj_wgs84(shp_path: &Path, rows: &[Map<String, Value>]) -> Result<()> {
+    write_dbf(shp_path, rows)?;
+    fs::write(shp_path.with_extension("prj"), WGS84_PRJ_WKT)?;
+    Ok(())
+}
+
+/// Writes the `.dbf` attribute table of a shapefile from one JSON object per record.
+pub(crate) fn write_dbf(shp_path: &Path, rows: &[Map<String, Value>]) -> Result<()> {
     let mut cols: Vec<(String, String, u8, u8)> = Vec::new(); // (orig_key, dbf_name, type, len)
     let mut used_dbf_names = std::collections::HashSet::new();
     for k in rows[0].keys() {
@@ -746,7 +753,6 @@ fn write_dbf_and_prj_wgs84(shp_path: &Path, rows: &[Map<String, Value>]) -> Resu
     dbf.push(0x1A);
 
     fs::write(shp_path.with_extension("dbf"), dbf)?;
-    fs::write(shp_path.with_extension("prj"), WGS84_PRJ_WKT)?;
     Ok(())
 }
 

@@ -203,7 +203,11 @@ geokit map fix-links ./04_Projects/peta_das.aprx --find "D:\OldData" --replace "
 | `geokit webmap <layer1.shp> [layer2.shp ...] --field KELAS --out <map.html>` | Export one or many UTM/WGS84 shapefiles/GeoJSONs into a single self-contained multi-layer interactive Leaflet HTML webmap with checkbox layer switcher, satellite basemap, popups, opacity slider & area chart (**100% native Rust**). |
 | `geokit hydro delineate <dem.tif> --out <dir> [--threshold 1000] [--pour-point <outlet.shp>]` | Automated DAS pipeline: `Fill` → `FlowDirection` → `FlowAccumulation` → `Streams (.shp)` → `Watershed (.shp)`. |
 | `geokit hydro basin <dem.tif> --out <dir>` | Automatically delineate all drainage basins from a DEM into a polygon shapefile. |
-| `geokit hydro water-balance <monthly.csv> --method mock\|thornthwaite [--area-km2 <km2>] [--out <dir\|.csv\|.md\|.json>]` | Monthly catchment water balance from rainfall/PET: F.J. Mock (1973) discharge with Q80/Q90, or Thornthwaite–Mather (1957) surplus/deficit (**100% native Rust, zero ArcGIS needed**). |
+| `geokit hydro water-balance <monthly.csv> --method mock\|thornthwaite [--area-km2 <km2>] [--out <dir\|.csv\|.md\|.json>]` | Monthly catchment water balance from rainfall/PET: F.J. Mock (1973) discharge with Q80/Q90 (SNI 6738:2015: whole record and per calendar month), or Thornthwaite–Mather (1957) surplus/deficit (**100% native Rust, zero ArcGIS needed**). |
+| `geokit hydro cn <landcover.shp\|.geojson\|.csv> --rain-mm <P> (--cn-field CN \| --lulc-field PL --hsg-field HSG --preset klhk-tr55 [--lookup <cn.csv>]) [--dual-hsg drained\|undrained] [--arc 1\|2\|3] [--out <dir\|.csv\|.md\|.json>]` | SCS Curve Number direct runoff (NEH-630 Ch.10 / TR-55): per class × soil group CN, area-weighted composite CN, runoff depth Q and volume (**100% native Rust, zero ArcGIS needed**). The `klhk-tr55` preset is a documented draft assumption; mangrove and swamp forest/shrub need your own CN via `--lookup`, and the report shows how Q moves across CN sources for wetland, paddy and pond classes. A land-cover raster (`.tif`/`.img`) with `--hsg-layer <soil raster\|polygons> --hsg-field HSG --raster-out <dir>` runs on ArcGIS Pro (Spatial Analyst) and also writes `cn.tif` and `q_mm.tif`. |
+| `geokit hydro usle <units.shp\|.geojson\|.csv> (--r-field R \| --r <value> \| --r-csv <monthly.csv> --r-method bols\|lenvain) --k-field K --ls-field LS --c-field C --p-field P [--solum-field SOLUM] [--sdr vanoni\|boyce\|usda --subbasin-field DAS] [--out <dir\|.csv\|.md\|.json>]` | USLE soil loss A = R·K·LS·C·P per land unit (Permenhut P.32/2009, revoked but still widely cited), erosion class I-V, erosion hazard TBE with soil depth, and sediment yield per sub-catchment with a chosen SDR formula (**100% native Rust, zero ArcGIS needed**). |
+| `geokit --engine arcgis hydro usle (--dem <dem.tif> --slope-length <m\|raster\|polygons> \| --ls <ls.tif>) --r <value\|raster\|polygons> --k ... --c ... --p ... [--solum ...] [--aoi <das.shp>] [--t <T\|raster\|polygons> [--soil-depth <cm>]] [--subbasins <das.shp> --subbasin-field DAS --sdr usda] [--raster-out <dir>] [--out <dir>]` | USLE raster mode on **ArcGIS Pro + Spatial Analyst**: A per cell on the DEM or LS grid; each factor is a number, a raster or polygons with `--<factor>-field`. With `--dem`, LS per P.32/2009 p. 45-46 from slope and a user-given slope length (W&S up to 22%, Gregory above). Writes A, erosion class, TBE and LS rasters only after the factors pass the checks. |
+| `geokit coastal shoreline --baseline <base.shp> --shorelines "g2000.shp:2000-07-15:5,g2020.shp:2020-08-01:3" --spacing-m 50 --length-m 1000 --out <dir>` | DSAS-style shoreline change on projected (UTM / TM-3) data: transects cast from a baseline, SCE/NSM/EPR (+EPRunc, ECI), LRR (LSE, LCI, R²) and WLR per transect, classed `Akresi` / `Stabil` / `Abrasi`. Writes `transects_stats.shp` + `.geojson`, `intersections.geojson` and a CSV/Markdown summary (**100% native Rust**). Use `--shorelines-dir <dir> --date-field DATE [--unc-field UNC]` for one file per date. |
 
 **Examples:**
 
@@ -255,7 +259,7 @@ tabular = "05_Tabular"
 
 ### 6. Built-in MCP Server (`geokit mcp`) & ArcMap 10.x Support
 
-`geokit` ships with a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdio` exposing **25 GIS tools** (including `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, `geokit_model`, `geokit_db`, and `geokit_agri`) and **3 built-in GIS SOP Playbook Prompts** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — see [AGENT_GUIDE.md](AGENT_GUIDE.md)), allowing AI assistants (Antigravity, Claude Desktop, Cursor, VS Code) to run end-to-end GIS workflows natively. Supports read-only mode (`GEOKIT_MCP_READONLY=1`) and workspace confinement (`GEOKIT_WORKSPACE_ROOT`). ArcPy tools that delete or rewrite data or run arbitrary Python/SQL (`Delete*`, `Remove*`, `Truncate*`, `ImportToolbox`, `CalculateField`, `CalculateValue`, `Execute*SQL`) are blocked for `gp run` / `live run-gp` over MCP unless `GEOKIT_MCP_ALLOW_RUN_GP=1`; the CLI is unaffected.
+`geokit` ships with a built-in **Model Context Protocol (MCP)** JSON-RPC 2.0 server over `stdio` exposing **26 GIS tools** (including `geokit_daemon`, `geokit_topo`, `geokit_accuracy`, `geokit_survey`, `geokit_model`, `geokit_db`, and `geokit_agri`) and **3 built-in GIS SOP Playbook Prompts** (`peta_kerawanan`, `peta_persebaran`, `analisis_das` — see [AGENT_GUIDE.md](AGENT_GUIDE.md)), allowing AI assistants (Antigravity, Claude Desktop, Cursor, VS Code) to run end-to-end GIS workflows natively. Supports read-only mode (`GEOKIT_MCP_READONLY=1`) and workspace confinement (`GEOKIT_WORKSPACE_ROOT`). ArcPy tools that delete or rewrite data or run arbitrary Python/SQL (`Delete*`, `Remove*`, `Truncate*`, `ImportToolbox`, `CalculateField`, `CalculateValue`, `Execute*SQL`) are blocked for `gp run` / `live run-gp` over MCP unless `GEOKIT_MCP_ALLOW_RUN_GP=1`; the CLI is unaffected.
 
 Add to your MCP client configuration:
 
@@ -337,6 +341,13 @@ geokit live export --out ./peta_perkabig.png --dpi 300
 geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./atlas_out --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN"
 geokit live save --out ./peta_kerja.mxd
 
+# ArcGIS Pro: target a map or layout by exact name instead of the active view
+geokit live --map Map3 layers
+geokit live create-layout --name "Atlas Desa" --paper a3 --orientation landscape --margin-mm 12 --activate   # page + one map frame of the active (or --map) map
+geokit live --layout "Atlas Desa" atlas Batas_Desa --field NAMOBJ --out-dir ./atlas_desa --format pdf
+geokit live create-map --name "Analisis Banjir" --activate
+geokit live activate --name "Map3"
+
 # Discover & run ANY tool in ArcToolbox (auto-checks out Spatial/3D/Network extensions!)
 geokit live tools slope
 geokit live tool-usage Slope_sa
@@ -360,6 +371,16 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit toolbox create GeoKit_DAS --out ./GeoKit_DAS.pyt --template das
   geokit toolbox create Batch_Prep --out ./Batch_Prep.pyt --template batch-prep
   ```
+- **Run your own ModelBuilder models and script tools (`.atbx`, `.tbx`, `.pyt`) with named parameters:**
+  ```bash
+  # List the models of a toolbox and their parameters (name, type, required, default, choices)
+  geokit gp model-info ./Analisis.atbx
+  # Run one; unknown, repeated or missing required parameters are refused before it starts
+  geokit gp model-run ./Analisis.atbx KesesuaianLahan --param lereng=./slope.tif --param out_raster=./hasil/kesesuaian.tif
+  # ArcGIS Pro live: run it in the open project and add the outputs to Map3
+  geokit live --map Map3 model-run ./Analisis.atbx KesesuaianLahan --param lereng=./slope.tif --param out_raster=./hasil/kesesuaian.tif
+  ```
+  Importing a toolbox runs its Python, so over MCP agents may only use the toolboxes listed in `GEOKIT_MCP_TRUSTED_TOOLBOXES` (`;`-separated paths).
 - **Declarative Pipelines & ModelBuilder+ (`pipeline.toml` → `.pyt` & Flowchart):**
   ```bash
   geokit pipeline init --out pipeline.toml

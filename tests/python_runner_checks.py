@@ -626,11 +626,16 @@ def check_live_protocol_parity():
         def setExtent(self, ext):
             self.extent = ext
 
-    class _FakeMapView:
-        def __init__(self):
+    class MapView:  # the bridge recognises map views by this class name
+        def __init__(self, m):
+            self.map = m
             self.camera = _FakeCamera()
         def getLayerExtent(self, _lyr, *_a):
             return _FakeExtent(100.0, 200.0, 300.0, 400.0)
+
+    class _FakeFrame:
+        def __init__(self, m):
+            self.map = m
 
     class _FakeTextElem:
         def __init__(self, name, text=""):
@@ -638,20 +643,41 @@ def check_live_protocol_parity():
             self.text = text
 
     class _FakeLayout:
-        def __init__(self):
+        def __init__(self, name, frames=()):
+            self.name = name
             self.elems = [_FakeTextElem("lbl_judul", "OLD")]
+            self.frames = list(frames)
         def listElements(self, kind=None):
+            if kind == "MAPFRAME_ELEMENT":
+                return self.frames
             return self.elems if kind in (None, "TEXT_ELEMENT") else []
+        def createMapFrame(self, ext, m, name):
+            fr = _FakeFrame(m)
+            fr.ext, fr.name, fr.zoomToAllLayers = ext, name, lambda: None
+            self.frames.append(fr)
+            return fr
 
     lyr = _FakeLayer("desa")
-    lyt = _FakeLayout()
-    mv = _FakeMapView()
-    fake_map = types.SimpleNamespace(listLayers=lambda: [lyr])
+    fake_map = types.SimpleNamespace(name="Map3", listLayers=lambda: [lyr])
+    other_map = types.SimpleNamespace(name="Peta Klien", listLayers=lambda: [])
+    # The only layout belongs to another map (the client layout of the 2026-12-04 atlas bug).
+    lyt = _FakeLayout("Peta Geologi", [_FakeFrame(other_map)])
+    layouts = [lyt]
+    mv = MapView(fake_map)
+    created = []
+
+    def _create_layout(w, h, units, name):
+        created.append((w, h, units, name))
+        new = _FakeLayout(name)
+        layouts.append(new)
+        return new
+
     fake_aprx = types.SimpleNamespace(
         activeMap=fake_map,
-        listMaps=lambda: [fake_map],
+        listMaps=lambda: [fake_map, other_map],
         activeView=mv,
-        listLayouts=lambda: [lyt],
+        listLayouts=lambda: list(layouts),
+        createLayout=_create_layout,
         filePath="test.aprx",
         save=lambda: None,
         saveACopy=lambda _p: None,
@@ -660,6 +686,7 @@ def check_live_protocol_parity():
     stub_arcpy = types.ModuleType("arcpy")
     stub_arcpy.mp = types.SimpleNamespace(ArcGISProject=lambda _s: fake_aprx)
     stub_arcpy.Extent = _FakeExtent
+    stub_arcpy.GetInstallInfo = lambda: {"Version": "3.4"}
     stub_arcpy.management = types.SimpleNamespace(
         ApplySymbologyFromLayer=lambda l, f: applied_sym.append((l.name, f))
     )
@@ -689,9 +716,48 @@ def check_live_protocol_parity():
         r_zm = mod._handle_request({"action": "zoom_to_layer", "layer": "__full__"})
         assert r_zm["ok"] and mv.camera.extent is not None, f"zoom __full__ failed: {r_zm}"
 
-        # 5. layout_update
-        r_lyt = mod._handle_request({"action": "layout_update", "title": "NEW TITLE"})
+        # 5. layout_update never edits a layout that does not show the target map
+        try:
+            mod._handle_request({"action": "layout_update", "title": "NEW TITLE"})
+            raise AssertionError("layout_update edited an unrelated layout")
+        except RuntimeError as exc:
+            assert "No layout shows map 'Map3'" in str(exc), exc
+        assert lyt.elems[0].text == "OLD", "client layout text changed"
+        # ... but does with an explicit --layout
+        r_lyt = mod._handle_request({"action": "layout_update", "title": "NEW TITLE", "layout": "Peta Geologi"})
         assert r_lyt["ok"] and lyt.elems[0].text == "NEW TITLE", f"layout_update failed: {r_lyt}"
+        lyt.elems[0].text = "OLD"
+        # atlas pages need a frame showing the map: the client layout is refused
+        try:
+            mod._target_layout(fake_aprx, fake_map, {})
+            raise AssertionError("atlas would use a layout that does not show the map")
+        except RuntimeError as exc:
+            assert "No layout shows map" in str(exc), exc
+
+        # 5b. --map targets a map by exact name; unknown names are refused
+        assert mod._target_map(fake_aprx, {"map": "Peta Klien"}) is other_map
+        for bad in ("map3", "Map*"):
+            try:
+                mod._target_map(fake_aprx, {"map": bad})
+                raise AssertionError(f"map {bad!r} accepted")
+            except RuntimeError as exc:
+                assert "Map not found" in str(exc), exc
+
+        # 5c. create_layout: A3 portrait page, frame inside the margin, showing the target map
+        r_cl = mod._handle_request({"action": "create_layout", "name": "Uji A3", "paper": "a3", "orientation": "portrait", "margin_mm": 15})
+        assert r_cl["ok"] and created == [(297.0, 420.0, "MILLIMETER", "Uji A3")], (r_cl, created)
+        fr = layouts[-1].frames[0]
+        assert fr.map is fake_map and (fr.ext.XMin, fr.ext.YMin, fr.ext.XMax, fr.ext.YMax) == (15, 15, 282.0, 405.0), vars(fr.ext)
+        r_dup = mod._handle_request({"action": "create_layout", "name": "Map3"})
+        assert not r_dup["ok"] and "already exists" in r_dup["error"], r_dup
+        # now exactly one layout shows Map3, so layout_update finds it without --layout
+        r_lyt2 = mod._handle_request({"action": "layout_update", "title": "T2"})
+        assert r_lyt2["layout"] == "Uji A3", r_lyt2
+
+        # 5d. ping advertises map targeting and lists layouts
+        r_ping = mod._handle_request({"action": "ping"})
+        assert r_ping["supports_map_target"] is True and "Uji A3" in r_ping["layouts"], r_ping
+        assert r_ping["active_view"] == "map:Map3", r_ping
 
         # 6. stop_bridge exists and cleanly stops a running bridge
         assert hasattr(mod, "stop_bridge") and callable(mod.stop_bridge), "arcgis_pro_live_bridge missing stop_bridge()"
@@ -1573,7 +1639,88 @@ def check_pro_perkabig_layout_pure_helpers():
     assert lay.legend_item_style("UniqueValueRenderer") == (True, True)
     assert lay.legend_item_style("GraduatedColorsRenderer") == (True, True)
     assert lay.legend_item_style("SimpleRenderer") == (False, True)
+    # The bridge finds the main map of a GeoKit PerKaBIG layout view by this name prefix.
+    bridge = open(os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"), encoding="utf-8").read()
+    assert 'PERKABIG_LAYOUT_PREFIX = "%s - "' % lay.LAYOUT_PREFIX in bridge, "bridge PerKaBIG prefix drifted"
     print("[OK] Pro PerKaBIG layout helpers (geometry, scales, texts, legend rules)")
+
+
+def check_gp_model_param_matching():
+    """gp model-run: NAME=VALUE pairs are matched to the tool's parameters before anything runs."""
+    import tempfile
+
+    params = [
+        {"name": "in_features", "type": "Required", "direction": "Input", "default": None},
+        {"name": "distance", "type": "Required", "direction": "Input", "default": "100 Meters"},
+        {"name": "dissolve", "type": "Optional", "direction": "Input", "default": "NONE"},
+        {"name": "out_features", "type": "Required", "direction": "Output", "default": None},
+        {"name": "result_count", "type": "Derived", "direction": "Output", "default": None},
+    ]
+    for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py"):
+        with tempfile.TemporaryDirectory() as tmp:
+            with _stub_runner(rel, tmp) as mod:
+                kw, ins, outs = mod._model_kwargs(
+                    params, ["IN_FEATURES=a.shp", "out_features = b.shp"], lambda v: "ABS:" + v)
+                assert kw == {"in_features": "ABS:a.shp", "out_features": "ABS: b.shp"}, (rel, kw)
+                assert ins == ["ABS:a.shp"] and outs == ["ABS: b.shp"], (rel, ins, outs)
+                for pairs, needle in (
+                    (["jarak=5", "in_features=a", "out_features=b"], "Unknown parameter 'jarak'"),
+                    (["result_count=3", "in_features=a", "out_features=b"], "derived output"),
+                    (["in_features=a", "In_Features=b", "out_features=c"], "given twice"),
+                    (["in_features"], "NAME=VALUE"),
+                    (["distance=5"], "Missing required parameter(s): in_features, out_features"),
+                ):
+                    try:
+                        mod._model_kwargs(params, pairs)
+                        raise AssertionError("%s: %r was accepted" % (rel, pairs))
+                    except ValueError as exc:
+                        assert needle in str(exc), (rel, pairs, str(exc))
+                bad = os.path.join(tmp, "model.zip")
+                open(bad, "w").close()
+                for path, needle in ((bad, ".atbx, .tbx or .pyt"), (os.path.join(tmp, "x.atbx"), "not found")):
+                    try:
+                        mod._import_model_toolbox(path)
+                        raise AssertionError("%s: toolbox %s was accepted" % (rel, path))
+                    except ValueError as exc:
+                        assert needle in str(exc), (rel, str(exc))
+    # The live Pro bridge carries a copy of the same helpers: they must not drift apart.
+    def block(rel):
+        src = open(os.path.join(ROOT, rel), encoding="utf-8").read()
+        end = "def _handle_model" if "bridge" in rel else "def _checkout_model_extensions"
+        return src[src.index("_MODEL_TOOLBOX_EXTS = ("):src.index(end)].rstrip()
+    assert block("scripts/arcpy_runner.py") == block("scripts/arcgis_pro_live_bridge.py"),         "model helpers differ between arcpy_runner.py and the Pro bridge"
+    assert block("scripts/arcpy_runner.py") == block("scripts/arcmap_runner.py"), "model helpers differ between the runners"
+    print("[OK] gp model-run matches NAME=VALUE parameters and refuses bad ones (Pro + ArcMap runners, bridge copy in sync)")
+
+
+def check_bridge_fingerprint():
+    """`ping` reports bridge_fingerprint: FNV-1a 64 of the bridge file, CRLF read as LF.
+
+    The Rust side (live::code_fingerprint) hashes the copies inside the binary; both are
+    pinned to the same vectors, and the add-in zip must carry the repo's geokit_addin.py.
+    """
+    import tempfile
+
+    for rel in ("scripts/arcgis_pro_live_bridge.py", "addin/arcmap/Install/geokit_addin.py"):
+        src = open(os.path.join(ROOT, rel), encoding="utf-8").read()
+        start = src.index("def _source_fingerprint():")
+        end = src.index("BRIDGE_FINGERPRINT = _source_fingerprint()")
+        assert '"bridge_fingerprint": BRIDGE_FINGERPRINT' in src, rel
+        for content, want in ((b"a", "af63dc4c8601ec8c"), (b"a\r\nb\n", "78ed6781f136a14e")):
+            with tempfile.TemporaryDirectory() as tmp:
+                fake = os.path.join(tmp, "bridge.py")
+                with open(fake, "wb") as fh:
+                    fh.write(content)
+                ns = {"os": os, "__file__": fake}
+                exec(src[start:end], ns)
+                got = ns["_source_fingerprint"]()
+                assert got == want, (rel, content, got)
+    with zipfile.ZipFile(os.path.join(ROOT, "addin/arcmap/geokit-arcmap.esriaddin")) as zf:
+        zipped = zf.read("Install/geokit_addin.py").replace(b"\r\n", b"\n")
+    with open(os.path.join(ROOT, "addin/arcmap/Install/geokit_addin.py"), "rb") as fh:
+        repo = fh.read().replace(b"\r\n", b"\n")
+    assert zipped == repo, "geokit-arcmap.esriaddin is stale: run python addin/arcmap/build_addin.py"
+    print("[OK] Bridge fingerprint: same FNV-1a vectors as Rust; .esriaddin carries the repo add-in source")
 
 
 if __name__ == "__main__":
@@ -1597,4 +1744,6 @@ if __name__ == "__main__":
     check_pro_unique_style_line_width_and_class_order()
     check_pro_toolbox_start_reloads_bridge()
     check_pro_perkabig_layout_pure_helpers()
+    check_gp_model_param_matching()
+    check_bridge_fingerprint()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

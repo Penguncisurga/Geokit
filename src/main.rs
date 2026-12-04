@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use commands::accuracy::AccuracyCommand;
 use commands::agri::AgriCommand;
+use commands::coastal::CoastalCommand;
 use commands::daemon::DaemonCommand;
 use commands::db::DbCommand;
 use commands::fetch::FetchCommand;
@@ -144,6 +145,11 @@ enum Commands {
         #[command(subcommand)]
         command: HydroCommand,
     },
+    /// Coastal analysis: multi-date shoreline change rates after USGS DSAS (100% native Rust, projected CRS in metres)
+    Coastal {
+        #[command(subcommand)]
+        command: CoastalCommand,
+    },
     /// Generate ModelBuilder-ready ArcGIS Python Toolboxes (.pyt)
     Toolbox {
         #[command(subcommand)]
@@ -249,6 +255,12 @@ enum Commands {
     },
     /// Control a currently open ArcMap 10.x window live (add/remove/zoom/select/export/run-gp)
     Live {
+        /// ArcGIS Pro: work on this map (exact name) instead of the active one
+        #[arg(long, global = true, env = "GEOKIT_LIVE_MAP")]
+        map: Option<String>,
+        /// ArcGIS Pro: layout (exact name) for atlas, layout and export, instead of guessing
+        #[arg(long, global = true, env = "GEOKIT_LIVE_LAYOUT")]
+        layout: Option<String>,
         #[command(subcommand)]
         command: Box<LiveCommand>,
     },
@@ -342,6 +354,7 @@ fn real_main() -> Result<()> {
         Commands::Hydro { command } => {
             commands::hydro::run(command, effective_propy, &cfg, effective_engine)
         }
+        Commands::Coastal { command } => commands::coastal::run(command),
         Commands::Toolbox { command } => commands::toolbox::run(command),
         Commands::Pipeline { command } => {
             commands::pipeline::run(command, effective_propy, &cfg, effective_engine)
@@ -399,7 +412,11 @@ fn real_main() -> Result<()> {
             &basemap,
             simplify,
         ),
-        Commands::Live { command } => commands::live::run(*command),
+        Commands::Live {
+            map,
+            layout,
+            command,
+        } => commands::live::run(*command, map, layout),
         Commands::Daemon { command } => {
             commands::daemon::run(command, effective_propy, &cfg, effective_engine)
         }

@@ -192,7 +192,7 @@ fn test_mcp_server_stdio_handshake_and_tools() {
 
     let list_resp: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 26);
 
     let call_resp: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
     assert_eq!(call_resp["result"]["isError"], false);
@@ -761,7 +761,7 @@ fn test_mcp_tools_schema_contract_integrity() {
     let line = String::from_utf8_lossy(&output.stdout);
     let resp: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
     let tools = resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 26);
 
     let mut seen_names = HashSet::new();
     for tool in tools {
@@ -3954,6 +3954,38 @@ fn test_live_ping_and_doctor_warn_on_bridge_version_mismatch() {
     let out = ping(same);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["bridge_version_mismatch"], false);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("[WARN]"));
+
+    // Same version, code from another build: flagged by the fingerprint.
+    let other_build = spawn_mock_bridge(
+        serde_json::json!({"ok": true, "app": "ArcGIS Pro", "bridge_version": cli,
+                           "bridge_fingerprint": "0000000000000000"}),
+        1,
+    );
+    let out = ping(other_build);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["bridge_version_mismatch"], true);
+    assert_eq!(v["bridge_code_differs"], true);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("code differs") && err.contains("install-pro-bridge"),
+        "{err}"
+    );
+
+    // Same version and the fingerprint of the copy in this binary: no warning.
+    let src = fs::read_to_string("scripts/arcgis_pro_live_bridge.py").unwrap();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in src.replace("\r\n", "\n").bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let this_build = spawn_mock_bridge(
+        serde_json::json!({"ok": true, "app": "ArcGIS Pro", "bridge_version": cli,
+                           "bridge_fingerprint": format!("{h:016x}")}),
+        1,
+    );
+    let out = ping(this_build);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["bridge_code_differs"], false);
     assert!(!String::from_utf8_lossy(&out.stderr).contains("[WARN]"));
 
     // doctor --json reports it for a running bridge (probe + ping = 2 connections).

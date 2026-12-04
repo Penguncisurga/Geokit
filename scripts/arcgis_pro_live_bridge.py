@@ -24,7 +24,28 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("GEOKIT_LIVE_PORT", "9877"))
 # geokit version this bridge ships with; `geokit live ping` / `doctor` warn on mismatch.
 # Keep equal to Cargo.toml and addin/arcmap/config.xml (tests/python_runner_checks.py).
-BRIDGE_VERSION = "2.19.1"
+BRIDGE_VERSION = "3.0.0"
+
+
+def _source_fingerprint():
+    """FNV-1a 64-bit of this file with CRLF read as LF. `geokit live ping` compares it with the
+    copy inside the geokit binary, so a bridge from another build is caught even when
+    BRIDGE_VERSION is the same. None if the file cannot be read."""
+    path = os.path.abspath(__file__)
+    if path.lower().endswith((".pyc", ".pyo")):
+        path = path[:-1]
+    try:
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read().replace(b"\r\n", b"\n"))
+    except Exception:
+        return None
+    h = 0xCBF29CE484222325
+    for byte in data:
+        h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return "%016x" % h
+
+
+BRIDGE_FINGERPRINT = _source_fingerprint()
 
 _SERVER = None
 _SERVER_THREAD = None
@@ -202,15 +223,93 @@ def _current_project():
         return _APRX
 
 
-def _get_aprx_and_map():
+PAPER_MM = {"a4": (297.0, 210.0), "a3": (420.0, 297.0), "a2": (594.0, 420.0), "a1": (841.0, 594.0), "a0": (1189.0, 841.0)}
+
+
+def _named(items, name):
+    """Exact (case-sensitive) name match; Pro's list*(wildcard) would treat * and ? specially."""
+    return next((it for it in items if it.name == name), None)
+
+
+def _frames_for(lyt, m):
+    """Map frames of `lyt` that show map `m`."""
+    return [f for f in lyt.listElements("MAPFRAME_ELEMENT") if getattr(f, "map", None) is not None and f.map.name == m.name]
+
+
+# Name prefix of the layouts built by geokit_pro_layout.py (its LAYOUT_PREFIX + " - ").
+PERKABIG_LAYOUT_PREFIX = "GeoKit PerKaBIG - "
+
+
+def _target_map(aprx, req):
+    """The map a request works on: --map by name, else the active map, else the map of the only
+    map frame of the active layout. Never a guess: an unrelated map would be edited silently."""
+    want = (req.get("map") or "").strip()
+    if want:
+        m = _named(aprx.listMaps(), want)
+        if m is None:
+            raise RuntimeError(f"Map not found: {want}. Maps: {', '.join(x.name for x in aprx.listMaps()) or '(none)'}")
+        return m
+    if aprx.activeMap is not None:
+        return aprx.activeMap
+    av = aprx.activeView
+    frames = av.listElements("MAPFRAME_ELEMENT") if hasattr(av, "listElements") else []
+    maps = {f.map.name: f.map for f in frames if getattr(f, "map", None) is not None}
+    if len(maps) == 1:
+        return next(iter(maps.values()))
+    # A GeoKit PerKaBIG layout ("GeoKit PerKaBIG - <map>") also frames its inset maps: its main
+    # map is the one in its name, so it can be rebuilt from its own view.
+    av_name = getattr(av, "name", "") or ""
+    if av_name.startswith(PERKABIG_LAYOUT_PREFIX):
+        named = _named(aprx.listMaps(), av_name[len(PERKABIG_LAYOUT_PREFIX):])
+        if named is not None:
+            return named
+    raise RuntimeError("No active map: open a map view in ArcGIS Pro or pass --map <name>.")
+
+
+def _get_aprx_and_map(req=None):
     aprx = _current_project()
-    m = aprx.activeMap
-    if m is None:
-        maps = aprx.listMaps()
-        if not maps:
-            raise RuntimeError("No open Map found in the current ArcGIS Pro project.")
-        m = maps[0]
-    return aprx, m
+    return aprx, _target_map(aprx, req or {})
+
+
+def _map_view(aprx, m):
+    """The active map view of `m`, opening it when another view is active (Pro 3.0+ openView)."""
+    av = aprx.activeView
+    if type(av).__name__ == "MapView" and av.map.name == m.name:
+        return av
+    try:
+        m.openView()
+        av = aprx.activeView
+    except Exception as exc:  # older Pro or a UI call refused off the main thread
+        raise RuntimeError(f"Map '{m.name}' is not the active view and could not be opened ({exc}). Click its tab in ArcGIS Pro and retry.")
+    if type(av).__name__ != "MapView" or av.map.name != m.name:
+        raise RuntimeError(f"Map '{m.name}' is not the active view. Click its tab in ArcGIS Pro and retry.")
+    return av
+
+
+def _target_layout(aprx, m, req, need_map=True):
+    """--layout by name, else the active layout, else the only layout with a frame showing `m`.
+    With need_map the layout must have a frame showing `m` (atlas pages are drawn in it)."""
+    layouts = aprx.listLayouts()
+    names = ", ".join(l.name for l in layouts) or "(none)"
+    want = (req.get("layout") or "").strip()
+    if want:
+        lyt = _named(layouts, want)
+        if lyt is None:
+            raise RuntimeError(f"Layout not found: {want}. Layouts: {names}")
+    else:
+        av = aprx.activeView
+        lyt = av if hasattr(av, "listElements") else None
+        if lyt is None:
+            showing = [l for l in layouts if _frames_for(l, m)]
+            if len(showing) == 1:
+                lyt = showing[0]
+            elif not showing:
+                raise RuntimeError(f"No layout shows map '{m.name}'. Create one with `geokit live create-layout --name <name>` or pass --layout.")
+            else:
+                raise RuntimeError(f"Several layouts show map '{m.name}' ({', '.join(l.name for l in showing)}): pass --layout.")
+    if need_map and not _frames_for(lyt, m):
+        raise RuntimeError(f"Layout '{lyt.name}' has no map frame showing map '{m.name}'. Pass --layout or --map.")
+    return lyt
 
 
 def _find_layer(m, name):
@@ -322,13 +421,6 @@ def _perkabig_layout(aprx, m, req):
     if lay is None:
         return {"ok": False, "error": "geokit_pro_layout.py is missing next to the bridge: "
                                       "run `geokit live install-pro-bridge` again."}
-    # Rebuilding from a GeoKit layout view: no active map, so take the main map from its name.
-    av_name = getattr(aprx.activeView, "name", "") or ""
-    prefix = lay.LAYOUT_PREFIX + " - "
-    if aprx.activeMap is None and av_name.startswith(prefix):
-        named = [x for x in aprx.listMaps() if x.name == av_name[len(prefix):]]
-        if named:
-            m = named[0]
     opts = dict(req)
     zoom = req.get("zoom_layer")
     if zoom:
@@ -389,22 +481,240 @@ def _pro_atlas_sanitize_filename(val, prefix=""):
     return clean_val
 
 
+def _view_label(av):
+    if av is None:
+        return None
+    if type(av).__name__ == "MapView":
+        return f"map:{av.map.name}"
+    if hasattr(av, "listElements"):
+        return f"layout:{av.name}"
+    return type(av).__name__
+
+
+def _handle_views(action, req):
+    """create_map, create_layout, activate_view (ArcGIS Pro 3.0+ for openView)."""
+    aprx = _current_project()
+    name = (req.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "error": "Missing required parameter: name."}
+    maps, layouts = aprx.listMaps(), aprx.listLayouts()
+    if action == "activate_view":
+        hits = [x for x in (_named(maps, name), _named(layouts, name)) if x is not None]
+        if not hits:
+            return {"ok": False, "error": f"No map or layout named '{name}'. Maps: {', '.join(x.name for x in maps)}; layouts: {', '.join(x.name for x in layouts) or '(none)'}"}
+        if len(hits) > 1:
+            return {"ok": False, "error": f"Both a map and a layout are named '{name}'; rename one in ArcGIS Pro."}
+        hits[0].openView()
+        return {"ok": True, "activated": name, "kind": "layout" if hits[0] in layouts else "map"}
+    if _named(maps, name) is not None or _named(layouts, name) is not None:
+        return {"ok": False, "error": f"A map or layout named '{name}' already exists; choose another name."}
+    if action == "create_map":
+        new_m = aprx.createMap(name, "MAP")
+        if req.get("activate"):
+            new_m.openView()
+        return {"ok": True, "created": "map", "name": new_m.name}
+    paper = (req.get("paper") or "a4").lower()
+    if paper not in PAPER_MM:
+        return {"ok": False, "error": f"Unknown paper '{paper}' (use a4, a3, a2, a1 or a0)."}
+    w, h = PAPER_MM[paper]
+    if (req.get("orientation") or "landscape").lower() == "portrait":
+        w, h = h, w
+    margin = float(req.get("margin_mm") if req.get("margin_mm") is not None else 10.0)
+    if not (0 <= margin < min(w, h) / 2):
+        return {"ok": False, "error": f"margin_mm {margin} does not fit a {paper} page."}
+    m = _target_map(aprx, req)
+    lyt = aprx.createLayout(w, h, "MILLIMETER", name)
+    mf = lyt.createMapFrame(arcpy.Extent(margin, margin, w - margin, h - margin), m, "Map Frame")
+    try:
+        mf.zoomToAllLayers()
+    except Exception:
+        pass  # an empty map keeps the frame's default extent
+    if req.get("activate"):
+        lyt.openView()
+    return {"ok": True, "created": "layout", "name": lyt.name, "map": m.name, "page_mm": [w, h], "margin_mm": margin}
+
+
+# --- live model-info / model-run (same helpers as the arcpy runner) ---
+_MODEL_TOOLBOX_EXTS = (".atbx", ".tbx", ".pyt")
+
+
+def _import_model_toolbox(path):
+    """Import a .atbx/.tbx/.pyt and return (module, alias); ValueError if it cannot be used."""
+    path = (path or "").strip()
+    if not path or not os.path.exists(path):
+        raise ValueError("Toolbox not found: %s" % path)
+    if os.path.splitext(path)[1].lower() not in _MODEL_TOOLBOX_EXTS:
+        raise ValueError("Toolbox must be a .atbx, .tbx or .pyt file: %s" % path)
+    try:
+        tb = arcpy.ImportToolbox(path)
+    except Exception as exc:
+        raise ValueError("Could not import toolbox %s: %s" % (path, exc))
+    alias = getattr(tb, "__alias__", None) or tb.__name__.split(".")[-1]
+    return tb, alias
+
+
+def _model_tools(tb):
+    return sorted(n for n in dir(tb) if not n.startswith("_") and callable(getattr(tb, n, None)))
+
+
+def _model_params(alias, tool):
+    rows = []
+    for p in arcpy.GetParameterInfo("%s_%s" % (tool, alias)) or []:
+        flt = getattr(p, "filter", None)
+        choices = None
+        if flt is not None and getattr(flt, "type", "") == "ValueList" and flt.list:
+            choices = [str(c) for c in flt.list]
+        datatype = p.datatype
+        if isinstance(datatype, (list, tuple)):
+            datatype = " | ".join(str(d) for d in datatype)
+        default = p.valueAsText
+        if default is not None and default.strip() in ("", "#"):
+            default = None  # "#" is ArcGIS for "no value"
+        rows.append({
+            "name": p.name,
+            "label": p.displayName,
+            "datatype": datatype,
+            "type": p.parameterType,
+            "direction": p.direction,
+            "default": default,
+            "choices": choices,
+        })
+    return rows
+
+
+def _model_pick_tool(tb, tool):
+    tools = _model_tools(tb)
+    if tool not in tools:
+        raise ValueError("Tool '%s' is not in this toolbox. Tools: %s" % (tool, ", ".join(tools) or "(none)"))
+    return tool
+
+
+def _model_kwargs(params, pairs, fix_value=None):
+    """Match NAME=VALUE pairs to the tool's parameters by name, ignoring case.
+
+    Returns (kwargs, inputs, outputs); ValueError names an unknown, derived, repeated
+    or missing required parameter before anything runs.
+    """
+    by_name = dict((p["name"].lower(), p) for p in params)
+    kwargs = {}
+    for pair in pairs:
+        name, sep, value = pair.partition("=")
+        name = name.strip()
+        if not sep or not name:
+            raise ValueError("Parameter must be NAME=VALUE: %s" % pair)
+        p = by_name.get(name.lower())
+        if p is None:
+            known = ", ".join(q["name"] for q in params) or "(none)"
+            raise ValueError("Unknown parameter '%s'. Parameters: %s" % (name, known))
+        if p["type"] == "Derived":
+            raise ValueError("Parameter '%s' is a derived output and cannot be set." % p["name"])
+        if p["name"] in kwargs:
+            raise ValueError("Parameter '%s' is given twice." % p["name"])
+        kwargs[p["name"]] = fix_value(value) if fix_value else value
+    missing = [p["name"] for p in params
+               if p["type"] == "Required" and p["name"] not in kwargs and not p["default"]]
+    if missing:
+        raise ValueError("Missing required parameter(s): %s" % ", ".join(missing))
+    inputs = [kwargs[p["name"]] for p in params if p["direction"] != "Output" and p["name"] in kwargs]
+    outputs = [kwargs[p["name"]] for p in params if p["direction"] == "Output" and p["name"] in kwargs]
+    return kwargs, inputs, outputs
+
+
+def _handle_model(action, req):
+    """model_info / model_run: ModelBuilder models and script tools of a toolbox (`geokit live model-*`)."""
+    try:
+        tb, alias = _import_model_toolbox(req.get("toolbox"))
+        want = (req.get("tool") or "").strip()
+        if action == "model_info":
+            tools = [_model_pick_tool(tb, want)] if want else _model_tools(tb)
+            return {"ok": True, "toolbox": req.get("toolbox"), "alias": alias,
+                    "tools": [{"tool": t, "params": _model_params(alias, t)} for t in tools]}
+        _model_pick_tool(tb, want)
+        params = _model_params(alias, want)
+        kwargs, inputs, outputs = _model_kwargs(params, req.get("params") or [])
+        overwrite = bool(req.get("overwrite", False))
+        norm = lambda p: os.path.normcase(os.path.abspath(str(p)))
+        for out in outputs:
+            if any(norm(out) == norm(i) for i in inputs if isinstance(i, str)):
+                raise ValueError(f"Refusing to overwrite input/reference dataset: {out}")
+            if not overwrite and arcpy.Exists(out):
+                raise ValueError(f"Output already exists: {out}. Pass --overwrite to replace it.")
+        m = _get_aprx_and_map(req)[1] if req.get("add_to_map", True) else None
+    except (ValueError, RuntimeError) as exc:
+        return {"ok": False, "error": str(exc)}
+    for ext in ("Spatial", "3D", "Network"):
+        try:
+            if arcpy.CheckExtension(ext) == "Available":
+                arcpy.CheckOutExtension(ext)
+        except Exception:
+            pass
+    prev_ow = arcpy.env.overwriteOutput
+    arcpy.env.overwriteOutput = overwrite
+    try:
+        res = getattr(tb, want)(**kwargs)
+    except Exception as exc:
+        return {"ok": False, "error": f"Model '{want}' failed: {arcpy.GetMessages(2) or exc}" + _locked_output_hint(m, outputs)}
+    finally:
+        arcpy.env.overwriteOutput = prev_ow
+    outs = [str(res.getOutput(i)) for i in range(res.outputCount)]
+    added, not_added = [], []
+    for out in outputs:
+        if m is None or not arcpy.Exists(out):
+            continue
+        try:
+            added.append(m.addDataFromPath(out).name)
+        except Exception as exc:
+            not_added.append(f"{out}: {exc}")
+    return {"ok": True, "tool": want, "outputs": [o for o in outs if o], "messages": res.getMessages(),
+            "map": m.name if m is not None else None, "added": added, "not_added": not_added}
+
+
+def _locked_output_hint(m, outputs):
+    """Pro locks a dataset shown in a map, so overwriting it fails with ERROR 000464: name the layer."""
+    if m is None or not outputs:
+        return ""
+    norm = lambda p: os.path.normcase(os.path.abspath(str(p)))
+    wanted = {norm(o) for o in outputs if isinstance(o, str)}
+    used = []
+    for lyr in m.listLayers():
+        try:
+            if lyr.supports("DATASOURCE") and norm(lyr.dataSource) in wanted:
+                used.append(lyr.name)
+        except Exception:
+            continue
+    if not used:
+        return ""
+    names = ", ".join(f"'{n}'" for n in used)
+    return (f" The output is shown in map '{m.name}' as {names}, and ArcGIS Pro locks it: remove that layer "
+            f"first (geokit live remove <name>) or write to a new output.")
+
+
 def _handle_request(req):
     action = req.get("action", "")
-    aprx, m = _get_aprx_and_map()
-
     if action == "ping":
+        aprx = _current_project()
+        m = aprx.activeMap
+        av = aprx.activeView
         return {
             "ok": True,
             "app": "ArcGIS Pro",
             "version": arcpy.GetInstallInfo().get("Version", "3.x"),
             "bridge_version": BRIDGE_VERSION,
+            "bridge_fingerprint": BRIDGE_FINGERPRINT,
             "aprx": aprx.filePath or "(Unsaved Project)",
-            "active_map": m.name,
+            "active_map": m.name if m is not None else None,
+            "active_view": _view_label(av),
             "maps": [mp.name for mp in aprx.listMaps()],
-            "layer_count": len(m.listLayers()),
+            "layouts": [l.name for l in aprx.listLayouts()],
+            "layer_count": len(m.listLayers()) if m is not None else 0,
+            "supports_map_target": True,
             "port": PORT,
         }
+    if action in ("create_map", "create_layout", "activate_view"):
+        return _handle_views(action, req)
+    if action in ("model_info", "model_run"):
+        return _handle_model(action, req)
+    aprx, m = _get_aprx_and_map(req)
 
     if action == "list_layers":
         items = []
@@ -528,9 +838,7 @@ def _handle_request(req):
 
     if action == "zoom_to_layer":
         target = (req.get("layer") or "").strip()
-        mv = aprx.activeView
-        if not (mv and hasattr(mv, "camera")):
-            return {"ok": False, "error": "Active view does not support camera zoom."}
+        mv = _map_view(aprx, m)
         pad = float(req.get("padding") if req.get("padding") is not None else 0.12)
         if target in ("", "__full__"):
             exts = []
@@ -701,11 +1009,7 @@ def _handle_request(req):
     if action == "layout_update":
         if (req.get("template") or "").lower() == "perkabig":
             return _perkabig_layout(aprx, m, req)
-        layouts = aprx.listLayouts()
-        av = aprx.activeView
-        lyt = av if hasattr(av, "listElements") else (layouts[0] if layouts else None)
-        if lyt is None:
-            return {"ok": False, "error": "No Layout found in ArcGIS Pro project."}
+        lyt = _target_layout(aprx, m, req, need_map=False)
         key_map = {
             "title": ("lbl_judul", "title", "judul"),
             "subtitle": ("lbl_subjudul", "subtitle", "subjudul"),
@@ -724,7 +1028,7 @@ def _handle_request(req):
                     elem.text = str(val)
                     updated.append(getattr(elem, "name", req_key))
                     break
-        return {"ok": True, "engine": "ArcGIS Pro", "updated_elements": updated}
+        return {"ok": True, "engine": "ArcGIS Pro", "layout": lyt.name, "updated_elements": updated}
 
     if action == "export_view":
         out_path = req.get("out", "")
@@ -732,8 +1036,12 @@ def _handle_request(req):
         parent = os.path.dirname(out_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        layouts = aprx.listLayouts()
-        av = aprx.activeView
+        if req.get("layout"):
+            av = _target_layout(aprx, m, req, need_map=False)
+        elif req.get("map"):
+            av = _map_view(aprx, m)
+        else:
+            av = aprx.activeView
         # MapView is not exported as arcpy.mp.MapView (it lives in arcpy._mp): check by name.
         if type(av).__name__ == "MapView":
             # MapView exports need an explicit pixel size (Layout exports do not).
@@ -748,14 +1056,9 @@ def _handle_request(req):
                 av.exportToPDF(out_path, resolution=dpi)
             else:
                 av.exportToPNG(out_path, resolution=dpi)
-        elif layouts:
-            if out_path.lower().endswith(".pdf"):
-                layouts[0].exportToPDF(out_path, resolution=dpi)
-            else:
-                layouts[0].exportToPNG(out_path, resolution=dpi)
         else:
-            return {"ok": False, "error": "No active Layout or exportable MapView found."}
-        return {"ok": True, "exported": out_path, "dpi": dpi}
+            return {"ok": False, "error": "The active view is neither a map nor a layout: open one, or pass --map or --layout."}
+        return {"ok": True, "exported": out_path, "dpi": dpi, "view": getattr(av, "name", None) or m.name}
 
     if action == "atlas_export":
         layer_name = (req.get("layer") or "").strip()
@@ -796,15 +1099,8 @@ def _handle_request(req):
         is_numeric = matched.type in ("SmallInteger", "Integer", "Single", "Double", "OID")
         delim_field = arcpy.AddFieldDelimiters(lyr, actual_field)
 
-        layouts = aprx.listLayouts()
-        av = aprx.activeView
-        lyt = av if hasattr(av, "listElements") else (layouts[0] if layouts else None)
-        if lyt is None:
-            return {"ok": False, "error": "No Layout found in ArcGIS Pro project. Create or open a Layout first."}
-        mfs = lyt.listElements("MAPFRAME_ELEMENT")
-        if not mfs:
-            return {"ok": False, "error": f"Layout '{lyt.name}' has no Map Frame element."}
-        mf = next((f for f in mfs if getattr(f, "map", None) and f.map.name == m.name), mfs[0])
+        lyt = _target_layout(aprx, m, req)
+        mf = _frames_for(lyt, m)[0]
 
         os.makedirs(out_dir, exist_ok=True)
         seen = {}

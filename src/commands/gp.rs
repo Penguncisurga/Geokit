@@ -174,6 +174,26 @@ pub enum GpCommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// List the models / script tools in a toolbox (.atbx, .tbx, .pyt) and their parameters
+    ModelInfo {
+        /// Toolbox file (.atbx or .tbx with ModelBuilder models, or a .pyt Python toolbox)
+        toolbox: PathBuf,
+        /// Only this tool (name as listed, e.g. Model1)
+        tool: Option<String>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a ModelBuilder model or script tool from a toolbox with named parameters
+    ModelRun {
+        /// Toolbox file (.atbx, .tbx or .pyt)
+        toolbox: PathBuf,
+        /// Tool name as listed by `geokit gp model-info` (e.g. Model1)
+        tool: String,
+        /// Parameter as NAME=VALUE, repeatable (names from `geokit gp model-info`)
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        params: Vec<String>,
+    },
     /// Convert a CSV table with X/Y (or Lon/Lat) columns into a point shapefile, .gpkg, or .gdb feature class
     Xy2shp {
         /// Input CSV file path
@@ -565,10 +585,23 @@ pub fn run(
     backend: EngineBackend,
 ) -> Result<()> {
     // S5: also enforced here so a `pipeline run` step started by MCP cannot bypass it.
-    if let GpCommand::Run { tool, .. } = &cmd {
-        if crate::commands::mcp::running_under_mcp() {
-            crate::commands::mcp::check_gp_tool_for_agent(tool).map_err(anyhow::Error::msg)?;
+    if crate::commands::mcp::running_under_mcp() {
+        match &cmd {
+            GpCommand::Run { tool, .. } => {
+                crate::commands::mcp::check_gp_tool_for_agent(tool).map_err(anyhow::Error::msg)?
+            }
+            GpCommand::ModelInfo { toolbox, .. } | GpCommand::ModelRun { toolbox, .. } => {
+                crate::commands::mcp::check_toolbox_for_agent(toolbox)
+                    .map_err(anyhow::Error::msg)?
+            }
+            _ => {}
         }
+    }
+    if let GpCommand::ModelInfo { toolbox, .. } | GpCommand::ModelRun { toolbox, .. } = &cmd {
+        check_model_toolbox(toolbox)?;
+    }
+    if let GpCommand::ModelRun { tool, params, .. } = &cmd {
+        check_model_params(tool, params)?;
     }
     // Layer-1 Preflight checks (fast native validation before spawning Python/GDAL!)
     match &cmd {
@@ -1042,6 +1075,29 @@ pub fn run(
             cwd: std::env::current_dir().ok().map(|p| abs_string(&p)),
             ..Default::default()
         },
+        GpCommand::ModelInfo {
+            toolbox,
+            tool,
+            json,
+        } => GpPayload {
+            action: "gp_model_info".into(),
+            input: abs_string(&toolbox),
+            tool,
+            json: Some(json),
+            ..Default::default()
+        },
+        GpCommand::ModelRun {
+            toolbox,
+            tool,
+            params,
+        } => GpPayload {
+            action: "gp_model_run".into(),
+            input: abs_string(&toolbox),
+            tool: Some(tool),
+            args: Some(params),
+            cwd: std::env::current_dir().ok().map(|p| abs_string(&p)),
+            ..Default::default()
+        },
         GpCommand::Xy2shp {
             input,
             x_field,
@@ -1472,6 +1528,55 @@ pub fn run(
     } else {
         run_arcpy_job(override_propy, &payload)
     }
+}
+
+/// `gp model-*`: a toolbox file ArcGIS can import.
+pub(crate) fn check_model_toolbox(toolbox: &Path) -> Result<()> {
+    let ext = toolbox
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "atbx" | "tbx" | "pyt") {
+        bail!(
+            "Toolbox must be a .atbx, .tbx or .pyt file: {}",
+            toolbox.display()
+        );
+    }
+    if !toolbox.is_file() {
+        bail!("Toolbox not found: {}", toolbox.display());
+    }
+    Ok(())
+}
+
+/// `gp model-run`: a plain tool name and NAME=VALUE parameters, each name once.
+pub(crate) fn check_model_params(tool: &str, params: &[String]) -> Result<()> {
+    let plain = |s: &str| {
+        let mut c = s.chars();
+        c.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if !plain(tool) {
+        bail!("Invalid tool name {tool:?}: use the name listed by `geokit gp model-info`.");
+    }
+    let mut seen = std::collections::HashSet::new();
+    for p in params {
+        let Some((name, value)) = p.split_once('=') else {
+            bail!("Parameter must be NAME=VALUE: {p}");
+        };
+        let name = name.trim();
+        if !plain(name) {
+            bail!("Invalid parameter name {name:?} in {p:?}.");
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            bail!("Parameter '{name}' is given twice.");
+        }
+        let value = value.trim();
+        if crate::gis::is_path_like_arg(value) {
+            crate::gis::validate_within_workspace_root(Path::new(value))?;
+        }
+    }
+    Ok(())
 }
 
 fn is_gdb_member(path: &Path) -> bool {

@@ -995,6 +995,162 @@ def cmd_gp_run(payload):
     print("OK %s completed%s" % (tool, (" -> " + out_val) if out_val else ""))
     return 0
 
+# --- gp model-info / model-run: ModelBuilder models and script tools in a toolbox -------
+# Kept free of f-strings: the same block is used by the ArcMap (Python 2.7) runner.
+_MODEL_TOOLBOX_EXTS = (".atbx", ".tbx", ".pyt")
+
+
+def _import_model_toolbox(path):
+    """Import a .atbx/.tbx/.pyt and return (module, alias); ValueError if it cannot be used."""
+    path = (path or "").strip()
+    if not path or not os.path.exists(path):
+        raise ValueError("Toolbox not found: %s" % path)
+    if os.path.splitext(path)[1].lower() not in _MODEL_TOOLBOX_EXTS:
+        raise ValueError("Toolbox must be a .atbx, .tbx or .pyt file: %s" % path)
+    try:
+        tb = arcpy.ImportToolbox(path)
+    except Exception as exc:
+        raise ValueError("Could not import toolbox %s: %s" % (path, exc))
+    alias = getattr(tb, "__alias__", None) or tb.__name__.split(".")[-1]
+    return tb, alias
+
+
+def _model_tools(tb):
+    return sorted(n for n in dir(tb) if not n.startswith("_") and callable(getattr(tb, n, None)))
+
+
+def _model_params(alias, tool):
+    rows = []
+    for p in arcpy.GetParameterInfo("%s_%s" % (tool, alias)) or []:
+        flt = getattr(p, "filter", None)
+        choices = None
+        if flt is not None and getattr(flt, "type", "") == "ValueList" and flt.list:
+            choices = [str(c) for c in flt.list]
+        datatype = p.datatype
+        if isinstance(datatype, (list, tuple)):
+            datatype = " | ".join(str(d) for d in datatype)
+        default = p.valueAsText
+        if default is not None and default.strip() in ("", "#"):
+            default = None  # "#" is ArcGIS for "no value"
+        rows.append({
+            "name": p.name,
+            "label": p.displayName,
+            "datatype": datatype,
+            "type": p.parameterType,
+            "direction": p.direction,
+            "default": default,
+            "choices": choices,
+        })
+    return rows
+
+
+def _model_pick_tool(tb, tool):
+    tools = _model_tools(tb)
+    if tool not in tools:
+        raise ValueError("Tool '%s' is not in this toolbox. Tools: %s" % (tool, ", ".join(tools) or "(none)"))
+    return tool
+
+
+def _model_kwargs(params, pairs, fix_value=None):
+    """Match NAME=VALUE pairs to the tool's parameters by name, ignoring case.
+
+    Returns (kwargs, inputs, outputs); ValueError names an unknown, derived, repeated
+    or missing required parameter before anything runs.
+    """
+    by_name = dict((p["name"].lower(), p) for p in params)
+    kwargs = {}
+    for pair in pairs:
+        name, sep, value = pair.partition("=")
+        name = name.strip()
+        if not sep or not name:
+            raise ValueError("Parameter must be NAME=VALUE: %s" % pair)
+        p = by_name.get(name.lower())
+        if p is None:
+            known = ", ".join(q["name"] for q in params) or "(none)"
+            raise ValueError("Unknown parameter '%s'. Parameters: %s" % (name, known))
+        if p["type"] == "Derived":
+            raise ValueError("Parameter '%s' is a derived output and cannot be set." % p["name"])
+        if p["name"] in kwargs:
+            raise ValueError("Parameter '%s' is given twice." % p["name"])
+        kwargs[p["name"]] = fix_value(value) if fix_value else value
+    missing = [p["name"] for p in params
+               if p["type"] == "Required" and p["name"] not in kwargs and not p["default"]]
+    if missing:
+        raise ValueError("Missing required parameter(s): %s" % ", ".join(missing))
+    inputs = [kwargs[p["name"]] for p in params if p["direction"] != "Output" and p["name"] in kwargs]
+    outputs = [kwargs[p["name"]] for p in params if p["direction"] == "Output" and p["name"] in kwargs]
+    return kwargs, inputs, outputs
+
+
+def _checkout_model_extensions():
+    # A model may call tools from any extension; take the common ones when licensed.
+    for ext_name in ("Spatial", "3D", "Network"):
+        try:
+            if arcpy.CheckExtension(ext_name) == "Available":
+                arcpy.CheckOutExtension(ext_name)
+        except Exception:
+            pass
+
+
+def cmd_gp_model_info(payload):
+    path = payload.get("input")
+    try:
+        tb, alias = _import_model_toolbox(path)
+        want = (payload.get("tool") or "").strip()
+        tools = [_model_pick_tool(tb, want)] if want else _model_tools(tb)
+        info = [{"tool": t, "params": _model_params(alias, t)} for t in tools]
+    except ValueError as exc:
+        sys.stderr.write("%s\n" % exc)
+        return 1
+    if payload.get("json"):
+        print(json.dumps({"toolbox": path, "alias": alias, "tools": info}, indent=2))
+        return 0
+    print("Toolbox %s (alias %s): %d tool(s)" % (path, alias, len(info)))
+    for t in info:
+        print("  %s" % t["tool"])
+        if not t["params"]:
+            print("    (no parameters: it runs with the values saved in the model)")
+        for p in t["params"]:
+            extra = ""
+            if p["default"]:
+                extra += "  default=%s" % p["default"]
+            if p["choices"]:
+                extra += "  choices=%s" % "|".join(p["choices"])
+            print("    %s  [%s, %s, %s]  %s%s" % (
+                p["name"], p["datatype"], p["type"].lower(), p["direction"].lower(), p["label"], extra))
+    return 0
+
+
+def cmd_gp_model_run(payload):
+    tool = (payload.get("tool") or "").strip()
+    try:
+        tb, alias = _import_model_toolbox(payload.get("input"))
+        _model_pick_tool(tb, tool)
+        params = _model_params(alias, tool)
+        base_cwd = payload.get("cwd")
+        kwargs, inputs, outputs = _model_kwargs(
+            params, payload.get("args") or [], lambda v: _maybe_absolutize_gp_arg(v, base_cwd))
+        for out in outputs:
+            err = _check_safe_output(out, inputs, arcpy.env.overwriteOutput)
+            if err:
+                raise ValueError(err)
+    except ValueError as exc:
+        sys.stderr.write("%s\n" % exc)
+        return 1
+    _checkout_model_extensions()
+    try:
+        res = getattr(tb, tool)(**kwargs)
+    except Exception as exc:
+        sys.stderr.write("Model '%s' failed: %s\n" % (tool, arcpy.GetMessages(2) or exc))
+        return 1
+    msgs = res.getMessages()
+    if msgs:
+        print(msgs)
+    outs = [str(res.getOutput(i)) for i in range(res.outputCount)]
+    outs = [o for o in outs if o]
+    print("OK model %s completed" % tool + (" -> " + ", ".join(outs) if outs else ""))
+    return 0
+
 
 def cmd_xy2shp(payload):
     in_csv = payload["input"]
@@ -3617,6 +3773,8 @@ HANDLERS = {
     "gp_tools": cmd_gp_tools,
     "gp_tool_usage": cmd_gp_tool_usage,
     "gp_run": cmd_gp_run,
+    "gp_model_info": cmd_gp_model_info,
+    "gp_model_run": cmd_gp_model_run,
     "xy2shp": cmd_xy2shp,
     "convert": cmd_convert,
     "values": cmd_values,

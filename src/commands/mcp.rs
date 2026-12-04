@@ -279,13 +279,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_gp",
-            "description": "Run batch geoprocessing, attribute inspection/scoring/classification/union/change detection, OR dynamically discover/run ANY installed ArcGIS Pro / ArcMap tool (values, classify, calc-field, union, change, info, project, clip, merge, pack, unpack, repair, buffer, dissolve, calc-geom, intersect, erase, spatial-join, xy2shp, convert, tools, tool-usage, run).",
+            "description": "Run batch geoprocessing, attribute inspection/scoring/classification/union/change detection, OR dynamically discover/run ANY installed ArcGIS Pro / ArcMap tool (values, classify, calc-field, union, change, info, project, clip, merge, pack, unpack, repair, buffer, dissolve, calc-geom, intersect, erase, spatial-join, xy2shp, convert, tools, tool-usage, run), or list/run the ModelBuilder models and script tools of a toolbox (model-info, model-run: toolbox path in `input`, tool name in `tool`, named `params`). Over MCP a toolbox must be listed in GEOKIT_MCP_TRUSTED_TOOLBOXES, because importing it can run Python.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["info", "values", "classify", "calc-field", "union", "change", "exposure", "select", "export-table", "flatten-2d", "define-crs", "split", "clean-fields", "explode", "centroid", "join", "multi-buffer", "thiessen", "near", "eliminate", "delete-duplicates", "project", "clip", "merge", "pack", "unpack", "repair", "buffer", "dissolve", "calc-geom", "intersect", "erase", "spatial-join", "xy2shp", "convert", "tools", "tool-usage", "run"]
+                        "enum": ["info", "values", "classify", "calc-field", "union", "change", "exposure", "select", "export-table", "flatten-2d", "define-crs", "split", "clean-fields", "explode", "centroid", "join", "multi-buffer", "thiessen", "near", "eliminate", "delete-duplicates", "project", "clip", "merge", "pack", "unpack", "repair", "buffer", "dissolve", "calc-geom", "intersect", "erase", "spatial-join", "xy2shp", "convert", "tools", "tool-usage", "run", "model-info", "model-run"]
                     },
                     "input": { "type": "string", "description": "Input file, folder, .gdb, hazard polygon (for exposure), or keyword pattern (for tools)" },
                     "inputs": { "type": "array", "items": { "type": "string" }, "description": "List of input polygon paths (for union)" },
@@ -320,8 +320,9 @@ fn tool_definitions() -> Value {
                     "x_field": { "type": "string", "description": "X / Longitude column name (for xy2shp, default: lon)" },
                     "y_field": { "type": "string", "description": "Y / Latitude column name (for xy2shp, default: lat)" },
                     "to": { "type": "string", "enum": ["shp", "gpkg", "geojson", "kml", "fgb"], "description": "Target vector format (for convert)" },
-                    "tool": { "type": "string", "description": "Exact ArcPy tool name e.g. Buffer_analysis or Slope_sa (for tool-usage or run)" },
+                    "tool": { "type": "string", "description": "Exact ArcPy tool name e.g. Buffer_analysis or Slope_sa (for tool-usage or run), or the model/tool name in the toolbox (for model-info, model-run)" },
                     "args": { "type": "array", "items": { "type": "string" }, "description": "Positional arguments passed to ArcPy tool (for run)" },
+                    "params": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Named model parameters, e.g. {\"Cell_Size\": \"30\"} (for model-run; names from model-info)" },
                     "where": { "type": "string", "description": "SQL WHERE clause (for select)" },
                     "keep": { "type": "string", "description": "Comma-separated field names to keep (for clean-fields)" },
                     "drop": { "type": "string", "description": "Comma-separated field names to drop (for clean-fields)" },
@@ -431,15 +432,76 @@ fn tool_definitions() -> Value {
             }
         },
         {
-            "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed). delineate/basin/flood-inundation need dem and out; water-balance needs input and method (out optional, read-only without it).",
+            "name": "geokit_coastal",
+            "description": "Coastal analysis, 100% native Rust (no ArcGIS). action shoreline: multi-date shoreline change after USGS DSAS - transects cast perpendicular to an onshore baseline, crossings with 2+ dated shorelines, and per-transect SCE, NSM, EPR (+uncertainty), LRR/LCI/LR2, WLR/WCI/WR2 with an Abrasi/Stabil/Akresi class. Inputs must be polylines in a projected CRS in metres (.shp with .prj, or .geojson with a UTM/TM-3 crs). Writes transects_stats.shp/.geojson, intersections.geojson and shoreline_summary.csv/.md to out.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance"] },
+                    "action": { "type": "string", "enum": ["shoreline"] },
+                    "baseline": { "type": "string", "description": "Onshore baseline polyline path (.shp/.geojson)" },
+                    "shorelines": { "type": "string", "description": "Dated shorelines 'file:YYYY-MM-DD[:uncertainty_m],...' (or use shorelines_dir)" },
+                    "shorelines_dir": { "type": "string", "description": "Folder of shoreline files whose lines carry a date attribute (date_field)" },
+                    "date_field": { "type": "string", "description": "Date attribute for shorelines_dir (default DATE)" },
+                    "unc_field": { "type": "string", "description": "Optional uncertainty attribute (m) for shorelines_dir" },
+                    "spacing_m": { "type": "number", "description": "Transect spacing along the baseline (m)" },
+                    "length_m": { "type": "number", "description": "Transect length (m)" },
+                    "cast_side": { "type": "string", "enum": ["right", "left", "both"], "description": "Side of the baseline (vertex order) to cast to (default right)" },
+                    "intersect_rule": { "type": "string", "enum": ["closest", "farthest"], "description": "Crossing to use when a shoreline crosses a transect twice (default closest)" },
+                    "confidence": { "type": "number", "description": "Confidence level in percent (default 95)" },
+                    "default_unc_m": { "type": "number", "description": "Uncertainty (m) for shorelines without one (default 10)" },
+                    "out": { "type": "string", "description": "Output folder" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
+                },
+                "required": ["action", "baseline", "spacing_m", "length_m", "out"]
+            }
+        },
+        {
+            "name": "geokit_hydro",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle"] },
                     "dem": { "type": "string", "description": "Input DEM raster path (required for delineate, basin, flood-inundation)" },
-                    "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance: optional .csv/.md/.json report or folder" },
-                    "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance)" },
+                    "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance and cn: optional .csv/.md/.json report or folder" },
+                    "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance). For cn: polygon .shp/.geojson in a projected metric CRS, .csv with an area column in hectares, or an integer land-cover raster .tif/.img (ArcGIS Pro, needs hsg_layer)" },
+                    "hsg_layer": { "type": "string", "description": "Raster cn: soil groups as an integer raster or polygons (polygons need hsg_field)" },
+                    "raster_out": { "type": "string", "description": "Raster cn: folder for cn.tif and q_mm.tif. Raster usle: folder for the USLE rasters" },
+                    "rain_mm": { "type": "number", "description": "Design storm rainfall depth P in mm (required for cn)" },
+                    "cn_field": { "type": "string", "description": "Attribute holding CN (ARC II) (for cn; instead of lulc_field+hsg_field)" },
+                    "lulc_field": { "type": "string", "description": "Land-cover class attribute (for cn; for a raster, its attribute-table field with class names, default the pixel value)" },
+                    "hsg_field": { "type": "string", "description": "Hydrologic soil group attribute A/B/C/D or A/D, B/D, C/D (for cn)" },
+                    "preset": { "type": "string", "enum": ["klhk-tr55"], "description": "Built-in KLHK class-to-CN table, a GeoKit draft assumption (for cn). Mangrove and swamp forest/shrub have no default and need lookup" },
+                    "lookup": { "type": "string", "description": "CSV class,a,b,c,d[,source] with CN per HSG; overrides the preset (for cn)" },
+                    "dual_hsg": { "type": "string", "enum": ["drained", "undrained"], "description": "How to read dual soil groups; required when they occur (for cn)" },
+                    "arc": { "type": "integer", "enum": [1, 2, 3], "description": "Antecedent runoff condition (default 2, for cn)" },
+                    "ia_ratio": { "type": "number", "description": "Initial abstraction ratio Ia/S (default 0.2, for cn)" },
+                    "area_field": { "type": "string", "description": "CSV input area column in hectares (default AREA_HA, for cn and usle)" },
+                    "r_field": { "type": "string", "description": "Attribute with rainfall erosivity R (for usle; raster usle: numeric field of the r polygons)" },
+                    "r": { "type": ["number", "string"], "description": "One R value for all units (for usle; raster usle: a number, a raster, or polygons with r_field)" },
+                    "ls": { "type": "string", "description": "Raster usle: ready LS raster; sets the grid" },
+                    "slope_length": { "type": ["number", "string"], "description": "Raster usle with dem: slope length L in m as a number, a raster, or polygons with slope_length_field" },
+                    "slope_length_field": { "type": "string", "description": "Raster usle: numeric field of the slope_length polygons" },
+                    "k": { "type": ["number", "string"], "description": "Raster usle: K as a number, a raster, or polygons with k_field" },
+                    "c": { "type": ["number", "string"], "description": "Raster usle: C 0-1 as a number, a raster, or polygons with c_field" },
+                    "p": { "type": ["number", "string"], "description": "Raster usle: P 0-1 as a number, a raster, or polygons with p_field" },
+                    "solum": { "type": ["number", "string"], "description": "Raster usle: soil depth in cm as a number, a raster, or polygons with solum_field; gives TBE" },
+                    "subbasins": { "type": "string", "description": "Raster usle: sub-catchment polygons, named by subbasin_field" },
+                    "t": { "type": ["number", "string"], "description": "Raster usle: tolerated erosion T t/ha/yr (P.61/2014 Tabel 4) as a number, a raster, or polygons with t_field; gives the erosion index IE = A/T, classes Sangat rendah-Sangat tinggi" },
+                    "t_field": { "type": "string", "description": "Raster usle: numeric field of the t polygons" },
+                    "soil_depth": { "type": ["number", "string"], "description": "Raster usle: soil thickness cm as a number, a raster, or polygons with soil_depth_field; checks t against P.61/2014 Tabel 4" },
+                    "soil_depth_field": { "type": "string", "description": "Raster usle: numeric field of the soil_depth polygons" },
+                    "r_csv": { "type": "string", "description": "CSV of 12 long-term mean months MONTH, RAIN_CM (+ RAIN_DAYS, MAXP_CM for bols); R summed over the year (for usle, with r_method)" },
+                    "r_method": { "type": "string", "enum": ["bols", "lenvain"], "description": "Monthly R formula for r_csv (for usle)" },
+                    "k_field": { "type": "string", "description": "Soil erodibility K attribute (for usle)" },
+                    "ls_field": { "type": "string", "description": "Slope length and steepness LS attribute (for usle)" },
+                    "c_field": { "type": "string", "description": "Cover management C attribute 0-1 (for usle)" },
+                    "p_field": { "type": "string", "description": "Conservation practice P attribute 0-1 (for usle)" },
+                    "solum_field": { "type": "string", "description": "Soil depth attribute in cm; gives the erosion hazard class TBE (for usle)" },
+                    "subbasin_field": { "type": "string", "description": "Sub-catchment attribute for sediment yield (for usle; default all units as one)" },
+                    "id_field": { "type": "string", "description": "Unit id attribute for the report (for usle)" },
+                    "sdr": { "type": "string", "enum": ["vanoni", "boyce", "usda"], "description": "Sediment delivery ratio formula; no sediment yield without it (for usle)" },
+                    "bulk_density": { "type": "number", "description": "Soil bulk density g/cm3 for soil loss in mm/yr (default 1.2, for usle with sdr)" },
                     "method": { "type": "string", "enum": ["mock", "thornthwaite"], "description": "Water-balance method (for water-balance)" },
                     "area_km2": { "type": "number", "description": "Catchment area in km2 (required for water-balance method mock)" },
                     "m_pct": { "type": "number", "description": "Mock exposed surface m in percent 0-100 (default 30; calibrate)" },
@@ -458,7 +520,7 @@ fn tool_definitions() -> Value {
                     "threshold": { "type": "integer", "description": "Stream accumulation threshold (for delineate)" },
                     "pour_point": { "type": "string", "description": "Optional outlet point shapefile (for delineate)" },
                     "levels": { "type": "string", "description": "Comma-separated water-level scenarios in meters e.g. '0.5,1.0,1.5' (for flood-inundation)" },
-                    "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation)" },
+                    "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation); raster usle: compute only inside these polygons" },
                     "polygons": { "type": "boolean", "description": "Export dissolved flood polygons with AREA_HA (default: true, for flood-inundation)" },
                     "table": { "type": "string", "description": "Optional summary report path (.md/.csv/.json, for flood-inundation)" },
                     "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
@@ -468,7 +530,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_live",
-            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, add-manifest layer trees, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge).",
+            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, add-manifest layer trees, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge). ArcGIS Pro only: create-map, create-layout (page + one map frame), activate a map/layout view, and `map` / `layout` to target a map or layout by name instead of the active one. ArcGIS Pro only: model-info / model-run list and run the ModelBuilder models and script tools of a toolbox (toolbox path in `path`, tool name in `tool`, named `params`; outputs are added to the map). Over MCP a toolbox must be listed in GEOKIT_MCP_TRUSTED_TOOLBOXES.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -500,10 +562,18 @@ fn tool_definitions() -> Value {
                             "tool-usage",
                             "run-gp",
                             "install-addin",
-                            "install-pro-bridge"
-                        ]
+                            "install-pro-bridge",
+                            "create-map",
+                            "create-layout",
+                            "activate"
+                        , "model-info", "model-run"]
                     },
-                    "path": { "type": "string", "description": "Dataset path or folder (for add), or the .json/.toml layer-tree manifest (for add-manifest)" },
+                    "path": { "type": "string", "description": "Dataset path or folder (for add), the .json/.toml layer-tree manifest (for add-manifest), or the .atbx/.tbx/.pyt toolbox (for model-info, model-run)" },
+                    "map": { "type": "string", "description": "ArcGIS Pro: exact map name to work on instead of the active map (any action; create-layout puts it in the new map frame)" },
+                    "layout": { "type": "string", "description": "ArcGIS Pro: exact layout name for atlas, layout and export instead of the active layout" },
+                    "activate": { "type": "boolean", "description": "Open the new map or layout view (for create-map, create-layout)" },
+                    "orientation": { "type": "string", "enum": ["landscape", "portrait"], "description": "Page orientation (for create-layout, default landscape)" },
+                    "margin_mm": { "type": "number", "description": "Page margin around the map frame in mm (for create-layout, default 10)" },
                     "group": { "type": "string", "description": "Group layer path, nested with '/' e.g. '02 Turunan/Indeks Satelit' (for group; for add puts the new layer in it). Created if missing in ArcGIS Pro; ArcMap needs it to exist" },
                     "layers": { "type": "array", "items": { "type": "string" }, "description": "Exact TOC layer names to move into the group (for group)" },
                     "layer": { "type": "string", "description": "Layer name in ArcMap TOC" },
@@ -518,13 +588,13 @@ fn tool_definitions() -> Value {
                     "outline_color": { "type": "string", "description": "Outline hex color e.g. '#37474F'" },
                     "outline_width": { "type": "number", "description": "Outline width in pt (0.0 = borderless)" },
                     "outline_style": { "type": "string", "enum": ["solid", "dash", "dot", "dashdot", "admin-kab", "admin-kec", "admin-desa"], "description": "True CartographicLineSymbol dash or BIG admin boundary pattern" },
-                    "name": { "type": "string", "description": "New clean TOC/legend display name (for rename)" },
+                    "name": { "type": "string", "description": "New clean TOC/legend display name (for rename); name of the new map/layout (for create-map, create-layout) or of the map/layout to open (for activate)" },
                     "padding": { "type": "number", "description": "Zoom extent padding ratio e.g. 0.12 (for zoom)" },
                     "scale": { "type": "string", "description": "Target scale or 'auto' to snap to standard scale (for zoom)" },
                     "halo": { "type": "boolean", "description": "White halo around labels (for labels, default: true)" },
                     "font_size": { "type": "number", "description": "Label font size in pt (for labels)" },
                     "template": { "type": "string", "enum": ["perkabig"], "description": "Built-in PerKaBIG No. 3/2016 7-section layout generator (for layout)" },
-                    "paper": { "type": "string", "enum": ["a4", "a3", "a1", "a0"], "description": "Paper size for perkabig layout: a4 (default), a3, a1, or a0" },
+                    "paper": { "type": "string", "enum": ["a4", "a3", "a2", "a1", "a0"], "description": "Paper size: perkabig layout a4 (default), a3, a1 or a0; create-layout also a2" },
                     "region": { "type": "string", "description": "Region / study area name (bold header line 3, e.g. 'KABUPATEN KENDAL')" },
                     "sheet_number": { "type": "string", "description": "Optional BIG sheet number in blue (e.g. 'Lembar: 33.24.01.2001')" },
                     "author": { "type": "string", "description": "Map author / publisher / institution name (PerKaBIG Section 5)" },
@@ -565,8 +635,9 @@ fn tool_definitions() -> Value {
                     "limit": { "type": "integer", "description": "Maximum number of atlas pages to export" },
                     "overwrite": { "type": "boolean", "description": "Overwrite existing atlas output files (default: false Safe Mode)" },
                     "pattern": { "type": "string", "description": "Keyword/wildcard filter e.g. 'clip' or '*_sa' (for tools)" },
-                    "tool": { "type": "string", "description": "Exact ArcPy tool name e.g. Buffer_analysis or Slope_sa (for tool-usage or run-gp)" },
-                    "args": { "type": "array", "items": { "type": "string" }, "description": "Positional tool arguments in order (for run-gp)" }
+                    "tool": { "type": "string", "description": "Exact ArcPy tool name e.g. Buffer_analysis or Slope_sa (for tool-usage or run-gp), or the model/tool name in the toolbox (for model-info, model-run)" },
+                    "args": { "type": "array", "items": { "type": "string" }, "description": "Positional tool arguments in order (for run-gp)" },
+                    "params": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Named model parameters, e.g. {\"Cell_Size\": \"30\"} (for model-run; names from model-info)" }
                 },
                 "required": ["action"]
             }
@@ -887,13 +958,13 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_summary" => str_arg(args, "out").is_none(),
         "geokit_gp" => matches!(
             str_arg(args, "action"),
-            Some("info" | "values" | "tools" | "tool-usage")
+            Some("info" | "values" | "tools" | "tool-usage" | "model-info")
         ),
         "geokit_layout" => matches!(str_arg(args, "action"), Some("list")),
         "geokit_map_links" => matches!(str_arg(args, "action"), Some("broken-links")),
         "geokit_live" => matches!(
             str_arg(args, "action"),
-            Some("ping" | "layers" | "layer-info" | "tools" | "tool-usage")
+            Some("ping" | "layers" | "layer-info" | "tools" | "tool-usage" | "model-info")
         ),
         "geokit_daemon" => matches!(str_arg(args, "action"), Some("status")),
         "geokit_accuracy" => {
@@ -911,12 +982,27 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         }
         "geokit_agri" => str_arg(args, "out").is_none(),
         "geokit_hydro" => {
-            matches!(str_arg(args, "action"), Some("water-balance"))
-                && str_arg(args, "out").is_none()
+            matches!(
+                str_arg(args, "action"),
+                Some("water-balance" | "cn" | "usle")
+            ) && str_arg(args, "out").is_none()
+                && str_arg(args, "raster_out").is_none()
         }
         _ => false,
     }
 }
+
+/// usle arguments that are a number, a raster or a polygon layer.
+const USLE_FACTOR_KEYS: [&str; 8] = [
+    "r",
+    "slope_length",
+    "k",
+    "c",
+    "p",
+    "solum",
+    "t",
+    "soil_depth",
+];
 
 fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), String> {
     if std::env::var("GEOKIT_WORKSPACE_ROOT")
@@ -928,6 +1014,8 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
     let path_keys = [
         "path",
         "input",
+        "baseline",
+        "shorelines_dir",
         "t1",
         "t2",
         "out",
@@ -962,7 +1050,23 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "matrix",
         "assets",
         "pour_point",
+        "lookup",
+        "hsg_layer",
+        "raster_out",
+        "r_csv",
+        "subbasins",
     ];
+    // usle factors: a string that is not a number is a raster or polygon path.
+    if tool_name == "geokit_hydro" {
+        for k in USLE_FACTOR_KEYS.iter().copied().chain(["ls"]) {
+            let Some(p) = str_arg(args, k) else { continue };
+            if p.trim().replace(',', ".").parse::<f64>().is_ok() {
+                continue;
+            }
+            crate::gis::validate_within_workspace_root(std::path::Path::new(p))
+                .map_err(|e| e.to_string())?;
+        }
+    }
     for k in path_keys {
         // In geokit_db, `table` is a PostgreSQL SQL table name rather than a filesystem path.
         if k == "table" && tool_name == "geokit_db" {
@@ -1073,6 +1177,46 @@ fn is_dangerous_gp_tool(tool: &str) -> bool {
     .any(|p| base.starts_with(p))
         || base == "importtoolbox"
         || (base.starts_with("execute") && base.contains("sql"))
+}
+
+/// `params` object of `model-run` as repeated `--param NAME=VALUE`.
+fn push_model_params(args: &Value, cli_args: &mut Vec<String>) {
+    if let Some(obj) = args.get("params").and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            let val = match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            cli_args.extend(["--param".into(), format!("{k}={val}")]);
+        }
+    }
+}
+
+/// Toolboxes the owner lets agents import, `;`-separated (paths contain `:` on Windows).
+const MCP_TRUSTED_TOOLBOXES_ENV: &str = "GEOKIT_MCP_TRUSTED_TOOLBOXES";
+
+/// S5 gate for `model-info` / `model-run` from an agent: importing a toolbox runs its
+/// Python (.pyt, script tools, Calculate Value), so only toolboxes the owner listed in
+/// GEOKIT_MCP_TRUSTED_TOOLBOXES are accepted, unless GEOKIT_MCP_ALLOW_RUN_GP=1.
+pub(crate) fn check_toolbox_for_agent(toolbox: &std::path::Path) -> Result<(), String> {
+    if mcp_allow_run_gp() {
+        return Ok(());
+    }
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    let wanted = canon(toolbox);
+    let trusted = std::env::var(MCP_TRUSTED_TOOLBOXES_ENV).unwrap_or_default();
+    let listed = trusted
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .any(|t| wanted.is_some() && canon(std::path::Path::new(t)) == wanted);
+    if listed {
+        return Ok(());
+    }
+    Err(format!(
+        "Blocked toolbox {} over MCP: importing a toolbox can run arbitrary Python (.pyt,          script tools, Calculate Value), so agents may only use toolboxes the owner listed in          {MCP_TRUSTED_TOOLBOXES_ENV} (`;`-separated paths) in the MCP server environment.          Or run `geokit gp model-info` / `model-run` yourself in a terminal.",
+        toolbox.display()
+    ))
 }
 
 fn mcp_allow_run_gp() -> bool {
@@ -1396,6 +1540,7 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             if let Some(lim) = args.get("limit").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--limit".into(), lim.to_string()]);
             }
+            push_model_params(args, &mut cli_args);
             if action == "values" || bool_arg(args, "json") {
                 cli_args.push("--json".into());
             }
@@ -1617,6 +1762,142 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 cli_args.extend(["--out".into(), out.into()]);
             }
         }
+        "geokit_hydro" if str_arg(args, "action") == Some("cn") => {
+            let (Some(input), Some(rain)) = (
+                str_arg(args, "input"),
+                args.get("rain_mm").and_then(|v| v.as_f64()),
+            ) else {
+                return (
+                    "Missing required arguments for cn: input, rain_mm".into(),
+                    true,
+                );
+            };
+            cli_args.extend([
+                "hydro".into(),
+                "cn".into(),
+                input.into(),
+                "--rain-mm".into(),
+                rain.to_string(),
+                "--json".into(),
+            ]);
+            for key in [
+                "cn_field",
+                "lulc_field",
+                "hsg_field",
+                "preset",
+                "lookup",
+                "dual_hsg",
+                "area_field",
+                "hsg_layer",
+                "raster_out",
+                "out",
+            ] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+            if let Some(arc) = args.get("arc").filter(|v| !v.is_null()) {
+                let arc = arc.as_str().map_or_else(|| arc.to_string(), str::to_string);
+                cli_args.extend(["--arc".into(), arc]);
+            }
+            if let Some(v) = args.get("ia_ratio").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--ia-ratio".into(), v.to_string()]);
+            }
+        }
+        "geokit_hydro" if str_arg(args, "action") == Some("usle") => {
+            let raster = str_arg(args, "dem").is_some() || str_arg(args, "ls").is_some();
+            cli_args.extend(["hydro".into(), "usle".into()]);
+            match str_arg(args, "input") {
+                Some(input) => cli_args.push(input.into()),
+                None if raster => {}
+                None => {
+                    return (
+                        "Missing required argument for usle: input (or dem/ls for the raster mode)"
+                            .into(),
+                        true,
+                    )
+                }
+            }
+            cli_args.push("--json".into());
+            for key in [
+                "dem",
+                "ls",
+                "slope_length_field",
+                "t_field",
+                "soil_depth_field",
+                "subbasins",
+                "aoi",
+                "raster_out",
+                "r_field",
+                "r_csv",
+                "r_method",
+                "k_field",
+                "ls_field",
+                "c_field",
+                "p_field",
+                "solum_field",
+                "subbasin_field",
+                "id_field",
+                "sdr",
+                "area_field",
+                "out",
+            ] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+            // `--flag=value`, so a negative number reaches the range checks instead of clap.
+            if let Some(v) = args.get("bulk_density").and_then(|v| v.as_f64()) {
+                cli_args.push(format!("--bulk-density={v}"));
+            }
+            // A number, a raster or a polygon layer.
+            for key in USLE_FACTOR_KEYS {
+                let v = match args.get(key) {
+                    Some(Value::Number(n)) => n.to_string(),
+                    Some(Value::String(t)) => t.clone(),
+                    _ => continue,
+                };
+                cli_args.push(format!("--{}={v}", key.replace('_', "-")));
+            }
+        }
+        "geokit_coastal" => {
+            let (Some(action), Some(baseline), Some(out)) = (
+                str_arg(args, "action"),
+                str_arg(args, "baseline"),
+                str_arg(args, "out"),
+            ) else {
+                return (
+                    "Missing required arguments: action, baseline, out".into(),
+                    true,
+                );
+            };
+            cli_args.extend([
+                "coastal".into(),
+                action.into(),
+                "--baseline".into(),
+                baseline.into(),
+                "--out".into(),
+                out.into(),
+                "--json".into(),
+            ]);
+            for key in ["spacing_m", "length_m", "confidence", "default_unc_m"] {
+                if let Some(v) = args.get(key).and_then(|v| v.as_f64()) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.to_string()]);
+                }
+            }
+            for key in [
+                "shorelines",
+                "shorelines_dir",
+                "date_field",
+                "unc_field",
+                "cast_side",
+                "intersect_rule",
+            ] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+        }
         "geokit_hydro" => {
             let (Some(action), Some(dem), Some(out)) = (
                 str_arg(args, "action"),
@@ -1659,6 +1940,20 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 return ("Missing required argument: action".into(), true);
             };
             cli_args.extend(["live".into(), action.into()]);
+            for key in ["map", "layout"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{key}"), v.into()]);
+                }
+            }
+            if bool_arg(args, "activate") {
+                cli_args.push("--activate".into());
+            }
+            if let Some(o) = str_arg(args, "orientation") {
+                cli_args.extend(["--orientation".into(), o.into()]);
+            }
+            if let Some(mm) = args.get("margin_mm").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--margin-mm".into(), mm.to_string()]);
+            }
             if let Some(path) = str_arg(args, "path") {
                 cli_args.push(path.into());
             }
@@ -1858,6 +2153,7 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     }
                 }
             }
+            push_model_params(args, &mut cli_args);
         }
         "geokit_toolbox" => {
             let (Some(tb_name), Some(out)) = (str_arg(args, "name"), str_arg(args, "out")) else {
