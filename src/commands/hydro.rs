@@ -224,6 +224,18 @@ pub struct UsleArgs {
     /// Raster mode: soil depth (solum, cm) as a number, a raster, or polygons with --solum-field; gives TBE
     #[arg(long)]
     solum: Option<String>,
+    /// Raster mode: tolerated erosion T in t/ha/yr (P.61/2014 Tabel 4) as a number, a raster, or polygons with --t-field; gives the erosion index IE = A / T
+    #[arg(long)]
+    t: Option<String>,
+    /// Numeric field of the --t polygons
+    #[arg(long, requires = "t")]
+    t_field: Option<String>,
+    /// Raster mode: soil thickness in cm as a number, a raster, or polygons with --soil-depth-field; checks --t against P.61/2014 Tabel 4
+    #[arg(long, requires = "t")]
+    soil_depth: Option<String>,
+    /// Numeric field of the --soil-depth polygons
+    #[arg(long, requires = "soil_depth")]
+    soil_depth_field: Option<String>,
     /// Vector mode: soil erodibility K attribute. Raster mode: numeric field of the --k polygons
     #[arg(long)]
     k_field: Option<String>,
@@ -619,6 +631,10 @@ fn run_usle(
         c,
         p,
         solum,
+        t,
+        t_field,
+        soil_depth,
+        soil_depth_field,
         k_field,
         ls_field,
         c_field,
@@ -657,6 +673,8 @@ fn run_usle(
             c: (c, c_field),
             p: (p, p_field),
             solum: (solum, solum_field),
+            t: (t, t_field),
+            soil_depth: (soil_depth, soil_depth_field),
             ls_field,
             subbasins: subbasins.zip(subbasin_field),
             aoi,
@@ -670,12 +688,14 @@ fn run_usle(
         })?;
         return usle_raster::run(&run);
     };
-    if [&k, &c, &p, &solum].iter().any(|v| v.is_some())
+    if [&k, &c, &p, &solum, &t, &soil_depth]
+        .iter()
+        .any(|v| v.is_some())
         || subbasins.is_some()
         || aoi.is_some()
         || raster_out.is_some()
     {
-        bail!("--k, --c, --p, --solum, --subbasins, --aoi and --raster-out are for the raster mode (--dem or --ls); for land units give the *-field attributes.");
+        bail!("--k, --c, --p, --solum, --t, --soil-depth, --subbasins, --aoi and --raster-out are for the raster mode (--dem or --ls); for land units give the *-field attributes.");
     }
     let need = |v: Option<String>, flag: &str| {
         v.with_context(|| format!("Land units need --{flag} (the attribute name)."))
