@@ -27,6 +27,7 @@ pub mod pipeline;
 pub mod pipeline_export;
 pub mod qa;
 pub mod raster;
+pub mod raster_criteria;
 pub mod report;
 pub mod sanitize;
 pub mod shoreline_geom;
