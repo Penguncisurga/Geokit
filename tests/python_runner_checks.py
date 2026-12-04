@@ -1657,19 +1657,46 @@ def check_pro_sni_layout_specs():
     assert abs(sp.grid_convergence_deg(112.0, -7.0, 111.0) - (-0.12188)) < 1e-4
     assert sp.dms_text(-0.12188) == "0°07'19\" B" and sp.dms_text(0.5) == "0°30'00\" T"
     assert sp.interval_text(150) == "2'30\"" and sp.interval_text(1200) == "20'"
+    assert sp.interval_text(30) == '30"' and sp.interval_text(15) == '15"'
     assert sp.contour_text(12.5) == "12,5 m" and sp.utm_wkid(110.4, -7.0) == 32749
 
     sni = load("gk_sni_layout", "arcgis_pro_layout_sni.py")
     bridge = open(os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"), encoding="utf-8").read()
-    want = "SNI_LAYOUT_PREFIXES = (%s)" % ", ".join('"%s - "' % sni.LAYOUT_PREFIX[k] for k in ("rbi", "klhk"))
-    assert want in bridge, "bridge RBI/KLHK prefixes drifted"
+    geo = load("gk_geologi_layout", "arcgis_pro_layout_geologi.py")
+    prefixes = [sni.LAYOUT_PREFIX[k] for k in ("rbi", "klhk")] + [geo.LAYOUT_PREFIX]
+    want = "SNI_LAYOUT_PREFIXES = (%s)" % ", ".join('"%s - "' % p for p in prefixes)
+    assert want in bridge, "bridge RBI/KLHK/Geologi prefixes drifted"
+    assert geo.INSET.startswith(geo.LAYOUT_PREFIX + " - ")
+    assert geo.TITLES[4] == ("KORELASI SATUAN PETA", "CORRELATION MAP UNITS"), "SNI Gambar 7 wording"
+    assert set(geo.TITLES) | {2, 3, 13} == set(sp.GEOLOGI_ITEMS), "every Gambar 7 item has a title"
+
+    # SNI 13-4691-1998: 2.7 grid intervals, 2.5.2 paper, Gambar 7 boxes on a portrait page.
+    assert [sp.geologi_spec(k)["grid_s"] for k in (25000, 50000, 100000, 250000)] == [15, 30, 60, 60]
+    assert all(v["label_s"] % v["grid_s"] == 0 for v in sp.GEOLOGI_SPECS.values()), "labels on grid lines"
+    for bad in (10000, 500000):
+        try:
+            sp.geologi_spec(bad)
+            raise AssertionError("geological scale %r must be refused" % bad)
+        except ValueError as exc:
+            assert "SNI 13-4691-1998" in str(exc)
+    g = sp.geologi_geometry("sni")
+    assert g["page"] == (65.0, 100.0)
+    fx1, fy1, fx2, fy2 = g["face"]
+    for key, (x1, y1, x2, y2) in g["items"].items():
+        assert 0 < x1 < x2 < 65.0 and 0 < y1 < y2 < 100.0, (key, x1, y1, x2, y2)
+        overlap = x1 < fx2 and x2 > fx1 and y1 < fy2 and y2 > fy1
+        assert not overlap, "item %s overlaps the map face" % key
+    assert all(g["items"][i][0] > fx2 for i in (4, 5, 6)), "legend column right of the face"
+    assert all(g["items"][i][3] < fy1 for i in (7, 8, 9, 10, 11, 12, 13, 14)), "rows under the face"
+    assert sp.geologi_geometry("a3")["page"] == (29.7, 42.0), "A sizes turn upright"
     assert sni._north_text(None, None).count("(diisi manual)") == 1
     live = open(os.path.join(ROOT, "src", "commands", "live.rs"), encoding="utf-8").read()
-    for f in ("geokit_pro_layout_sni.py", "geokit_pro_layout_sni_specs.py"):
+    for f in ("geokit_pro_layout_sni.py", "geokit_pro_layout_sni_specs.py", "geokit_pro_layout_geologi.py"):
         assert '"%s"' % f in live, "install-pro-bridge must ship " + f
     assert "RBI_SCALES: [u32; 4] = [10_000, 25_000, 50_000, 250_000]" in live
     assert "KLHK_SCALES: [u32; 4] = [25_000, 50_000, 100_000, 250_000]" in live
-    print("[OK] Pro RBI/KLHK layout specs (SNI 6502 and Perdirjen P.6/2017 values, geometry, area texts)")
+    assert "GEOLOGI_SCALES: [u32; 4] = [25_000, 50_000, 100_000, 250_000]" in live
+    print("[OK] Pro RBI/KLHK/Geologi layout specs (SNI 6502, Perdirjen P.6/2017, SNI 13-4691-1998)")
 
 
 def check_pro_esri_layout_pure_helpers():

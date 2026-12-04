@@ -241,7 +241,7 @@ PERKABIG_LAYOUT_PREFIX = "GeoKit PerKaBIG - "
 # Layouts imported by geokit_pro_layout_esri.py: "GeoKit Esri - <template> - <map>".
 ESRI_LAYOUT_PREFIX = "GeoKit Esri - "
 # Layouts built by geokit_pro_layout_sni.py (its LAYOUT_PREFIX values + " - "): "<prefix><map>".
-SNI_LAYOUT_PREFIXES = ("GeoKit RBI - ", "GeoKit KLHK - ")
+SNI_LAYOUT_PREFIXES = ("GeoKit RBI - ", "GeoKit KLHK - ", "GeoKit Geologi - ")
 
 
 def _target_map(aprx, req):
@@ -1034,6 +1034,8 @@ def _handle_request(req):
             return _generated_layout(aprx, m, req, "geokit_pro_layout_esri", "build_esri_layout")
         if template in ("rbi", "klhk"):
             return _generated_layout(aprx, m, req, "geokit_pro_layout_sni", "build_%s_layout" % template)
+        if template == "geologi":
+            return _generated_layout(aprx, m, req, "geokit_pro_layout_geologi", "build_geologi_layout")
         lyt = _target_layout(aprx, m, req, need_map=False)
         key_map = {
             "title": ("lbl_judul", "title", "judul"),

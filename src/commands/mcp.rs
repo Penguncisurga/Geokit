@@ -593,7 +593,9 @@ fn tool_definitions() -> Value {
                     "scale": { "type": "string", "description": "Target scale or 'auto' to snap to standard scale (for zoom); for the rbi layout 10000, 25000, 50000 or 250000 (SNI 6502), for klhk 25000, 50000, 100000 or 250000 (Perdirjen PKTL P.6/2017)" },
                     "halo": { "type": "boolean", "description": "White halo around labels (for labels, default: true)" },
                     "font_size": { "type": "number", "description": "Label font size in pt (for labels)" },
-                    "template": { "type": "string", "enum": ["perkabig", "rbi", "klhk", "esri"], "description": "Layout generator (for layout): perkabig (PerKaBIG No. 3/2016 7-section layout), rbi (SNI 6502 Lampiran D, needs scale), klhk (Perdirjen PKTL P.6/2017 Tabel 3, needs scale) or esri (a template imported from the user's own ArcGIS Pro installation, named by esri_name); rbi, klhk and esri are ArcGIS Pro only" },
+                    "template": { "type": "string", "enum": ["perkabig", "rbi", "klhk", "geologi", "esri"], "description": "Layout generator (for layout): perkabig (PerKaBIG No. 3/2016 7-section layout), rbi (SNI 6502 Lampiran D, needs scale), klhk (Perdirjen PKTL P.6/2017 Tabel 3, needs scale), geologi (SNI 13-4691-1998 Gambar 7, portrait, needs scale) or esri (a template imported from the user's own ArcGIS Pro installation, named by esri_name); rbi, klhk, geologi and esri are ArcGIS Pro only" },
+                    "unit_layer": { "type": "string", "description": "geologi: map layer of the geological units, listed under item 5 (Uraian satuan); the other layers go to item 6" },
+                    "section_image": { "type": "string", "description": "geologi: the user's own cross-section picture (PNG/JPG) for item 9" },
                     "declination": { "type": "number", "description": "Magnetic declination in degrees, east positive, for the rbi north diagram; omitted means left to fill in by hand" },
                     "contour_interval": { "type": "number", "description": "Contour interval of the user's contour data in metres, printed in the rbi projection block" },
                     "letter_number": { "type": "string", "description": "klhk: letter number and date (maps attached to a letter)" },
@@ -1043,6 +1045,7 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "lyr_file",
         "lyrx",
         "logo",
+        "section_image",
         "inset_layer",
         "inset_petunjuk",
         "table",
@@ -2082,7 +2085,14 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     cli_args.push(format!("--{}={v}", key.replace('_', "-")));
                 }
             }
-            for key in ["letter_number", "area_layer", "basis", "signature"] {
+            for key in [
+                "letter_number",
+                "area_layer",
+                "basis",
+                "signature",
+                "unit_layer",
+                "section_image",
+            ] {
                 if let Some(v) = str_arg(args, key) {
                     cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
                 }

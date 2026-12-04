@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Specifications and page geometry for the RBI (SNI 6502) and KLHK (Perdirjen PKTL
-P.6/PKTL/SETDIT/KUM.1/11/2017) layouts. Plain Python, testable without arcpy.
+"""Specifications and page geometry for the RBI (SNI 6502), KLHK (Perdirjen PKTL
+P.6/PKTL/SETDIT/KUM.1/11/2017) and geological map (SNI 13-4691-1998) layouts. Plain Python, testable without arcpy.
 
 Installed next to the Pro bridge as geokit_pro_layout_sni_specs.py. Every number below comes
 from the document named next to it (see Docs/GEOKIT_RISET_SNI_RBI_GEOLOGI_HASIL.md); values that
@@ -58,6 +58,30 @@ KLHK_PANEL = [("2|3", 0.000, 0.050), (4, 0.050, 0.105), (5, 0.105, 0.175), (7, 0
               (8, 0.205, 0.300), (9, 0.300, 0.345), (10, 0.345, 0.400), (11, 0.400, 0.620),
               (12, 0.620, 0.690), (13, 0.690, 0.740), (14, 0.740, 0.870), (15, 0.870, 0.950),
               (16, 0.950, 1.000)]
+# SNI 13-4691-1998. Butir 1.4(2): 1:250.000 and larger are "skala besar"; 2.5.2(1): those print on
+# 100 cm x 65 cm; 2.6(1): UTM; 2.7: the "rangka jala" (grid) per scale, in seconds of arc.
+# label_s is GeoKit's: one label every few grid lines (about 7.4 cm apart), since a label on every
+# line would overlap. Gambar 7 (p. 23) is portrait, so the page is 65 wide (owner decision
+# 2026-12-04).
+GEOLOGI_SPECS = {
+    25000: {"grid_s": 15, "label_s": 60, "sheet": "7'30\" x 7'30\""},
+    50000: {"grid_s": 30, "label_s": 120, "sheet": "15' x 15'"},
+    100000: {"grid_s": 60, "label_s": 240, "sheet": "30' x 30'"},
+    250000: {"grid_s": 60, "label_s": 600, "sheet": "1°30' x 1°"},
+}
+GEOLOGI_PAGE = (65.0, 100.0)
+GEOLOGI_MARGIN_CM = 1.0  # GeoKit
+# Gambar 7 measured as fractions of its frame without the 1-14 key strip (x from the left, y from
+# the top); stretched over the page (owner decision 2026-12-04; 2.4(1) allows cartographic
+# deviations). The figure has no dimensions.
+GEOLOGI_FACE = (0.019, 0.100, 0.802, 0.799)
+GEOLOGI_ITEMS = {2: (0.016, 0.029, 0.143, 0.085), 3: (0.645, 0.029, 0.799, 0.085),
+                 4: (0.824, 0.108, 0.984, 0.289), 5: (0.824, 0.310, 0.984, 0.598),
+                 6: (0.824, 0.613, 0.984, 0.799), 10: (0.029, 0.814, 0.133, 0.886),
+                 9: (0.160, 0.814, 0.627, 0.886), 8: (0.655, 0.814, 0.805, 0.886),
+                 7: (0.833, 0.814, 0.982, 0.886), 14: (0.035, 0.918, 0.187, 0.984),
+                 13: (0.256, 0.918, 0.574, 0.984), 12: (0.658, 0.918, 0.805, 0.984),
+                 11: (0.869, 0.918, 0.951, 0.984)}
 STD_SCALES = [10000, 25000, 50000, 75000, 100000, 125000, 150000, 200000, 250000, 300000,
               400000, 500000, 750000, 1000000]
 
@@ -75,6 +99,26 @@ def klhk_spec(scale):
                          % (", ".join("1:%d" % k for k in sorted(KLHK_SCALES)), scale))
     fmt, grat_s = KLHK_SCALES[scale]
     return dict(KLHK_FORMATS[fmt], graticule_s=grat_s, format=fmt)
+
+
+def geologi_spec(scale):
+    if scale not in GEOLOGI_SPECS:
+        raise ValueError("Geological map scale must be one of %s (SNI 13-4691-1998, large scale); got %r."
+                         % (", ".join("1:%d" % k for k in sorted(GEOLOGI_SPECS)), scale))
+    return GEOLOGI_SPECS[scale]
+
+
+def geologi_geometry(paper):
+    """Page boxes of Gambar 7 over a portrait page: 65 x 100 cm, or an A size turned upright."""
+    w, h = page_size(paper, (GEOLOGI_PAGE[1], GEOLOGI_PAGE[0]))
+    pw, ph = min(w, h), max(w, h)
+    m = GEOLOGI_MARGIN_CM * pw / GEOLOGI_PAGE[0]
+    x0, y_top, fw, fh = m, ph - m, pw - 2 * m, ph - 2 * m
+    g = {"page": (pw, ph), "s": font_factor(pw), "frame": (m, m, pw - m, ph - m),
+         "face": _place(GEOLOGI_FACE, x0, y_top, fw, fh), "items": {}}
+    for k, frac in GEOLOGI_ITEMS.items():
+        g["items"][k] = _place(frac, x0, y_top, fw, fh)
+    return g
 
 
 def page_size(paper, official):
@@ -166,6 +210,8 @@ def dms_text(deg, pos="T", neg="B"):
 
 
 def interval_text(seconds):
+    if seconds < 60:
+        return '%d"' % seconds
     if seconds % 60 == 0:
         return "%d'" % (seconds // 60)
     return "%d'%02d\"" % (seconds // 60, seconds % 60)
