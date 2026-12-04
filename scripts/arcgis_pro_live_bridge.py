@@ -26,6 +26,27 @@ PORT = int(os.environ.get("GEOKIT_LIVE_PORT", "9877"))
 # Keep equal to Cargo.toml and addin/arcmap/config.xml (tests/python_runner_checks.py).
 BRIDGE_VERSION = "2.19.1"
 
+
+def _source_fingerprint():
+    """FNV-1a 64-bit of this file with CRLF read as LF. `geokit live ping` compares it with the
+    copy inside the geokit binary, so a bridge from another build is caught even when
+    BRIDGE_VERSION is the same. None if the file cannot be read."""
+    path = os.path.abspath(__file__)
+    if path.lower().endswith((".pyc", ".pyo")):
+        path = path[:-1]
+    try:
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read().replace(b"\r\n", b"\n"))
+    except Exception:
+        return None
+    h = 0xCBF29CE484222325
+    for byte in data:
+        h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return "%016x" % h
+
+
+BRIDGE_FINGERPRINT = _source_fingerprint()
+
 _SERVER = None
 _SERVER_THREAD = None
 _APRX = None  # project handle captured on Pro's main thread (see _current_project)
@@ -630,6 +651,7 @@ def _handle_request(req):
             "app": "ArcGIS Pro",
             "version": arcpy.GetInstallInfo().get("Version", "3.x"),
             "bridge_version": BRIDGE_VERSION,
+            "bridge_fingerprint": BRIDGE_FINGERPRINT,
             "aprx": aprx.filePath or "(Unsaved Project)",
             "active_map": m.name if m is not None else None,
             "active_view": _view_label(av),

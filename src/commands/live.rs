@@ -13,6 +13,9 @@ use crate::engine::abs_string;
 
 const ARCMAP_ADDIN_BYTES: &[u8] = include_bytes!("../../addin/arcmap/geokit-arcmap.esriaddin");
 const PRO_BRIDGE_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_live_bridge.py");
+/// Source of `Install/geokit_addin.py` inside the embedded .esriaddin
+/// (tests/python_runner_checks.py keeps the two identical).
+const ARCMAP_ADDIN_SOURCE: &str = include_str!("../../addin/arcmap/Install/geokit_addin.py");
 
 #[derive(Debug, Subcommand)]
 pub enum LiveCommand {
@@ -530,24 +533,74 @@ pub(crate) fn ping_live_bridge(port: u16, timeout_secs: u64) -> Option<Value> {
     send_live_request_with_timeout(port, &json!({ "action": "ping" }), Some(timeout_secs)).ok()
 }
 
-/// Version of the running ArcMap add-in / Pro bridge from its ping reply (None before
-/// 2.19, which did not report it) and whether it differs from this binary.
-pub(crate) fn bridge_version_status(ping: &Value) -> (Option<String>, bool) {
-    let running = ping
+/// FNV-1a 64-bit of a script with CRLF read as LF; the ArcMap add-in and the Pro bridge
+/// report the same of their own file as `bridge_fingerprint` in `ping`.
+pub(crate) fn code_fingerprint(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            continue;
+        }
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// The running ArcMap add-in / Pro bridge compared with the copy in this binary.
+pub(crate) struct BridgeStatus {
+    /// geokit version it reports (None before 2.19, which did not report it).
+    pub version: Option<String>,
+    pub version_differs: bool,
+    /// Same version, but its code differs (a build from another branch, or an edited copy).
+    /// False for bridges that do not report a fingerprint.
+    pub code_differs: bool,
+}
+
+impl BridgeStatus {
+    pub fn mismatch(&self) -> bool {
+        self.version_differs || self.code_differs
+    }
+
+    pub fn warning(&self) -> String {
+        let fix =
+            "Run 'geokit live install-addin' (or 'install-pro-bridge') and RESTART ArcMap/Pro \
+                   (in Pro: run 'Start GeoKit Live Bridge' again).";
+        if self.version_differs {
+            format!(
+                "[WARN] Running ArcMap/Pro bridge version ({}) differs from geokit binary ({}). {fix}",
+                self.version.as_deref().unwrap_or("unknown, older than 2.19"),
+                env!("CARGO_PKG_VERSION")
+            )
+        } else {
+            format!(
+                "[WARN] Running ArcMap/Pro bridge reports version {} but its code differs from the \
+                 copy in this geokit binary (installed from another build or edited). {fix}",
+                env!("CARGO_PKG_VERSION")
+            )
+        }
+    }
+}
+
+pub(crate) fn bridge_status(ping: &Value) -> BridgeStatus {
+    let version = ping
         .get("bridge_version")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let mismatch = running.as_deref() != Some(env!("CARGO_PKG_VERSION"));
-    (running, mismatch)
-}
-
-pub(crate) fn bridge_version_warning(running: Option<&str>) -> String {
-    format!(
-        "[WARN] Running ArcMap/Pro bridge version ({}) differs from geokit binary ({}). \
-         Run 'geokit live install-addin' (or 'install-pro-bridge') and RESTART ArcMap/Pro.",
-        running.unwrap_or("unknown, older than 2.19"),
-        env!("CARGO_PKG_VERSION")
-    )
+    let version_differs = version.as_deref() != Some(env!("CARGO_PKG_VERSION"));
+    let expected = match ping.get("app").and_then(|v| v.as_str()) {
+        Some("ArcGIS Pro") => Some(code_fingerprint(PRO_BRIDGE_SCRIPT)),
+        Some("ArcMap") => Some(code_fingerprint(ARCMAP_ADDIN_SOURCE)),
+        _ => None,
+    };
+    let running = ping.get("bridge_fingerprint").and_then(|v| v.as_str());
+    let code_differs =
+        !version_differs && matches!((running, expected.as_deref()), (Some(r), Some(e)) if r != e);
+    BridgeStatus {
+        version,
+        version_differs,
+        code_differs,
+    }
 }
 
 fn send_live_request_with_timeout(
@@ -1046,13 +1099,14 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
         LiveCommand::InstallProBridge { out } => return install_pro_bridge(out.as_deref()),
         LiveCommand::Ping { port } => {
             let mut resp = send_live_request(port, &json!({ "action": "ping" }))?;
-            let (running, mismatch) = bridge_version_status(&resp);
-            if mismatch {
-                eprintln!("{}", bridge_version_warning(running.as_deref()).yellow());
+            let status = bridge_status(&resp);
+            if status.mismatch() {
+                eprintln!("{}", status.warning().yellow());
             }
             if let Some(obj) = resp.as_object_mut() {
-                obj.insert("bridge_version".into(), json!(running));
-                obj.insert("bridge_version_mismatch".into(), json!(mismatch));
+                obj.insert("bridge_version".into(), json!(status.version));
+                obj.insert("bridge_version_mismatch".into(), json!(status.mismatch()));
+                obj.insert("bridge_code_differs".into(), json!(status.code_differs));
             }
             resp
         }
@@ -1455,6 +1509,15 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn code_fingerprint_is_fnv1a_64_with_crlf_as_lf() {
+        // Same vectors as check_bridge_fingerprint in tests/python_runner_checks.py.
+        assert_eq!(code_fingerprint("a"), "af63dc4c8601ec8c");
+        assert_eq!(code_fingerprint("a\r\nb\n"), "78ed6781f136a14e");
+        assert_eq!(code_fingerprint("a\r\nb\n"), code_fingerprint("a\nb\n"));
+        assert_eq!(code_fingerprint(""), "cbf29ce484222325");
+    }
 
     #[test]
     fn map_and_layout_targets_need_a_bridge_that_honours_them() {

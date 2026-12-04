@@ -6,15 +6,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::water_balance::{
-    dependable_flow, mock_unmet_ea, parse_monthly_csv, simulate_mock, simulate_tm, Columns,
-    MockParams, MockRow, TmParams, TmRow,
+    dependable_flow, dependable_flow_by_month, mock_unmet_ea, month_from_label, parse_monthly_csv,
+    simulate_mock, simulate_tm, Columns, MockParams, MockRow, TmParams, TmRow,
 };
 
 pub const CATALOG_ID: &str =
     "water-balance-mock-tm (GeoKit parameter catalog, extracted 2026-12-02)";
 pub const MOCK_SOURCE: &str = "Mock, F.J. (1973). Land Capability Appraisal Indonesia: Water Availability Appraisal. FAO/UNDP AGL:SF/INS 4, Basic Study No. 1, Bogor; Standar Perencanaan Irigasi KP-01 (Ditjen SDA, Kementerian PUPR)";
 pub const TM_SOURCE: &str = "Thornthwaite, C.W. & Mather, J.R. (1957). Instructions and Tables for Computing Potential Evapotranspiration and the Water Balance. Publications in Climatology 10(3), Drexel Institute of Technology";
-pub const DEPENDABLE_FLOW_NOTE: &str = "Q80/Q90: monthly discharges of the whole record ranked in descending order, Weibull plotting position P = m/(N+1), linear interpolation between ranks; null when P lies outside the record (too few months). Computed over all months together, not per calendar month.";
+pub const DEPENDABLE_FLOW_NOTE: &str = "Q80/Q90 follow SNI 6738:2015 (flow-duration curve): flows ranked in descending order, Weibull P = m/(n+1) (Pasal 5), linear interpolation between ranks (Pasal 6.1.g, 6.2.g); null when P lies outside the record. summary.q80_m3s/q90_m3s use the continuous mode, all months together (Pasal 6.1); dependable_by_month ranks each calendar month across the years (discrete mode, Pasal 6.2). SNI 6738:2015 uses 80% for irrigation and 90% for raw water and hydropower (Pendahuluan); KP-01 (2013) sets irrigation dependable flow per half-month, which this monthly model does not give.";
+/// SNI 6738:2015 Pasal 4.1a: at least 10 years of record for P <= 0.90.
+pub const SNI_MIN_YEARS: usize = 10;
+const MONTH_NAMES: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -83,6 +88,8 @@ fn mock_payload(cfg: &WaterBalanceRun, rows: &[MockRow], area: f64) -> Value {
         "Q = TRO * A_km2 * 1000 / (days * 86400).".to_string(),
         DEPENDABLE_FLOW_NOTE.to_string(),
     ];
+    let (by_month, month_notes) = dependable_by_month(rows);
+    notes.extend(month_notes);
     if !unmet.is_empty() {
         let months: Vec<&str> = unmet.iter().map(|u| u.0.as_str()).collect();
         notes.push(format!(
@@ -113,9 +120,55 @@ fn mock_payload(cfg: &WaterBalanceRun, rows: &[MockRow], area: f64) -> Value {
             "q90_m3s": dependable_flow(&qs, 90.0).map(|v| round(v, 4)),
             "ea_unmet_mm": round(unmet_total, 3),
         },
+        "dependable_by_month": by_month,
         "provenance": provenance(cfg, MOCK_SOURCE, notes),
         "months": rows,
     })
+}
+
+/// Q80/Q90 per calendar month (SNI 6738:2015 discrete mode) and the notes it needs.
+fn dependable_by_month(rows: &[MockRow]) -> (Value, Vec<String>) {
+    let mut notes = Vec::new();
+    let unlabelled: Vec<&str> = rows
+        .iter()
+        .filter(|r| month_from_label(&r.month).is_none())
+        .map(|r| r.month.as_str())
+        .collect();
+    if let Some(first) = unlabelled.first() {
+        notes.push(format!(
+            "Q80/Q90 per calendar month not computed: {} month label(s) name no calendar month (e.g. {first:?}); use labels such as 2020-01 or Jan.",
+            unlabelled.len()
+        ));
+        return (Value::Null, notes);
+    }
+    let pairs: Vec<(usize, f64)> = rows
+        .iter()
+        .filter_map(|r| month_from_label(&r.month).map(|m| (m, r.q_m3s)))
+        .collect();
+    let by_month = dependable_flow_by_month(&pairs);
+    let short: Vec<String> = by_month
+        .iter()
+        .filter(|d| d.years < SNI_MIN_YEARS)
+        .map(|d| format!("{} ({})", MONTH_NAMES[d.month - 1], d.years))
+        .collect();
+    if !short.is_empty() {
+        notes.push(format!(
+            "SNI 6738:2015 Pasal 4.1a asks for at least {SNI_MIN_YEARS} years of record for Q80/Q90; fewer years for: {}.",
+            short.join(", ")
+        ));
+    }
+    let table: Vec<Value> = by_month
+        .iter()
+        .map(|d| {
+            json!({
+                "month": MONTH_NAMES[d.month - 1],
+                "years": d.years,
+                "q80_m3s": d.q80.map(|v| round(v, 4)),
+                "q90_m3s": d.q90.map(|v| round(v, 4)),
+            })
+        })
+        .collect();
+    (Value::Array(table), notes)
 }
 
 fn tm_payload(cfg: &WaterBalanceRun, rows: &[TmRow]) -> Value {
@@ -171,6 +224,18 @@ fn summary_text(p: &Value) -> String {
             fmt_opt(&s["q80_m3s"]),
             fmt_opt(&s["q90_m3s"])
         ));
+        if let Some(months) = p["dependable_by_month"].as_array() {
+            t.push_str("  Q80/Q90 per calendar month (m3/s):");
+            for m in months {
+                t.push_str(&format!(
+                    " {} {}/{}",
+                    m["month"].as_str().unwrap_or(""),
+                    fmt_opt(&m["q80_m3s"]),
+                    fmt_opt(&m["q90_m3s"])
+                ));
+            }
+            t.push('\n');
+        }
     } else {
         t.push_str(&format!(
             "  P {} mm | AE {} mm | DEF {} mm | SUR {} mm\n",
@@ -282,6 +347,18 @@ pub fn render_markdown(p: &Value) -> String {
     for row in p["months"].as_array().into_iter().flatten() {
         let cells: Vec<String> = cols.iter().map(|c| md_cell(&cell_text(&row[*c]))).collect();
         out.push_str(&format!("| {} |\n", cells.join(" | ")));
+    }
+    if let Some(months) = p["dependable_by_month"].as_array() {
+        out.push_str("\n## Dependable flow per calendar month (SNI 6738:2015, Pasal 6.2)\n\n| Month | Years | Q80 (m3/s) | Q90 (m3/s) |\n|---|---|---|---|\n");
+        for m in months {
+            out.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                m["month"].as_str().unwrap_or(""),
+                m["years"],
+                fmt_cell_or_na(&m["q80_m3s"]),
+                fmt_cell_or_na(&m["q90_m3s"])
+            ));
+        }
     }
     let prov = &p["provenance"];
     out.push_str(&format!(
