@@ -457,7 +457,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length, dem+ls_method (moore-burch|desmet-govers, LS from flow accumulation) or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -482,6 +482,12 @@ fn tool_definitions() -> Value {
                     "ls": { "type": "string", "description": "Raster usle: ready LS raster; sets the grid" },
                     "slope_length": { "type": ["number", "string"], "description": "Raster usle with dem: slope length L in m as a number, a raster, or polygons with slope_length_field" },
                     "slope_length_field": { "type": "string", "description": "Raster usle: numeric field of the slope_length polygons" },
+                    "ls_method": { "type": "string", "enum": ["p32", "moore-burch", "desmet-govers"], "description": "Raster usle with dem: LS by P.32/2009 with slope_length (default), or from D8 flow accumulation by Moore & Burch (1986) or Desmet & Govers (1996) (the other flow method is reported for comparison)" },
+                    "ls_m": { "type": "number", "description": "Raster usle, ls_method moore-burch: exponent m (default 0.4)" },
+                    "ls_n": { "type": "number", "description": "Raster usle, ls_method moore-burch: exponent n (default 1.3)" },
+                    "rill_ratio": { "type": "string", "enum": ["low", "moderate", "high"], "description": "Raster usle, ls_method desmet-govers: rill to interrill ratio for McCool m (default moderate)" },
+                    "max_slope_length": { "type": "number", "description": "Raster usle, flow ls_method: cap of the upstream flow length in m (e.g. 304.8, RUSLE2); default no cap" },
+                    "no_fill": { "type": "boolean", "description": "Raster usle, flow ls_method: route the DEM without filling sinks (closed basins, lake catchments); default false" },
                     "k": { "type": ["number", "string"], "description": "Raster usle: K as a number, a raster, or polygons with k_field" },
                     "c": { "type": ["number", "string"], "description": "Raster usle: C 0-1 as a number, a raster, or polygons with c_field" },
                     "p": { "type": ["number", "string"], "description": "Raster usle: P 0-1 as a number, a raster, or polygons with p_field" },
@@ -1844,6 +1850,8 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 "r_field",
                 "r_csv",
                 "r_method",
+                "ls_method",
+                "rill_ratio",
                 "k_field",
                 "ls_field",
                 "c_field",
@@ -1860,8 +1868,13 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 }
             }
             // `--flag=value`, so a negative number reaches the range checks instead of clap.
-            if let Some(v) = args.get("bulk_density").and_then(|v| v.as_f64()) {
-                cli_args.push(format!("--bulk-density={v}"));
+            if bool_arg(args, "no_fill") {
+                cli_args.push("--no-fill".into());
+            }
+            for key in ["bulk_density", "ls_m", "ls_n", "max_slope_length"] {
+                if let Some(v) = args.get(key).and_then(|v| v.as_f64()) {
+                    cli_args.push(format!("--{}={v}", key.replace('_', "-")));
+                }
             }
             // A number, a raster or a polygon layer.
             for key in USLE_FACTOR_KEYS {

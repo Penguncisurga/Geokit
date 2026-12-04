@@ -188,9 +188,27 @@ pub struct UsleArgs {
     /// Land units: polygon .shp / .geojson in a projected metric CRS (area from geometry), or a .csv with an area column in hectares. Leave out for the raster mode
     #[arg(required_unless_present_any = ["dem", "ls"], conflicts_with_all = ["dem", "ls"])]
     input: Option<PathBuf>,
-    /// Raster mode (ArcGIS Pro): DEM in a projected metric CRS; LS from its slope and --slope-length (P.32/2009 p. 45-46). Sets the grid
-    #[arg(long, conflicts_with = "ls", requires = "slope_length")]
+    /// Raster mode (ArcGIS Pro): DEM in a projected metric CRS; LS from its slope and --slope-length (P.32/2009 p. 45-46), or from its flow accumulation with --ls-method. Sets the grid
+    #[arg(long, conflicts_with = "ls")]
     dem: Option<PathBuf>,
+    /// LS from --dem: p32 (default, needs --slope-length), moore-burch or desmet-govers (D8 flow accumulation; the other flow method is reported for comparison)
+    #[arg(long, value_enum)]
+    ls_method: Option<super::usle_ls_dem::LsMethod>,
+    /// Moore & Burch exponent m (default 0.4)
+    #[arg(long)]
+    ls_m: Option<f64>,
+    /// Moore & Burch exponent n (default 1.3)
+    #[arg(long)]
+    ls_n: Option<f64>,
+    /// Desmet & Govers: rill to interrill ratio for McCool m (beta x0.5 / x1 / x2; default moderate)
+    #[arg(long, value_enum)]
+    rill_ratio: Option<super::usle_ls_dem::RillRatio>,
+    /// Flow methods: cap the upstream flow length in metres (e.g. 304.8, the RUSLE2 maximum); default no cap
+    #[arg(long)]
+    max_slope_length: Option<f64>,
+    /// Flow methods: route the DEM as given, without filling sinks (closed basins, lake catchments)
+    #[arg(long)]
+    no_fill: bool,
     /// Raster mode (ArcGIS Pro): ready LS raster; sets the grid
     #[arg(long)]
     ls: Option<PathBuf>,
@@ -623,6 +641,12 @@ fn run_usle(
         ls,
         slope_length,
         slope_length_field,
+        ls_method,
+        ls_m,
+        ls_n,
+        rill_ratio,
+        max_slope_length,
+        no_fill,
         r_field,
         r,
         r_csv,
@@ -666,6 +690,14 @@ fn run_usle(
             ls,
             slope_length,
             slope_length_field,
+            ls_method,
+            flow: super::usle_ls_dem::FlowArgs {
+                ls_m,
+                ls_n,
+                rill: rill_ratio,
+                max_length: max_slope_length,
+                no_fill,
+            },
             r,
             r_field,
             r_csv: r_csv.zip(r_method),

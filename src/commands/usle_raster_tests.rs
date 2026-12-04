@@ -52,6 +52,11 @@ fn stats() -> Stats {
         ie_class_cells: None,
         t_sum: None,
         t_mismatch_cells: None,
+        ls_compare: None,
+        flat_cells: None,
+        fill_raised_cells: None,
+        fill_max_rise_m: None,
+        dem_integer: None,
         work: BTreeMap::new(),
     }
 }
@@ -207,4 +212,113 @@ fn ranges_refuse_negative_and_ratios_above_one() {
     let mut r = run_cfg();
     r.c = Factor::Value(1.5);
     assert!(check_constants(&r).is_err());
+}
+
+fn dem_args(method: Option<LsMethod>, slope_length: Option<&str>) -> RasterArgs {
+    RasterArgs {
+        dem: Some("dem.tif".into()),
+        ls: None,
+        slope_length: slope_length.map(String::from),
+        slope_length_field: None,
+        ls_method: method,
+        flow: FlowArgs {
+            ls_m: None,
+            ls_n: None,
+            rill: None,
+            max_length: None,
+            no_fill: false,
+        },
+        r: Some("1500".into()),
+        r_field: None,
+        r_csv: None,
+        k: (Some("0.3".into()), None),
+        c: (Some("0.5".into()), None),
+        p: (Some("1".into()), None),
+        solum: (None, None),
+        t: (None, None),
+        soil_depth: (None, None),
+        ls_field: None,
+        subbasins: None,
+        aoi: None,
+        sdr: None,
+        bulk_density: 1.2,
+        raster_out: None,
+        out: None,
+        json: true,
+        overwrite: false,
+        override_propy: None,
+    }
+}
+
+#[test]
+fn from_args_ls_methods() {
+    let run = from_args(dem_args(None, Some("50"))).unwrap();
+    assert!(matches!(run.ls, LsSource::Dem { .. }));
+    let run = from_args(dem_args(Some(LsMethod::MooreBurch), None)).unwrap();
+    assert!(matches!(&run.ls, LsSource::Flow { flow, .. } if flow.primary == LsMethod::MooreBurch));
+    // p32 needs --slope-length; the flow methods refuse it.
+    assert!(from_args(dem_args(None, None)).is_err());
+    assert!(from_args(dem_args(Some(LsMethod::DesmetGovers), Some("50"))).is_err());
+    // Flow settings are refused with p32 and with --ls.
+    let mut a = dem_args(None, Some("50"));
+    a.flow.max_length = Some(304.8);
+    assert!(from_args(a).is_err());
+    let mut a = dem_args(Some(LsMethod::MooreBurch), None);
+    a.dem = None;
+    a.ls = Some("ls.tif".into());
+    assert!(from_args(a).is_err());
+    // --no-fill is a flow setting.
+    let mut a = dem_args(Some(LsMethod::MooreBurch), None);
+    a.flow.no_fill = true;
+    assert!(matches!(from_args(a).unwrap().ls, LsSource::Flow { flow, .. } if !flow.fill));
+    let mut a = dem_args(None, Some("50"));
+    a.flow.no_fill = true;
+    assert!(from_args(a).is_err());
+}
+
+#[test]
+fn flow_payload_and_report() {
+    let mut cfg = run_cfg();
+    cfg.ls = from_args(dem_args(Some(LsMethod::DesmetGovers), None))
+        .unwrap()
+        .ls;
+    let p = compute_payload(&cfg, None, Path::new("w"), Path::new("w/s.json"));
+    assert_eq!(
+        p["grid"]["dem"].as_str().map(|s| s.ends_with("dem.tif")),
+        Some(true)
+    );
+    assert_eq!(p["ls_flow"]["primary"], "desmet_govers");
+    assert!(p["ls_p32"].is_null());
+    let mut st = stats();
+    st.ls_compare = Some(
+        [
+            ("moore_burch".to_string(), [0.0, 2.0, 9.0]),
+            ("desmet_govers".to_string(), [0.03, 1.5, 7.0]),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    st.flat_cells = Some(2);
+    st.fill_raised_cells = Some(300);
+    st.fill_max_rise_m = Some(20.0);
+    st.dem_integer = Some(true);
+    let out = build_payload(&cfg, &st, json!({}), None);
+    let notes = out["provenance"]["notes"].to_string();
+    assert!(
+        notes.contains("Fill raised 3.00 ha (25.0% of the grid cells computed) by up to 20.00 m")
+    );
+    assert!(notes.contains("integer elevations"));
+    assert!(notes.contains("Upstream flow not capped"));
+    assert!(notes.contains("0.0200 ha of flat cells"));
+    assert_eq!(out["raster"]["ls_method"], "Desmet & Govers (1996)");
+    assert_eq!(out["ls_comparison"]["methods"][0]["used_for_a"], true);
+    assert_eq!(out["ls_comparison"]["flat_cells"], 2);
+    let md = report::render_markdown(&out);
+    assert!(md.contains("## LS from the DEM"));
+    assert!(out["provenance"]["catalog"]
+        .as_str()
+        .is_some_and(|c| c.contains("usle-ls-dem")));
+    assert!(raster_targets(&cfg, Path::new("o"))
+        .iter()
+        .any(|(n, _)| *n == "ls"));
 }

@@ -3853,6 +3853,77 @@ def _usle_ls(grid, spec, work, cell_w):
     return out, length
 
 
+def _ls_flow_arrays(np, acc, slope_deg, aspect, d, spec):
+    """LS from flow accumulation per cell (float64 arrays, NaN = NoData), GeoKit constants:
+    Moore & Burch (1986) and Desmet & Govers (1996) with McCool S (1987) and m (1989).
+    Returns (moore_burch, desmet_govers, flat) where flat marks cells without aspect (x = 1)."""
+    u, us = float(spec["unit_length_m"]), float(spec["unit_sin"])
+    lmax = spec.get("max_length_m")
+    rad = np.radians(slope_deg)
+    sin_b = np.sin(rad)
+    a_s = acc * d
+    a_in = acc * d * d
+    if lmax is not None:
+        a_s = np.minimum(a_s, float(lmax))
+        a_in = np.minimum(a_in, float(lmax) * d)
+    mb = (a_s / u) ** float(spec["mb_m"]) * (sin_b / us) ** float(spec["mb_n"])
+    ba, bb, bc = (float(x) for x in spec["beta"])
+    beta = float(spec["rill_factor"]) * (sin_b / us) / (ba * sin_b ** bb + bc)
+    m = beta / (1.0 + beta)
+    flat = aspect < 0
+    arad = np.radians(np.where(flat, 0.0, aspect))
+    x = np.where(flat, 1.0, np.abs(np.sin(arad)) + np.abs(np.cos(arad)))
+    length = ((a_in + d * d) ** (m + 1.0) - a_in ** (m + 1.0)) / (x ** m * d ** (m + 2.0) * u ** m)
+    lo, hi = spec["s_low"], spec["s_high"]
+    s = np.where(np.tan(rad) * 100.0 < float(spec["s_break_pct"]),
+                 float(lo[0]) * sin_b + float(lo[1]), float(hi[0]) * sin_b + float(hi[1]))
+    return mb, length * s, flat & ~np.isnan(slope_deg)
+
+
+def _usle_ls_flow(grid, spec, work, cell_w, cell_h):
+    """LS of both flow methods from the DEM (Fill unless spec["fill"] is false, D8 Flow Direction,
+    Flow Accumulation, Slope and Aspect of that surface). Returns (LS of the primary method,
+    {method: path}, flat path, path of the rise by Fill or None)."""
+    import numpy as np
+    from arcpy.sa import Aspect, Fill, Float, FlowAccumulation, FlowDirection, Raster, Slope
+
+    if abs(cell_w - cell_h) > 1e-6 * cell_w:
+        raise ValueError(f"LS from flow accumulation needs square cells (got {cell_w} x {cell_h}).")
+    filled = Fill(Float(grid)) if spec.get("fill", True) else Float(grid)
+    filled.save(os.path.join(work, "dem_fill.tif"))
+    rise_path = None
+    if spec.get("fill", True):
+        rise_path = os.path.join(work, "fill_rise.tif")
+        (filled - Float(grid)).save(rise_path)
+    acc_path = os.path.join(work, "flow_acc.tif")
+    FlowAccumulation(FlowDirection(filled, "NORMAL", None, "D8"), None, "FLOAT", "D8").save(acc_path)
+    slope_path, aspect_path = os.path.join(work, "slope_deg.tif"), os.path.join(work, "aspect.tif")
+    Slope(filled, "DEGREE").save(slope_path)
+    Aspect(filled).save(aspect_path)
+    ref = Raster(acc_path)
+    arrays = [arcpy.RasterToNumPyArray(p, nodata_to_value=np.nan).astype(np.float64)
+              for p in (acc_path, slope_path, aspect_path)]
+    if len({a.shape for a in arrays}) != 1:
+        raise ValueError("Flow accumulation, slope and aspect grids differ in size.")
+    acc, slope, aspect = arrays
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mb, dg, flat = _ls_flow_arrays(np, acc, slope, aspect, cell_w, spec)
+    corner = arcpy.Point(ref.extent.XMin, ref.extent.YMin)
+    nodata = -9999.0
+    paths = {}
+    invalid = np.isnan(acc) | np.isnan(slope)
+    for name, arr in (("moore_burch", mb), ("desmet_govers", dg)):
+        out = os.path.join(work, f"ls_{name}.tif")
+        arcpy.NumPyArrayToRaster(np.where(invalid | np.isnan(arr), nodata, arr), corner, cell_w, cell_h, nodata).save(out)
+        arcpy.management.DefineProjection(out, ref.spatialReference)
+        paths[name] = out
+    flat_path = os.path.join(work, "ls_flat.tif")
+    flat_int = np.where(invalid, -1, flat.astype(np.int32)).astype(np.int32)
+    arcpy.NumPyArrayToRaster(flat_int, corner, cell_w, cell_h, -1).save(flat_path)
+    arcpy.management.DefineProjection(flat_path, ref.spatialReference)
+    return paths[spec["primary"]], paths, flat_path, rise_path
+
+
 def _usle_class(a, breaks):
     """Erosion class 1 + (number of lower bounds that A reaches); NoData where A is NoData."""
     from arcpy.sa import Con, Int
@@ -4016,7 +4087,36 @@ def cmd_hydro_usle_compute(payload):
                 spec = payload["factors"].get(name)
                 if spec is not None:
                     facs[name] = _usle_factor(name, spec, work, cell_w)
-            if "dem" in grid_spec:
+            ls_compare, flat_cells, fill_raised, fill_max = None, None, None, None
+            if payload.get("ls_flow"):
+                ls_path, ls_paths, flat_path, rise_path = _usle_ls_flow(
+                    grid, payload["ls_flow"], work, cell_w, cell_h
+                )
+                if rise_path is not None:
+                    from arcpy.sa import Con
+
+                    raised = os.path.join(work, "fill_raised.tif")
+                    _inside(mask, Con(Raster(rise_path) > 0, 1, 0)).save(raised)
+                    fill_raised = _value_counts(raised).get("1", 0)
+                    rise_aoi = _inside(mask, Raster(rise_path))
+                    rise_aoi.save(os.path.join(work, "fill_rise_aoi.tif"))
+                    arcpy.management.CalculateStatistics(rise_aoi)
+                    fill_max = _props_float(rise_aoi, "MAXIMUM")
+                ls_compare = {}
+                for name, path in ls_paths.items():
+                    r = _inside(mask, Raster(path))
+                    r.save(os.path.join(work, f"cmp_{name}.tif"))
+                    arcpy.management.CalculateStatistics(r)
+                    ls_compare[name] = [_props_float(r, k) for k in ("MINIMUM", "MEAN", "MAXIMUM")]
+                flat_aoi = os.path.join(work, "flat_aoi.tif")
+                _inside(mask, Raster(flat_path)).save(flat_aoi)
+                flat_cells = _value_counts(flat_aoi).get("1", 0)
+                if mask is not None:
+                    _inside(mask, Raster(ls_path)).save(os.path.join(work, "ls_aoi.tif"))
+                    ls_path = os.path.join(work, "ls_aoi.tif")
+                work_out["ls"] = ls_path
+                ls = Raster(ls_path)
+            elif "dem" in grid_spec:
                 ls_path, length = _usle_ls(grid, payload["ls_p32"], work, cell_w)
                 if mask is not None:
                     _inside(mask, Raster(ls_path)).save(os.path.join(work, "ls_aoi.tif"))
@@ -4080,6 +4180,11 @@ def cmd_hydro_usle_compute(payload):
         "ie_class_cells": ie_stats.get("ie_class_cells"),
         "t_sum": ie_stats.get("t_sum"),
         "t_mismatch_cells": ie_stats.get("t_mismatch_cells"),
+        "ls_compare": ls_compare,
+        "flat_cells": flat_cells,
+        "fill_raised_cells": fill_raised,
+        "fill_max_rise_m": fill_max,
+        "dem_integer": bool(getattr(desc, "isInteger", False)) if payload.get("ls_flow") else None,
         "work": work_out,
     }
     with open(payload["result_json"], "w", encoding="utf-8") as fh:

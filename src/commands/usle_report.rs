@@ -661,6 +661,7 @@ pub fn render_markdown(p: &Value) -> String {
         );
     }
     render_erosion_index(&mut out, &p["erosion_index"]);
+    super::usle_ls_dem::render_markdown(&mut out, p);
     if let Some(rows) = p["sediment"]["subbasins"].as_array() {
         out.push_str(&format!(
             "\n## Sediment yield ({})\n\n",

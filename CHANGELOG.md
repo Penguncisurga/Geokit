@@ -4,6 +4,11 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **USLE LS from DEM Flow Accumulation (`geokit hydro usle --dem <dem> --ls-method moore-burch|desmet-govers`)**: The raster mode can now take LS from the DEM's flow instead of a user-given slope length. ArcGIS Pro fills the DEM, routes it with D8 Flow Direction and Flow Accumulation, and takes slope and aspect from the filled DEM. `moore-burch` is Moore & Burch (1986), LS = (A_s / 22.13)^m (sin b / 0.0896)^n with A_s = flow accumulation x cell size and m = 0.4, n = 1.3 (`--ls-m`, `--ls-n`), the DEMNAS practice of JPPDAS 2024 (BPDASHL) and BRIN 2022; cells with no upstream cell get LS = 0. `desmet-govers` is the Desmet & Govers (1996) cell L with the contour width factor |sin a| + |cos a| and the McCool et al. S (1987, split at 9 %) and m (1989), with `--rill-ratio low|moderate|high` for the beta multiplier (0.5 / 1 / 2); flat cells take a width factor of 1. Both methods are computed: A uses the chosen one and the report adds an `ls_comparison` section with the minimum, mean and maximum LS of each and the number of flat cells. `--max-slope-length <m>` caps the upstream flow (A_s at that length, A_in at that length x cell size; RUSLE2 allows 304.8 m); by default there is no cap, and the report says so. The DEM is filled first, as JPPDAS 2024 does; the report gives the area Fill raised and its largest rise, and `--no-fill` routes the DEM as given, for closed basins such as lake catchments, where Fill flattens the lower slopes (on Telaga Merdada it raised 40 % of the catchment by up to 20 m). An integer DEM gets a note: tied neighbours give slope 0 and so LS = 0 by Moore & Burch; GeoKit does not alter the DEM. The formulas are evaluated in 64-bit floating point and are checked against the catalog golden cases in Rust and Python. Cells must be square. `--ls-method p32` (the default) keeps the P.32/2009 method with `--slope-length`. MCP: `geokit_hydro` gains `ls_method`, `ls_m`, `ls_n`, `rill_ratio`, `max_slope_length`, `no_fill`.
+
 ## [3.1.0] - 2026-12-04
 
 ### Added
