@@ -371,3 +371,154 @@ fn usle_over_mcp_readonly_and_workspace_root() {
         .unwrap()
         .contains("GEOKIT_WORKSPACE_ROOT"));
 }
+
+/// Raster mode checks that run before ArcGIS starts (no ArcGIS needed, safe on CI).
+#[test]
+fn usle_raster_mode_validates_before_arcgis_runs() {
+    let dir = tempdir().unwrap();
+    let ls = dir.path().join("ls.tif");
+    fs::write(&ls, b"not read before the checks").unwrap();
+    let dem = dir.path().join("dem.tif");
+    fs::write(&dem, b"not read before the checks").unwrap();
+    let units = dir.path().join("lahan.csv");
+    write_units(&units);
+    let (ls_s, dem_s, units_s) = (
+        ls.to_str().unwrap(),
+        dem.to_str().unwrap(),
+        units.to_str().unwrap(),
+    );
+    let err = |extra: &[&str]| {
+        let out = geokit_bin()
+            .args(["--engine", "arcgis", "hydro", "usle"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{extra:?} should fail");
+        String::from_utf8_lossy(&out.stderr).to_string()
+    };
+    let grid = ["--ls", ls_s, "--r", "960", "--k", "0.25", "--p", "1"];
+
+    let e = geokit_bin()
+        .args(["--engine", "arcmap", "hydro", "usle"])
+        .args(grid)
+        .args(["--c", "0.1"])
+        .output()
+        .unwrap();
+    let e = String::from_utf8_lossy(&e.stderr).to_string();
+    assert!(e.contains("runs on ArcGIS Pro"), "{e}");
+
+    let e = err(&grid);
+    assert!(e.contains("needs --c"), "{e}");
+    let e = err(&[&grid[..], &["--c", "0,1", "--c-field", "C"]].concat());
+    assert!(e.contains("--c is a number"), "{e}");
+    let e = err(&[&grid[..], &["--c", units_s]].concat());
+    assert!(e.contains("--c-field"), "{e}");
+    let e = err(&[&grid[..], &["--c", "1.5"]].concat());
+    assert!(e.contains("C = 1.5 is above 1"), "{e}");
+    let e = err(&[&grid[..], &["--c", "0.1", "--ls-field", "LS"]].concat());
+    assert!(e.contains("--ls-field is for land units"), "{e}");
+    let e = err(&[&grid[..], &["--c", "0.1", "--id-field", "ID"]].concat());
+    assert!(e.contains("--id-field is for land units"), "{e}");
+    let e = err(&[
+        "--ls", units_s, "--r", "960", "--k", "0.25", "--c", "0.1", "--p", "1",
+    ]);
+    assert!(e.contains("--ls must be a raster"), "{e}");
+    let e = err(&[
+        "--dem", dem_s, "--r", "960", "--k", "0.25", "--c", "0.1", "--p", "1",
+    ]);
+    assert!(e.contains("--slope-length"), "{e}");
+    let missing = dir.path().join("tidak_ada.tif");
+    let e = err(&[&grid[..], &["--c", missing.to_str().unwrap()]].concat());
+    assert!(e.contains("does not exist"), "{e}");
+
+    // Land units do not take the raster flags, and still need their attributes.
+    let e = err(&[units_s, "--r", "960", "--k", "0.25"]);
+    assert!(e.contains("for the raster mode"), "{e}");
+    let e = err(&[units_s, "--r", "960", "--ls-field", "LS"]);
+    assert!(e.contains("need --k-field"), "{e}");
+    let e = err(&[units_s, "--ls", ls_s]);
+    assert!(e.contains("cannot be used with"), "{e}");
+
+    // Safe Mode: an existing A raster is refused before ArcGIS runs.
+    let ras = dir.path().join("raster");
+    fs::create_dir_all(&ras).unwrap();
+    fs::write(ras.join("usle_a_ton_ha_yr.tif"), b"old").unwrap();
+    let e = err(&[
+        &grid[..],
+        &["--c", "0.1", "--raster-out", ras.to_str().unwrap()],
+    ]
+    .concat());
+    assert!(e.contains("--overwrite"), "{e}");
+    assert_eq!(fs::read(ras.join("usle_a_ton_ha_yr.tif")).unwrap(), b"old");
+
+    // GEOKIT_WORKSPACE_ROOT covers factor layers and --raster-out.
+    let outside = tempdir().unwrap();
+    let c_out = outside.path().join("c.tif");
+    fs::write(&c_out, b"x").unwrap();
+    for extra in [
+        vec!["--c", c_out.to_str().unwrap()],
+        vec![
+            "--c",
+            "0.1",
+            "--raster-out",
+            outside.path().to_str().unwrap(),
+        ],
+    ] {
+        let res = geokit_bin()
+            .env("GEOKIT_WORKSPACE_ROOT", dir.path())
+            .args(["--engine", "arcgis", "hydro", "usle"])
+            .args(grid)
+            .args(&extra)
+            .output()
+            .unwrap();
+        assert!(!res.status.success());
+        let e = String::from_utf8_lossy(&res.stderr).to_string();
+        assert!(e.contains("GEOKIT_WORKSPACE_ROOT"), "{e}");
+    }
+
+    // MCP: numbers reach the CLI checks; raster_out is a write under GEOKIT_MCP_READONLY;
+    // a factor path outside GEOKIT_WORKSPACE_ROOT is refused, a number is not a path.
+    let j = |p: &Path| serde_json::to_string(p.to_str().unwrap()).unwrap();
+    let base = format!(
+        r#""action":"usle","engine":"arcgis","ls":{},"r":960,"k":0.25,"p":"1""#,
+        j(&ls)
+    );
+    let res = mcp_calls(
+        &[("GEOKIT_MCP_READONLY", "1")],
+        &[
+            format!(r#"{{{base},"c":1.5}}"#),
+            format!(
+                r#"{{{base},"c":0.1,"raster_out":{}}}"#,
+                j(&dir.path().join("baru"))
+            ),
+        ],
+    );
+    let text = |r: &Value| {
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(res[0]["result"]["isError"], true, "{}", res[0]);
+    assert!(text(&res[0]).contains("C = 1.5 is above 1"), "{}", res[0]);
+    assert_eq!(res[1]["result"]["isError"], true, "{}", res[1]);
+    assert!(text(&res[1]).contains("GEOKIT_MCP_READONLY"), "{}", res[1]);
+    let root = dir.path().to_str().unwrap().to_string();
+    let res = mcp_calls(
+        &[("GEOKIT_WORKSPACE_ROOT", root.as_str())],
+        &[
+            format!(r#"{{{base},"c":{}}}"#, j(&c_out)),
+            format!(r#"{{{base},"c":"0,1","sdr":"usda","bulk_density":-1}}"#),
+        ],
+    );
+    assert!(
+        text(&res[0]).contains("GEOKIT_WORKSPACE_ROOT"),
+        "{}",
+        res[0]
+    );
+    assert!(
+        text(&res[1]).contains("--bulk-density must be > 0"),
+        "{}",
+        res[1]
+    );
+}

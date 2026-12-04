@@ -1,5 +1,5 @@
-use anyhow::{bail, Result};
-use clap::{Subcommand, ValueEnum};
+use anyhow::{bail, Context, Result};
+use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -178,59 +178,94 @@ pub enum HydroCommand {
         #[arg(long)]
         json: bool,
     },
-    /// USLE soil loss, erosion hazard (TBE) and sediment yield per land unit (Permenhut P.32/2009), native, no ArcGIS needed
-    Usle {
-        /// Land units: polygon .shp / .geojson in a projected metric CRS (area from geometry), or a .csv with an area column in hectares
-        input: PathBuf,
-        /// Attribute with rainfall erosivity R per unit
-        #[arg(long, conflicts_with_all = ["r", "r_csv"])]
-        r_field: Option<String>,
-        /// One R value for all units
-        #[arg(long, conflicts_with = "r_csv")]
-        r: Option<f64>,
-        /// CSV of 12 long-term mean months (MONTH, RAIN_CM; Bols also RAIN_DAYS, MAXP_CM): R summed over the year
-        #[arg(long, requires = "r_method")]
-        r_csv: Option<PathBuf>,
-        /// Monthly R formula for --r-csv: bols (Java/Madura; rain, days, max daily rain) or lenvain (rain only)
-        #[arg(long, value_enum, requires = "r_csv")]
-        r_method: Option<super::usle::RMethod>,
-        /// Soil erodibility K attribute
-        #[arg(long)]
-        k_field: String,
-        /// Slope length and steepness LS attribute
-        #[arg(long)]
-        ls_field: String,
-        /// Cover management C attribute (0-1)
-        #[arg(long)]
-        c_field: String,
-        /// Conservation practice P attribute (0-1)
-        #[arg(long)]
-        p_field: String,
-        /// Soil depth (solum) attribute in cm; gives the erosion hazard class TBE
-        #[arg(long)]
-        solum_field: Option<String>,
-        /// Sub-catchment attribute: sediment yield per sub-catchment (default: all units as one)
-        #[arg(long)]
-        subbasin_field: Option<String>,
-        /// Unit id attribute for the report (default: row number)
-        #[arg(long)]
-        id_field: Option<String>,
-        /// Sediment delivery ratio formula; no sediment yield without it
-        #[arg(long, value_enum)]
-        sdr: Option<super::usle::SdrMethod>,
-        /// Soil bulk density in g/cm3, for soil loss in mm/yr (with --sdr)
-        #[arg(long, default_value_t = 1.2)]
-        bulk_density: f64,
-        /// CSV input only: area column in hectares
-        #[arg(long, default_value = "AREA_HA")]
-        area_field: String,
-        /// Report output: .csv, .md or .json file, or a folder (writes usle.csv/.md/.json)
-        #[arg(short, long)]
-        out: Option<PathBuf>,
-        /// Print the full result as JSON to stdout
-        #[arg(long)]
-        json: bool,
-    },
+    /// USLE soil loss, erosion hazard (TBE) and sediment yield (Permenhut P.32/2009): per land unit natively, or per cell on ArcGIS Pro with --dem or --ls
+    Usle(Box<UsleArgs>),
+}
+
+/// Flags of `hydro usle` (boxed in `HydroCommand`: the largest variant by far).
+#[derive(Debug, Args)]
+pub struct UsleArgs {
+    /// Land units: polygon .shp / .geojson in a projected metric CRS (area from geometry), or a .csv with an area column in hectares. Leave out for the raster mode
+    #[arg(required_unless_present_any = ["dem", "ls"], conflicts_with_all = ["dem", "ls"])]
+    input: Option<PathBuf>,
+    /// Raster mode (ArcGIS Pro): DEM in a projected metric CRS; LS from its slope and --slope-length (P.32/2009 p. 45-46). Sets the grid
+    #[arg(long, conflicts_with = "ls", requires = "slope_length")]
+    dem: Option<PathBuf>,
+    /// Raster mode (ArcGIS Pro): ready LS raster; sets the grid
+    #[arg(long)]
+    ls: Option<PathBuf>,
+    /// Slope length L in metres for --dem: a number, a raster, or polygons with --slope-length-field
+    #[arg(long, requires = "dem")]
+    slope_length: Option<String>,
+    /// Numeric field of the --slope-length polygons
+    #[arg(long, requires = "slope_length")]
+    slope_length_field: Option<String>,
+    /// Vector mode: attribute with rainfall erosivity R per unit. Raster mode: numeric field of the --r polygons
+    #[arg(long, conflicts_with = "r_csv")]
+    r_field: Option<String>,
+    /// Vector mode: one R value for all units. Raster mode: a number, a raster, or polygons with --r-field
+    #[arg(long, conflicts_with = "r_csv")]
+    r: Option<String>,
+    /// CSV of 12 long-term mean months (MONTH, RAIN_CM; Bols also RAIN_DAYS, MAXP_CM): R summed over the year
+    #[arg(long, requires = "r_method")]
+    r_csv: Option<PathBuf>,
+    /// Monthly R formula for --r-csv: bols (Java/Madura; rain, days, max daily rain) or lenvain (rain only)
+    #[arg(long, value_enum, requires = "r_csv")]
+    r_method: Option<super::usle::RMethod>,
+    /// Raster mode: soil erodibility K as a number, a raster, or polygons with --k-field
+    #[arg(long)]
+    k: Option<String>,
+    /// Raster mode: cover management C (0-1) as a number, a raster, or polygons with --c-field
+    #[arg(long)]
+    c: Option<String>,
+    /// Raster mode: conservation practice P (0-1) as a number, a raster, or polygons with --p-field
+    #[arg(long)]
+    p: Option<String>,
+    /// Raster mode: soil depth (solum, cm) as a number, a raster, or polygons with --solum-field; gives TBE
+    #[arg(long)]
+    solum: Option<String>,
+    /// Vector mode: soil erodibility K attribute. Raster mode: numeric field of the --k polygons
+    #[arg(long)]
+    k_field: Option<String>,
+    /// Vector mode: slope length and steepness LS attribute
+    #[arg(long)]
+    ls_field: Option<String>,
+    /// Vector mode: cover management C attribute (0-1). Raster mode: numeric field of the --c polygons
+    #[arg(long)]
+    c_field: Option<String>,
+    /// Vector mode: conservation practice P attribute (0-1). Raster mode: numeric field of the --p polygons
+    #[arg(long)]
+    p_field: Option<String>,
+    /// Vector mode: soil depth (solum) attribute in cm, gives TBE. Raster mode: numeric field of the --solum polygons
+    #[arg(long)]
+    solum_field: Option<String>,
+    /// Vector mode: sub-catchment attribute. Raster mode: name field of the --subbasins polygons. Sediment yield per sub-catchment (default: all as one)
+    #[arg(long)]
+    subbasin_field: Option<String>,
+    /// Raster mode: sub-catchment polygons (with --subbasin-field)
+    #[arg(long, requires = "subbasin_field")]
+    subbasins: Option<PathBuf>,
+    /// Raster mode: folder for usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif (with --solum) and ls.tif (with --dem)
+    #[arg(long)]
+    raster_out: Option<PathBuf>,
+    /// Unit id attribute for the report (default: row number)
+    #[arg(long)]
+    id_field: Option<String>,
+    /// Sediment delivery ratio formula; no sediment yield without it
+    #[arg(long, value_enum)]
+    sdr: Option<super::usle::SdrMethod>,
+    /// Soil bulk density in g/cm3, for soil loss in mm/yr (with --sdr)
+    #[arg(long, default_value_t = 1.2)]
+    bulk_density: f64,
+    /// CSV input only: area column in hectares
+    #[arg(long, default_value = "AREA_HA")]
+    area_field: String,
+    /// Report output: .csv, .md or .json file, or a folder (writes usle.csv/.md/.json)
+    #[arg(short, long)]
+    out: Option<PathBuf>,
+    /// Print the full result as JSON to stdout
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -295,13 +330,13 @@ pub fn run(
     let cmd = match cmd {
         HydroCommand::WaterBalance { .. } => return run_water_balance(cmd),
         HydroCommand::Cn { .. } => return run_cn(cmd, override_propy, cfg, backend),
-        HydroCommand::Usle { .. } => return run_usle(cmd),
+        HydroCommand::Usle(args) => return run_usle(*args, override_propy, cfg, backend),
         other => other,
     };
     let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
 
     let payload = match cmd {
-        HydroCommand::WaterBalance { .. } | HydroCommand::Cn { .. } | HydroCommand::Usle { .. } => {
+        HydroCommand::WaterBalance { .. } | HydroCommand::Cn { .. } | HydroCommand::Usle(_) => {
             unreachable!("handled above")
         }
         HydroCommand::Delineate {
@@ -559,43 +594,103 @@ fn run_cn(
     })
 }
 
-fn run_usle(cmd: HydroCommand) -> Result<()> {
+fn run_usle(
+    args: UsleArgs,
+    override_propy: Option<&Path>,
+    cfg: &GeokitConfig,
+    backend: EngineBackend,
+) -> Result<()> {
+    use super::usle_raster::{self as usle_raster, RasterArgs};
     use super::usle_report::{self as usle_report, RSource, UsleRun};
-    let HydroCommand::Usle {
+    let UsleArgs {
         input,
+        dem,
+        ls,
+        slope_length,
+        slope_length_field,
         r_field,
         r,
         r_csv,
         r_method,
+        k,
+        c,
+        p,
+        solum,
         k_field,
         ls_field,
         c_field,
         p_field,
         solum_field,
         subbasin_field,
+        subbasins,
+        raster_out,
         id_field,
         sdr,
         bulk_density,
         area_field,
         out,
         json,
-    } = cmd
-    else {
-        unreachable!("run_usle only takes HydroCommand::Usle");
+    } = args;
+    let overwrite = crate::engine::overwrite_enabled();
+    let Some(input) = input else {
+        if id_field.is_some() {
+            bail!("--id-field is for land units; the raster mode reports per cell.");
+        }
+        let resolved =
+            resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
+        if resolved != ResolvedBackend::Arcgis {
+            bail!("The raster mode of `hydro usle` runs on ArcGIS Pro (Spatial Analyst); ArcMap 10.x and GDAL are not supported. Give land-unit polygons or a table for the native mode.");
+        }
+        let run = usle_raster::from_args(RasterArgs {
+            dem,
+            ls,
+            slope_length,
+            slope_length_field,
+            r,
+            r_field,
+            r_csv: r_csv.zip(r_method),
+            k: (k, k_field),
+            c: (c, c_field),
+            p: (p, p_field),
+            solum: (solum, solum_field),
+            ls_field,
+            subbasins: subbasins.zip(subbasin_field),
+            sdr,
+            bulk_density,
+            raster_out,
+            out,
+            json,
+            overwrite,
+            override_propy: override_propy.map(Path::to_path_buf),
+        })?;
+        return usle_raster::run(&run);
+    };
+    if [&k, &c, &p, &solum].iter().any(|v| v.is_some())
+        || subbasins.is_some()
+        || raster_out.is_some()
+    {
+        bail!("--k, --c, --p, --solum, --subbasins and --raster-out are for the raster mode (--dem or --ls); for land units give the *-field attributes.");
+    }
+    let need = |v: Option<String>, flag: &str| {
+        v.with_context(|| format!("Land units need --{flag} (the attribute name)."))
     };
     let r = match (r_field, r, r_csv, r_method) {
         (Some(f), None, None, _) => RSource::Field(f),
-        (None, Some(v), None, _) => RSource::Value(v),
+        (None, Some(v), None, _) => RSource::Value(
+            v.trim()
+                .parse()
+                .with_context(|| format!("--r '{v}' must be a number for land units; use --r-field for an attribute."))?,
+        ),
         (None, None, Some(path), Some(method)) => RSource::Csv { path, method },
         _ => bail!("Give R as one of --r-field <attr>, --r <value>, or --r-csv <csv> --r-method bols|lenvain."),
     };
     usle_report::run(&UsleRun {
         input,
         r,
-        k_field,
-        ls_field,
-        c_field,
-        p_field,
+        k_field: need(k_field, "k-field")?,
+        ls_field: need(ls_field, "ls-field")?,
+        c_field: need(c_field, "c-field")?,
+        p_field: need(p_field, "p-field")?,
         solum_field,
         subbasin_field,
         id_field,
@@ -604,7 +699,7 @@ fn run_usle(cmd: HydroCommand) -> Result<()> {
         area_field,
         out,
         json,
-        overwrite: crate::engine::overwrite_enabled(),
+        overwrite,
     })
 }
 

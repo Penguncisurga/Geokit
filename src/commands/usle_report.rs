@@ -77,23 +77,50 @@ pub fn run(cfg: &UsleRun) -> Result<()> {
     }
     let (r_const, r_info) = resolve_r(&cfg.r)?;
     let inputs = report_inputs(cfg);
-    for f in cfg.out.as_deref().map(output_files).unwrap_or_default() {
-        crate::gis::check_safe_output_path(&f, &inputs, cfg.overwrite)?;
-    }
+    check_report_targets(cfg.out.as_deref(), &inputs, cfg.overwrite)?;
     let (units, crs_label) = read_units(&cfg.input, &cfg.area_field)?;
     let results = compute_units(cfg, &units, r_const)?;
     let payload = build_payload(cfg, &results, &crs_label, r_info);
-    let written = match &cfg.out {
-        Some(out) => write_outputs(out, &inputs, &payload, cfg.overwrite)?,
+    emit(
+        cfg.out.as_deref(),
+        &inputs,
+        &payload,
+        cfg.json,
+        cfg.overwrite,
+    )
+}
+
+/// Writes the reports (if `out`) and prints the summary or the JSON.
+pub(crate) fn emit(
+    out: Option<&Path>,
+    inputs: &[&Path],
+    payload: &Value,
+    json: bool,
+    overwrite: bool,
+) -> Result<()> {
+    let written = match out {
+        Some(out) => write_outputs(out, inputs, payload, overwrite)?,
         None => Vec::new(),
     };
-    if cfg.json {
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+    if json {
+        println!("{}", serde_json::to_string_pretty(payload)?);
     } else {
-        print!("{}", summary_text(&payload));
+        print!("{}", summary_text(payload));
         for p in &written {
             println!("OK Report -> {}", p.display());
         }
+    }
+    Ok(())
+}
+
+/// Refuses report targets before any work (Safe Mode, workspace root).
+pub(crate) fn check_report_targets(
+    out: Option<&Path>,
+    inputs: &[&Path],
+    overwrite: bool,
+) -> Result<()> {
+    for f in out.map(output_files).unwrap_or_default() {
+        crate::gis::check_safe_output_path(&f, inputs, overwrite)?;
     }
     Ok(())
 }
@@ -107,7 +134,7 @@ fn report_inputs(cfg: &UsleRun) -> Vec<&Path> {
 }
 
 /// A constant R (value or rainfall CSV) and what to report about it.
-fn resolve_r(r: &RSource) -> Result<(Option<f64>, Value)> {
+pub(crate) fn resolve_r(r: &RSource) -> Result<(Option<f64>, Value)> {
     match r {
         RSource::Field(f) => Ok((None, json!({ "source": "field", "field": f }))),
         RSource::Value(v) => {
@@ -207,7 +234,7 @@ fn compute_units(cfg: &UsleRun, units: &[Unit], r_const: Option<f64>) -> Result<
     Ok(out)
 }
 
-fn round(v: f64, dp: i32) -> f64 {
+pub(crate) fn round(v: f64, dp: i32) -> f64 {
     let f = 10f64.powi(dp);
     (v * f).round() / f
 }
@@ -227,20 +254,16 @@ fn build_payload(cfg: &UsleRun, rs: &[UnitResult], crs_label: &str, r_info: Valu
     for u in rs {
         by_class[erosion_class(u.a) - 1] += u.area_ha;
     }
-    let classes: Vec<Value> = by_class
-        .iter()
-        .zip(EROSION_CLASS_NAMES)
-        .map(|(ha, name)| json!({ "class": name, "area_ha": round(*ha, 4), "area_pct": pct(*ha, area) }))
-        .collect();
+    let classes = class_rows(&by_class, area);
     let tbe_summary = cfg.solum_field.as_ref().map(|_| {
-        let mut by: BTreeMap<&str, f64> = TBE_CODES.iter().map(|c| (*c, 0.0)).collect();
+        let mut by = [0.0f64; 5];
         for u in rs {
-            *by.entry(tbe(u.solum_cm.unwrap_or(0.0), u.a)).or_default() += u.area_ha;
+            let code = tbe(u.solum_cm.unwrap_or(0.0), u.a);
+            if let Some(i) = TBE_CODES.iter().position(|c| *c == code) {
+                by[i] += u.area_ha;
+            }
         }
-        TBE_CODES
-            .iter()
-            .map(|c| json!({ "tbe": c, "area_ha": round(by[c], 4), "area_pct": pct(by[c], area) }))
-            .collect::<Vec<_>>()
+        tbe_rows(&by, area)
     });
     let units: Vec<Value> = rs
         .iter()
@@ -298,6 +321,24 @@ fn build_payload(cfg: &UsleRun, rs: &[UnitResult], crs_label: &str, r_info: Valu
     })
 }
 
+/// Area (ha) and share per erosion class I..V.
+pub(crate) fn class_rows(by_class: &[f64; 5], area: f64) -> Vec<Value> {
+    by_class
+        .iter()
+        .zip(EROSION_CLASS_NAMES)
+        .map(|(ha, name)| json!({ "class": name, "area_ha": round(*ha, 4), "area_pct": pct(*ha, area) }))
+        .collect()
+}
+
+/// Area (ha) and share per TBE code, in the order of `TBE_CODES`.
+pub(crate) fn tbe_rows(by_tbe: &[f64; 5], area: f64) -> Vec<Value> {
+    by_tbe
+        .iter()
+        .zip(TBE_CODES)
+        .map(|(ha, code)| json!({ "tbe": code, "area_ha": round(*ha, 4), "area_pct": pct(*ha, area) }))
+        .collect()
+}
+
 fn sediment(cfg: &UsleRun, rs: &[UnitResult], method: SdrMethod) -> Value {
     let mut groups: BTreeMap<String, (f64, f64)> = BTreeMap::new();
     for u in rs {
@@ -306,6 +347,15 @@ fn sediment(cfg: &UsleRun, rs: &[UnitResult], method: SdrMethod) -> Value {
         g.0 += u.area_ha;
         g.1 += u.erosion_t();
     }
+    sediment_table(&groups, method, cfg.bulk_density)
+}
+
+/// Sediment yield per group of (area ha, erosion t/yr), SDR on the group's area.
+pub(crate) fn sediment_table(
+    groups: &BTreeMap<String, (f64, f64)>,
+    method: SdrMethod,
+    bulk_density: f64,
+) -> Value {
     let rows: Vec<Value> = groups
         .iter()
         .map(|(name, (ha, e))| {
@@ -320,63 +370,75 @@ fn sediment(cfg: &UsleRun, rs: &[UnitResult], method: SdrMethod) -> Value {
                 "sdr": round(ratio, 4),
                 "sediment_yield_t_yr": round(sy, 3),
                 "sediment_yield_t_ha_yr": round(sy_ha, 4),
-                "soil_loss_mm_yr": round(thickness_mm(sy_ha, cfg.bulk_density), 4),
+                "soil_loss_mm_yr": round(thickness_mm(sy_ha, bulk_density), 4),
             })
         })
         .collect();
     json!({
         "method": method.label(),
         "source": method.source(),
-        "bulk_density_g_cm3": cfg.bulk_density,
+        "bulk_density_g_cm3": bulk_density,
         "subbasins": rows,
     })
 }
 
+pub(crate) const CLASS_NOTE: &str = "Erosion classes I <15, II 15-60, III 60-180, IV 180-480, V >480 t/ha/yr; a value on a boundary goes to the higher class (owner decision 2026-12-04).";
+pub(crate) const TBE_NOTE: &str = "TBE per P.32/2009 Tabel 17 (solum x erosion class). Solum >90 Dalam, 60-90 Sedang, 30-60 Dangkal, <30 Sangat dangkal cm; 90 and 60 count as Sedang, 30 as Dangkal (owner decision 2026-12-04).";
+
 fn notes(cfg: &UsleRun, k_high: usize) -> Vec<String> {
     let mut n = vec![
         "A = R x K x LS x C x P (t/ha/yr) per unit; R, K, LS, C and P are taken as given: GeoKit does not check them against field data.".to_string(),
-        "Erosion classes I <15, II 15-60, III 60-180, IV 180-480, V >480 t/ha/yr; a value on a boundary goes to the higher class (owner decision 2026-12-04).".to_string(),
+        CLASS_NOTE.to_string(),
         "LS read from 1:25,000 or 1:50,000 maps is USLE's largest source of error; field measurement is preferred (P.32/2009 p. 47).".to_string(),
     ];
     if cfg.solum_field.is_some() {
-        n.push("TBE per P.32/2009 Tabel 17 (solum x erosion class). Solum >90 Dalam, 60-90 Sedang, 30-60 Dangkal, <30 Sangat dangkal cm; 90 and 60 count as Sedang, 30 as Dangkal (owner decision 2026-12-04).".into());
+        n.push(TBE_NOTE.into());
     } else {
         n.push("TBE not computed: pass --solum-field (soil depth in cm) to classify it.".into());
     }
     if let RSource::Csv { method, .. } = &cfg.r {
-        n.push(format!(
-            "R from long-term monthly means by {} (P.32/2009 p. 38-39): use at least 10 years of record (20 preferred), not daily data.{}",
-            method.label(),
-            if *method == RMethod::Bols {
-                " Bols was derived for Java and Madura; Rm = 6.119 Rain^1.21 Days^0.47 MaxP^0.53 as printed in P.32/2009 p. 38."
-            } else {
-                ""
-            }
-        ));
+        n.push(r_csv_note(*method));
     }
     if k_high > 0 {
         n.push(format!(
             "{k_high} unit(s) have K above {K_MAX}, the upper end given by P.32/2009 (t.ha.h/(ha.MJ.mm)): check the K unit."
         ));
     }
-    match cfg.sdr {
-        Some(m) => n.push(format!(
-            "Sediment yield = erosion x SDR per sub-catchment, SDR by {} on the summed unit area; bulk density {} g/cm3 for mm/yr. SDR formulas can differ by about 2x on large catchments.",
-            m.source(),
-            cfg.bulk_density
-        )),
-        None => n.push(
-            "Sediment yield not computed: choose --sdr vanoni|boyce|usda (no default, owner decision 2026-12-04).".into(),
-        ),
-    }
+    n.push(sdr_note(cfg.sdr, cfg.bulk_density, "the summed unit area"));
     n
+}
+
+pub(crate) fn r_csv_note(method: RMethod) -> String {
+    format!(
+        "R from long-term monthly means by {} (P.32/2009 p. 38-39): use at least 10 years of record (20 preferred), not daily data.{}",
+        method.label(),
+        if method == RMethod::Bols {
+            " Bols was derived for Java and Madura; Rm = 6.119 Rain^1.21 Days^0.47 MaxP^0.53 as printed in P.32/2009 p. 38."
+        } else {
+            ""
+        }
+    )
+}
+
+pub(crate) fn sdr_note(sdr: Option<SdrMethod>, bulk_density: f64, area_basis: &str) -> String {
+    match sdr {
+        Some(m) => format!(
+            "Sediment yield = erosion x SDR per sub-catchment, SDR by {} on {area_basis}; bulk density {bulk_density} g/cm3 for mm/yr. SDR formulas can differ by about 2x on large catchments.",
+            m.source(),
+        ),
+        None => "Sediment yield not computed: choose --sdr vanoni|boyce|usda (no default, owner decision 2026-12-04).".into(),
+    }
 }
 
 fn summary_text(p: &Value) -> String {
     let s = &p["summary"];
+    let over = match s["units"].as_u64() {
+        Some(n) => format!("{n} unit(s)"),
+        None => format!("{} cell(s)", s["cells"]),
+    };
     let mut t = format!(
-        "USLE over {} unit(s), {} ha\n  Erosion {} t/yr | mean A {} t/ha/yr | max A {} t/ha/yr\n",
-        s["units"], s["area_ha"], s["erosion_t_yr"], s["mean_a_t_ha_yr"], s["max_a_t_ha_yr"]
+        "USLE over {over}, {} ha\n  Erosion {} t/yr | mean A {} t/ha/yr | max A {} t/ha/yr\n",
+        s["area_ha"], s["erosion_t_yr"], s["mean_a_t_ha_yr"], s["max_a_t_ha_yr"]
     );
     if let Some(rows) = p["tbe"].as_array() {
         t.push_str("  TBE (ha):");
@@ -448,6 +510,9 @@ fn unit_cols(p: &Value) -> Vec<&'static str> {
 }
 
 pub fn render_csv(p: &Value) -> String {
+    if p["units"].as_array().is_none_or(|u| u.is_empty()) {
+        return render_class_csv(p);
+    }
     let cols = unit_cols(p);
     let mut out = cols
         .iter()
@@ -459,6 +524,25 @@ pub fn render_csv(p: &Value) -> String {
         let cells: Vec<String> = cols.iter().map(|c| csv_cell(&cell(&u[*c]))).collect();
         out.push_str(&cells.join(","));
         out.push('\n');
+    }
+    out
+}
+
+/// Raster mode: area per erosion class and per TBE code.
+fn render_class_csv(p: &Value) -> String {
+    let mut out = String::from("GROUP,CLASS,AREA_HA,AREA_PCT\n");
+    for (group, key, rows) in [
+        ("erosion_class", "class", &p["erosion_classes"]),
+        ("tbe", "tbe", &p["tbe"]),
+    ] {
+        for r in rows.as_array().into_iter().flatten() {
+            out.push_str(&format!(
+                "{group},{},{},{}\n",
+                csv_cell(&cell(&r[key])),
+                cell(&r["area_ha"]),
+                cell(&r["area_pct"])
+            ));
+        }
     }
     out
 }
@@ -486,16 +570,11 @@ pub fn render_markdown(p: &Value) -> String {
     md_table(
         &mut out,
         &["Item", "Value"],
-        [
-            "units",
-            "area_ha",
-            "erosion_t_yr",
-            "mean_a_t_ha_yr",
-            "max_a_t_ha_yr",
-        ]
-        .iter()
-        .map(|k| vec![k.to_string(), cell(&s[*k])])
-        .collect(),
+        s.as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| vec![k.clone(), cell(v)])
+            .collect(),
     );
     out.push_str(&format!("\nR: {}\n\n## Erosion classes\n\n", cell(&p["r"])));
     md_table(
@@ -552,19 +631,32 @@ pub fn render_markdown(p: &Value) -> String {
                 .collect(),
         );
     }
-    out.push_str("\n## Units\n\n");
-    let cols = unit_cols(p);
-    let header: Vec<String> = cols.iter().map(|c| c.to_uppercase()).collect();
-    md_table(
-        &mut out,
-        &header.iter().map(String::as_str).collect::<Vec<_>>(),
-        p["units"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|u| cols.iter().map(|c| cell(&u[*c])).collect())
-            .collect(),
-    );
+    if p["units"].as_array().is_some_and(|u| !u.is_empty()) {
+        out.push_str("\n## Units\n\n");
+        let cols = unit_cols(p);
+        let header: Vec<String> = cols.iter().map(|c| c.to_uppercase()).collect();
+        md_table(
+            &mut out,
+            &header.iter().map(String::as_str).collect::<Vec<_>>(),
+            p["units"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|u| cols.iter().map(|c| cell(&u[*c])).collect())
+                .collect(),
+        );
+    }
+    if let Some(raster) = p["raster"].as_object() {
+        out.push_str("\n## Raster\n\n");
+        md_table(
+            &mut out,
+            &["Item", "Value"],
+            raster
+                .iter()
+                .map(|(k, v)| vec![k.clone(), cell(v)])
+                .collect(),
+        );
+    }
     out.push_str(&format!(
         "\n## Provenance\n\n- Method: {}\n- Catalog: {}\n",
         p["provenance"]["method_source"].as_str().unwrap_or(""),

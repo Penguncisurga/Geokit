@@ -208,12 +208,67 @@ pub fn thickness_mm(sy_t_ha: f64, bulk_density: f64) -> f64 {
     sy_t_ha / (10.0 * bulk_density)
 }
 
+/// Slope (%) up to which P.32/2009 p. 45 uses the Wischmeier & Smith form; above it, Gregory.
+/// The text gives "< 22%" and "> 22%"; owner decision 2026-12-04: 22% itself -> W&S.
+pub const LS_THRESHOLD_PCT: f64 = 22.0;
+/// LS = sqrt(L) * (a + b s + c s^2), s in percent (P.32/2009 p. 45, read as W&S 1978: errata E1).
+pub const LS_WS: [f64; 3] = [0.0138, 0.00965, 0.00138];
+/// Gregory (P.32/2009 p. 45-46): LS = (L / L0)^m * C * cos(sd)^ec * (h sin(sd)^e1 + sin(sd)^e2),
+/// with L0 = 22.1 m (errata E2: printed 2,21).
+pub struct Gregory {
+    pub l0: f64,
+    pub m: f64,
+    pub c: f64,
+    pub ec: f64,
+    pub h: f64,
+    pub e1: f64,
+    pub e2: f64,
+}
+pub const LS_GREGORY: Gregory = Gregory {
+    l0: 22.1,
+    m: 0.5,
+    c: 34.7046,
+    ec: 1.503,
+    h: 0.5,
+    e1: 1.249,
+    e2: 2.249,
+};
+
+/// LS of P.32/2009 from slope length `l_m` (m) and slope `s_pct` (%). The ArcGIS Pro runner
+/// computes LS per cell from the same constants; this is the golden reference for them.
+#[cfg(test)]
+pub fn ls_p32(l_m: f64, s_pct: f64) -> f64 {
+    if s_pct <= LS_THRESHOLD_PCT {
+        let [a, b, c] = LS_WS;
+        l_m.sqrt() * (a + b * s_pct + c * s_pct * s_pct)
+    } else {
+        let g = &LS_GREGORY;
+        let sd = (s_pct / 100.0).atan();
+        (l_m / g.l0).powf(g.m)
+            * g.c
+            * sd.cos().powf(g.ec)
+            * (g.h * sd.sin().powf(g.e1) + sd.sin().powf(g.e2))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: f64, b: f64, tol: f64, what: &str) {
         assert!((a - b).abs() <= tol, "{what}: got {a}, want {b}");
+    }
+
+    #[test]
+    fn ls_p32_switches_to_gregory_above_22_pct() {
+        // W&S by hand: sqrt(100) * (0.0138 + 0.0965 + 0.138) = 2.483.
+        close(ls_p32(100.0, 10.0), 2.483, 1e-9, "W&S");
+        // 22% itself stays W&S (owner decision): sqrt(22.1) * 0.89422.
+        close(ls_p32(22.1, 22.0), 4.202845, 1e-6, "22% -> W&S");
+        // Just above: Gregory at L = L0, so (L/L0)^m = 1.
+        close(ls_p32(22.1, 22.0001), 3.507944, 1e-6, "Gregory");
+        close(ls_p32(50.0, 40.0), 11.807761, 1e-6, "Gregory 40%");
+        assert_eq!(ls_p32(0.0, 10.0), 0.0);
     }
 
     #[test]
