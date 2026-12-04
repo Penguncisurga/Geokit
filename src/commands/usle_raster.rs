@@ -14,6 +14,7 @@ use super::usle::{
     TBE_NAMES,
 };
 use super::usle_ie;
+use super::usle_ls_dem::{self as ls_dem, FlowArgs, FlowLs, LsMethod, LsStats};
 use super::usle_report::{self as report, round, RSource};
 
 /// Lower bounds (inclusive) of erosion classes II..V (P.32/2009 Tabel 17, owner decision).
@@ -93,10 +94,12 @@ fn is_raster_path(p: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "tif" | "tiff" | "img"))
 }
 
-/// The LS grid: a ready LS raster, or slope from a DEM plus slope length L (m).
+/// The LS grid: a ready LS raster, slope from a DEM plus slope length L (m), or LS from the
+/// DEM's flow accumulation (Moore & Burch or Desmet & Govers).
 pub enum LsSource {
     Raster(PathBuf),
     Dem { dem: PathBuf, slope_length: Factor },
+    Flow { dem: PathBuf, flow: FlowLs },
 }
 
 /// R: a factor, or a constant from the monthly rainfall CSV.
@@ -132,6 +135,8 @@ pub struct RasterArgs {
     pub ls: Option<PathBuf>,
     pub slope_length: Option<String>,
     pub slope_length_field: Option<String>,
+    pub ls_method: Option<LsMethod>,
+    pub flow: FlowArgs,
     pub r: Option<String>,
     pub r_field: Option<String>,
     pub r_csv: Option<(PathBuf, RMethod)>,
@@ -169,20 +174,17 @@ pub fn from_args(a: RasterArgs) -> Result<UsleRasterRun> {
         bail!("--ls-field is for land units; the raster mode takes --ls <raster> or --dem with --slope-length.");
     }
     let ls = match (a.dem, a.ls) {
-        (Some(dem), None) => {
-            let raw = a.slope_length.context("--dem needs --slope-length (m).")?;
-            LsSource::Dem {
-                dem,
-                slope_length: Factor::parse(&raw, a.slope_length_field.as_deref(), "slope-length")?,
-            }
-        }
+        (Some(dem), None) => dem_ls(dem, a.ls_method, a.slope_length, a.slope_length_field, a.flow)?,
         (None, Some(ls)) => {
             if !is_raster_path(&ls) {
                 bail!("--ls must be a raster (.tif/.img).");
             }
+            if a.ls_method.is_some() || a.flow.any() {
+                bail!("--ls-method, --ls-m, --ls-n, --rill-ratio and --max-slope-length are for --dem; --ls is used as given.");
+            }
             LsSource::Raster(ls)
         }
-        _ => bail!("Give the grid as --dem <raster> with --slope-length, or --ls <raster>."),
+        _ => bail!("Give the grid as --dem <raster> (with --slope-length, or --ls-method moore-burch|desmet-govers), or --ls <raster>."),
     };
     let r = match (a.r, a.r_csv) {
         (Some(raw), None) => RRaster::Factor(Factor::parse(&raw, a.r_field.as_deref(), "r")?),
@@ -220,6 +222,39 @@ pub fn from_args(a: RasterArgs) -> Result<UsleRasterRun> {
     })
 }
 
+/// LS from `--dem`: P.32/2009 with --slope-length (default), or a flow method without it.
+fn dem_ls(
+    dem: PathBuf,
+    method: Option<LsMethod>,
+    slope_length: Option<String>,
+    slope_length_field: Option<String>,
+    flow: FlowArgs,
+) -> Result<LsSource> {
+    match method.unwrap_or(LsMethod::P32) {
+        LsMethod::P32 => {
+            if flow.any() {
+                bail!("--ls-m, --ls-n, --rill-ratio and --max-slope-length are for --ls-method moore-burch|desmet-govers.");
+            }
+            let raw = slope_length.context(
+                "--dem needs --slope-length (m), or --ls-method moore-burch|desmet-govers for LS from flow accumulation.",
+            )?;
+            Ok(LsSource::Dem {
+                dem,
+                slope_length: Factor::parse(&raw, slope_length_field.as_deref(), "slope-length")?,
+            })
+        }
+        m => {
+            if slope_length.is_some() {
+                bail!("--slope-length is for --ls-method p32; moore-burch and desmet-govers take the slope length from flow accumulation.");
+            }
+            Ok(LsSource::Flow {
+                dem,
+                flow: FlowLs::from_args(m, flow)?,
+            })
+        }
+    }
+}
+
 /// What `hydro_usle_compute` writes.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Stats {
@@ -247,6 +282,18 @@ pub(crate) struct Stats {
     pub t_sum: Option<f64>,
     #[serde(default)]
     pub t_mismatch_cells: Option<u64>,
+    /// LS from flow accumulation: [min, mean, max] per method, and flat cells (no aspect).
+    #[serde(default)]
+    pub ls_compare: Option<LsStats>,
+    #[serde(default)]
+    pub flat_cells: Option<u64>,
+    /// Cells raised by Fill and the largest rise (m); whether the DEM is integer.
+    #[serde(default)]
+    pub fill_raised_cells: Option<u64>,
+    #[serde(default)]
+    pub fill_max_rise_m: Option<f64>,
+    #[serde(default)]
+    pub dem_integer: Option<bool>,
     /// Rasters in the work folder, by name.
     pub work: BTreeMap<String, String>,
 }
@@ -281,10 +328,7 @@ fn factors(r: &UsleRasterRun) -> Vec<(&'static str, &Factor)> {
 }
 
 fn input_paths(r: &UsleRasterRun) -> Vec<&Path> {
-    let mut v: Vec<&Path> = vec![match &r.ls {
-        LsSource::Raster(p) => p,
-        LsSource::Dem { dem, .. } => dem,
-    }];
+    let mut v: Vec<&Path> = vec![grid_path(r)];
     v.extend(factors(r).iter().filter_map(|(_, f)| f.path()));
     if let Some((p, _)) = &r.subbasins {
         v.push(p);
@@ -303,7 +347,7 @@ fn raster_targets(r: &UsleRasterRun, dir: &Path) -> Vec<(&'static str, PathBuf)>
     if r.solum.is_some() {
         v.push(("tbe", dir.join(TBE_RASTER)));
     }
-    if matches!(r.ls, LsSource::Dem { .. }) {
+    if !matches!(r.ls, LsSource::Raster(_)) {
         v.push(("ls", dir.join(LS_RASTER)));
     }
     if r.t.is_some() {
@@ -359,8 +403,16 @@ pub(crate) fn compute_payload(
     work: &Path,
     result_json: &Path,
 ) -> Value {
+    let ls_flow = match &r.ls {
+        LsSource::Flow { flow, .. } => flow.runner_spec(),
+        _ => Value::Null,
+    };
     let (grid, dem_ls) = match &r.ls {
         LsSource::Raster(p) => (json!({ "ls": crate::engine::abs_string(p) }), Value::Null),
+        LsSource::Flow { dem, .. } => (
+            json!({ "dem": crate::engine::abs_string(dem) }),
+            Value::Null,
+        ),
         LsSource::Dem { dem, slope_length } => (
             json!({ "dem": crate::engine::abs_string(dem) }),
             json!({
@@ -383,6 +435,7 @@ pub(crate) fn compute_payload(
         "action": "hydro_usle_compute",
         "grid": grid,
         "ls_p32": dem_ls,
+        "ls_flow": ls_flow,
         "factors": {
             "R": r_spec,
             "K": r.k.payload(),
@@ -541,7 +594,7 @@ pub fn run(r: &UsleRasterRun) -> Result<()> {
 fn grid_path(r: &UsleRasterRun) -> &Path {
     match &r.ls {
         LsSource::Raster(p) => p,
-        LsSource::Dem { dem, .. } => dem,
+        LsSource::Dem { dem, .. } | LsSource::Flow { dem, .. } => dem,
     }
 }
 
@@ -604,10 +657,19 @@ pub(crate) fn build_payload(
         "tbe": tbe,
         "erosion_index": erosion_index,
         "sediment": sediment,
+        "ls_comparison": match &r.ls {
+            LsSource::Flow { flow, .. } => ls_dem::section(flow, s.ls_compare.as_ref(), s.flat_cells),
+            _ => Value::Null,
+        },
         "raster": {
             "grid": grid_path(r).display().to_string(),
             "cell_size_m": format!("{} x {}", s.cell_w, s.cell_h),
             "aoi": r.aoi.as_ref().map(|p| p.display().to_string()),
+            "ls_method": match &r.ls {
+                LsSource::Raster(_) => "--ls raster",
+                LsSource::Dem { .. } => "P.32/2009",
+                LsSource::Flow { flow, .. } => ls_dem::method_label(flow),
+            },
             "grid_cells": s.grid_cells,
             "cells_with_a": s.a_cells,
             "factors": Value::Object(factors_info),
@@ -615,7 +677,10 @@ pub(crate) fn build_payload(
         },
         "provenance": {
             "method_source": report::METHOD_SOURCE,
-            "catalog": report::CATALOG_ID,
+            "catalog": match &r.ls {
+                LsSource::Flow { .. } => format!("{} + {}", report::CATALOG_ID, ls_dem::CATALOG_ID),
+                _ => report::CATALOG_ID.to_string(),
+            },
             "notes": notes(r, s),
         },
     })
@@ -664,6 +729,7 @@ fn notes(r: &UsleRasterRun, s: &Stats) -> Vec<String> {
         LsSource::Dem { .. } => n.push(format!(
             "LS per P.32/2009 p. 45-46 from slope s (%, ArcGIS Pro Slope, PERCENT_RISE) and slope length L (m, from the user): s <= {LS_THRESHOLD_PCT}% sqrt(L)(0.0138 + 0.00965 s + 0.00138 s^2) (W&S 1978 form, errata E1), s > {LS_THRESHOLD_PCT}% Gregory with L0 = 22.1 m (errata E2); 22% itself uses W&S (owner decision 2026-12-04). P.32/2009 itself recommends the LS nomograph and calls these formulas confusing and not recommended; LS from 1:25,000 or 1:50,000 maps is USLE's largest source of error (p. 47)."
         )),
+        LsSource::Flow { flow, .. } => n.extend(ls_dem::notes(flow, s)),
     }
     if r.solum.is_some() {
         n.push(format!(
@@ -697,7 +763,7 @@ fn notes(r: &UsleRasterRun, s: &Stats) -> Vec<String> {
         n.push(format!(
             "{:.2} ha of grid cells lack at least one factor (NoData or outside the polygons{}) and are left out.",
             missing as f64 * cell_ha,
-            if matches!(r.ls, LsSource::Dem { .. }) {
+            if !matches!(r.ls, LsSource::Raster(_)) {
                 "; ArcGIS Pro Slope gives no value on the outer ring of DEM cells"
             } else {
                 ""

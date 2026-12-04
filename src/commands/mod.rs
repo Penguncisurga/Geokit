@@ -36,6 +36,7 @@ pub mod topo;
 pub mod update;
 pub mod usle;
 pub mod usle_ie;
+pub mod usle_ls_dem;
 pub mod usle_raster;
 pub mod usle_report;
 pub mod water_balance;

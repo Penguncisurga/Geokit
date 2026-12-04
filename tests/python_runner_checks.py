@@ -1940,6 +1940,38 @@ def check_bridge_fingerprint():
     print("[OK] Bridge fingerprint: same FNV-1a vectors as Rust; .esriaddin carries the repo add-in source")
 
 
+def check_usle_ls_flow_golden():
+    """hydro usle LS from flow accumulation: catalog golden cases and the Rust parity values of
+    src/commands/usle_ls_dem.rs. Needs numpy (ArcGIS Pro Python); skipped without it."""
+    try:
+        import numpy as np
+    except ImportError:
+        print("[SKIP] USLE LS flow golden checks: numpy not installed")
+        return
+    src = open(os.path.join(ROOT, "scripts/arcpy_runner.py"), "r", encoding="utf-8").read()
+    start = src.index("def _ls_flow_arrays(")
+    ns = {}
+    exec(src[start:src.index("def _usle_ls_flow(")], ns)
+    spec = {
+        "unit_length_m": 22.13, "unit_sin": 0.0896, "mb_m": 0.4, "mb_n": 1.3, "rill_factor": 1.0,
+        "beta": [3.0, 0.8, 0.56], "s_break_pct": 9.0, "s_low": [10.8, 0.03], "s_high": [16.8, -0.50],
+        "max_length_m": None,
+    }
+    acc = np.array([0.0, 1.0, 4.0, 4.0, 25.0, 0.0])
+    slope = np.array([15.0, 15.0, 15.0, 15.0, 15.0, 0.0])
+    aspect = np.array([0.0, 0.0, 0.0, 45.0, 0.0, -1.0])
+    mb, dg, flat = ns["_ls_flow_arrays"](np, acc, slope, aspect, 8.0, spec)
+    for got, want in zip(dg[:4], (1.992702, 4.247166, 8.676945, 6.934503)):
+        assert abs(got - want) < 1e-5, (got, want)
+    assert abs(mb[4] - 9.578866) < 1e-5, mb[4]  # catalog moore_burch_1986_demnas_8m
+    assert mb[0] == 0.0 and mb[5] == 0.0
+    assert abs(dg[5] - 0.03) < 1e-12 and flat.tolist() == [False] * 5 + [True]
+    capped = dict(spec, max_length_m=100.0)
+    mb_c, _, _ = ns["_ls_flow_arrays"](np, acc, slope, aspect, 8.0, capped)
+    assert abs(mb_c[4] - 7.259423) < 1e-5, mb_c[4]
+    print("[OK] USLE LS flow (Moore & Burch, Desmet & Govers) golden and Rust parity values passed")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -1965,4 +1997,5 @@ if __name__ == "__main__":
     check_pro_sni_layout_specs()
     check_gp_model_param_matching()
     check_bridge_fingerprint()
+    check_usle_ls_flow_golden()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")
