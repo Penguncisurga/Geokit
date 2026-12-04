@@ -72,6 +72,12 @@ pub enum AccuracyCommand {
         /// Optional reference Y coordinate field for 2D horizontal CE90
         #[arg(long)]
         ref_y: Option<String>,
+        /// Map scale denominator for the BIG accuracy class (PerBIG 6/2018 Tabel 1: 1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000)
+        #[arg(long)]
+        scale: Option<u32>,
+        /// Contour interval in metres for the vertical class (default: the Tabel 1 interval of --scale)
+        #[arg(long)]
+        contour_interval: Option<f64>,
         /// Optional report export path (.md, .csv, .html, or .json)
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -126,6 +132,8 @@ pub fn run(cmd: AccuracyCommand) -> Result<()> {
             pred_y,
             ref_x,
             ref_y,
+            scale,
+            contour_interval,
             out,
             json,
         } => run_rmse(
@@ -136,6 +144,7 @@ pub fn run(cmd: AccuracyCommand) -> Result<()> {
             pred_y.as_deref(),
             ref_x.as_deref(),
             ref_y.as_deref(),
+            big_classing(scale, contour_interval)?,
             out.as_deref(),
             json,
         ),
@@ -875,6 +884,147 @@ fn run_matrix(
     Ok(())
 }
 
+/// CE90 = 1.5175 x RMSEr (Perka BIG 15/2014, Lampiran p. 3 and p. 9).
+const BIG_CE90_FACTOR: f64 = 1.5175;
+/// LE90 = 1.6499 x RMSEz as printed in Perka BIG 15/2014, Lampiran p. 3 and p. 9, and used by
+/// its worked example (Tabel B4). The form on p. 11 prints 1,6449, the 95% normal quantile.
+const BIG_LE90_FACTOR: f64 = 1.6499;
+const BIG_LE90_NOTE: &str = "LE90 uses 1.6499 as printed in Perka BIG 15/2014 p. 3 and p. 9; the form on p. 11 prints 1.6449.";
+const BIG_STANDARD: &str = "PerBIG 6/2018 (amending Perka BIG 15/2014)";
+/// PerBIG 6/2018 Tabel 1: map scale denominator and its contour interval in metres.
+const BIG_SCALES: [(u32, f64); 10] = [
+    (1_000_000, 400.0),
+    (500_000, 200.0),
+    (250_000, 100.0),
+    (100_000, 40.0),
+    (50_000, 20.0),
+    (25_000, 10.0),
+    (10_000, 4.0),
+    (5_000, 2.0),
+    (2_500, 1.0),
+    (1_000, 0.4),
+];
+/// PerBIG 6/2018 Tabel 2, horizontal: Kelas 1/2/3 = 0.3/0.6/0.9 mm on the map x scale.
+const BIG_CE90_MM: [f64; 3] = [0.3, 0.6, 0.9];
+/// PerBIG 6/2018 Tabel 2, vertical: Kelas 1 = 0.5 x contour interval, Kelas 2 = 1.5 x Kelas 1,
+/// Kelas 3 = 2 x Kelas 1.
+const BIG_LE90_CI: [f64; 3] = [0.5, 0.75, 1.0];
+const MM_PER_M: f64 = 1000.0;
+
+#[derive(Debug, Clone, Copy)]
+struct BigClassing {
+    scale: u32,
+    contour_m: f64,
+}
+
+/// Validates `--scale` / `--contour-interval`; `None` when no class is asked for.
+fn big_classing(scale: Option<u32>, contour: Option<f64>) -> Result<Option<BigClassing>> {
+    let Some(scale) = scale else {
+        if contour.is_some() {
+            bail!("--contour-interval needs --scale (the BIG accuracy class is defined per map scale).");
+        }
+        return Ok(None);
+    };
+    let Some(&(_, table_ci)) = BIG_SCALES.iter().find(|(s, _)| *s == scale) else {
+        let allowed: Vec<String> = BIG_SCALES.iter().map(|(s, _)| s.to_string()).collect();
+        bail!(
+            "Scale 1:{scale} is not in PerBIG 6/2018 Tabel 1. Allowed --scale values: {}.",
+            allowed.join(", ")
+        );
+    };
+    let contour_m = contour.unwrap_or(table_ci);
+    if !(contour_m.is_finite() && contour_m > 0.0) {
+        bail!("--contour-interval must be a positive number of metres.");
+    }
+    Ok(Some(BigClassing { scale, contour_m }))
+}
+
+fn big_ce90_thresholds(scale: u32) -> [f64; 3] {
+    BIG_CE90_MM.map(|mm| mm * f64::from(scale) / MM_PER_M)
+}
+
+fn big_le90_thresholds(contour_m: f64) -> [f64; 3] {
+    BIG_LE90_CI.map(|k| k * contour_m)
+}
+
+/// The lowest class whose threshold the value does not exceed ("tidak lebih dari").
+fn big_class(value: f64, thresholds: &[f64; 3]) -> Option<u8> {
+    thresholds
+        .iter()
+        .position(|t| value <= *t)
+        .and_then(|i| u8::try_from(i + 1).ok())
+}
+
+/// Two decimals with a decimal comma, as in the statement template of Perka BIG 15/2014 p. 4.
+fn id_decimal(v: f64) -> String {
+    format!("{v:.2}").replace('.', ",")
+}
+
+fn class_text(class: Option<u8>) -> String {
+    class.map_or_else(
+        || "does not meet Kelas 1-3".to_string(),
+        |c| format!("Kelas {c}"),
+    )
+}
+
+/// Adds the PerBIG 6/2018 classes and the p. 4 statement to the result and the Markdown report.
+fn push_big_class(
+    big: BigClassing,
+    ce90: Option<f64>,
+    le90: Option<f64>,
+    result: &mut Map<String, Value>,
+    md: &mut String,
+) {
+    result.insert("big_standard".into(), json!(BIG_STANDARD));
+    result.insert("scale".into(), json!(big.scale));
+    result.insert("contour_interval_m".into(), json!(big.contour_m));
+    md.push_str(&format!(
+        "\n## BIG Accuracy Class: {BIG_STANDARD}\n\n- **Scale:** 1:{}\n- **Contour interval:** {} m\n",
+        big.scale, big.contour_m
+    ));
+    let mut h_class = None;
+    let mut v_class = None;
+    if let Some(ce90) = ce90 {
+        let t = big_ce90_thresholds(big.scale);
+        h_class = big_class(ce90, &t);
+        result.insert("ce90_thresholds_m".into(), json!(t));
+        result.insert("ce90_class".into(), json!(h_class));
+        md.push_str(&format!(
+            "- **Horizontal:** CE90 {ce90:.4} m -> {} (Kelas 1/2/3 <= {:.4} / {:.4} / {:.4} m)\n",
+            class_text(h_class),
+            t[0],
+            t[1],
+            t[2]
+        ));
+    }
+    if let Some(le90) = le90 {
+        let t = big_le90_thresholds(big.contour_m);
+        v_class = big_class(le90, &t);
+        result.insert("le90_thresholds_m".into(), json!(t));
+        result.insert("le90_class".into(), json!(v_class));
+        md.push_str(&format!(
+            "- **Vertical:** LE90 {le90:.4} m -> {} (Kelas 1/2/3 <= {:.4} / {:.4} / {:.4} m)\n",
+            class_text(v_class),
+            t[0],
+            t[1],
+            t[2]
+        ));
+    }
+    let statement = match (ce90, le90, h_class, v_class) {
+        (Some(ce), Some(le), Some(hc), Some(vc)) => Some(format!(
+            "Peta ini memiliki ketelitian horizontal sebesar {} meter dan ketelitian vertikal sebesar {} meter. Kelas ketelitian peta ini adalah ketelitian horizontal kelas {hc} dan ketelitian vertikal kelas {vc}.",
+            id_decimal(ce),
+            id_decimal(le)
+        )),
+        _ => None,
+    };
+    match &statement {
+        Some(text) => md.push_str(&format!("\n**Statement (Perka BIG 15/2014 p. 4):** {text}\n")),
+        None => md.push_str("\nNo statement (Perka BIG 15/2014 p. 4): it needs both CE90 and LE90, each within Kelas 1-3.\n"),
+    }
+    result.insert("statement".into(), json!(statement));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_rmse(
     input: &Path,
@@ -884,6 +1034,7 @@ fn run_rmse(
     pred_y: Option<&str>,
     ref_x: Option<&str>,
     ref_y: Option<&str>,
+    big: Option<BigClassing>,
     out: Option<&Path>,
     as_json: bool,
 ) -> Result<()> {
@@ -896,6 +1047,8 @@ fn run_rmse(
 
     let mut result = Map::new();
     let mut md = String::from("# Continuous Accuracy Report (RMSE / BIG LE90 / CE90)\n\n");
+    let mut le90_value = None;
+    let mut ce90_value = None;
 
     if do_1d {
         let pk = resolve_col(&rows, pred.unwrap())?;
@@ -924,7 +1077,8 @@ fn run_rmse(
         } else {
             0.0
         };
-        let le90 = 1.6449 * rmse;
+        let le90 = BIG_LE90_FACTOR * rmse;
+        le90_value = Some(le90);
 
         result.insert("vertical_n".into(), json!(errs.len()));
         result.insert("bias".into(), json!(bias));
@@ -934,7 +1088,7 @@ fn run_rmse(
         result.insert("r2".into(), json!(r2));
         result.insert("le90".into(), json!(le90));
         md.push_str(&format!(
-            "- **1D/Vertical Samples:** {}\n- **Bias (Mean Error):** {bias:.4}\n- **MAE:** {mae:.4}\n- **RMSE:** {rmse:.4}\n- **$R^2$:** {r2:.4}\n- **LE90 ($1.6449 \\times \\text{{RMSE}}$):** {le90:.4}\n\n",
+            "- **1D/Vertical Samples:** {}\n- **Bias (Mean Error):** {bias:.4}\n- **MAE:** {mae:.4}\n- **RMSE:** {rmse:.4}\n- **$R^2$:** {r2:.4}\n- **LE90 ($1.6499 \\times \\text{{RMSE}}$):** {le90:.4}\n\n{BIG_LE90_NOTE}\n\n",
             errs.len()
         ));
     }
@@ -964,7 +1118,8 @@ fn run_rmse(
         let rmse_x = (dxs.iter().map(|d| d * d).sum::<f64>() / n).sqrt();
         let rmse_y = (dys.iter().map(|d| d * d).sum::<f64>() / n).sqrt();
         let rmse_r = (rmse_x * rmse_x + rmse_y * rmse_y).sqrt();
-        let ce90 = 1.5175 * rmse_r;
+        let ce90 = BIG_CE90_FACTOR * rmse_r;
+        ce90_value = Some(ce90);
         result.insert("horizontal_n".into(), json!(dxs.len()));
         result.insert("rmse_x".into(), json!(rmse_x));
         result.insert("rmse_y".into(), json!(rmse_y));
@@ -974,6 +1129,10 @@ fn run_rmse(
             "- **2D/Horizontal Samples:** {}\n- **RMSE_X / RMSE_Y:** {rmse_x:.4} / {rmse_y:.4}\n- **RMSE_r:** {rmse_r:.4}\n- **CE90 ($1.5175 \\times \\text{{RMSE}}_r$):** {ce90:.4}\n",
             dxs.len()
         ));
+    }
+
+    if let Some(big) = big {
+        push_big_class(big, ce90_value, le90_value, &mut result, &mut md);
     }
 
     if let Some(out_path) = out {
@@ -1172,7 +1331,7 @@ mod tests {
         assert_eq!(mv["overall_accuracy_pct"], 75.0);
         assert!((mv["kappa"].as_f64().unwrap() - 0.5).abs() < 1e-4);
 
-        // 2. RMSE: errors [+1, -1, +1, -1] -> bias=0, mae=1, rmse=1, le90=1.6449
+        // 2. RMSE: errors [+1, -1, +1, -1] -> bias=0, mae=1, rmse=1, le90=1.6499
         let rcsv = dir.path().join("rmse.csv");
         fs::write(&rcsv, "PRED_Z,REF_Z\n11,10\n19,20\n31,30\n39,40\n").unwrap();
         let rjson = dir.path().join("rmse.json");
@@ -1184,13 +1343,15 @@ mod tests {
             None,
             None,
             None,
+            None,
             Some(&rjson),
             true,
         )
         .unwrap();
         let rv: Value = serde_json::from_str(&fs::read_to_string(&rjson).unwrap()).unwrap();
         assert!((rv["rmse"].as_f64().unwrap() - 1.0).abs() < 1e-6);
-        assert!((rv["le90"].as_f64().unwrap() - 1.6449).abs() < 1e-4);
+        assert!((rv["le90"].as_f64().unwrap() - 1.6499).abs() < 1e-4);
+        assert!(rv.get("le90_class").is_none(), "no class without --scale");
 
         // 3. ROC: perfect ranking -> AUC == 1.0
         let roccsv = dir.path().join("roc.csv");
@@ -1199,6 +1360,143 @@ mod tests {
         run_roc(&roccsv, "SCORE", "LABEL", "1", Some(&rocjson), true).unwrap();
         let rcv: Value = serde_json::from_str(&fs::read_to_string(&rocjson).unwrap()).unwrap();
         assert!((rcv["auc"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+    }
+
+    /// PerBIG 6/2018 Tabel 1, read from the regulation: (scale, contour interval, CE90 K1-K3, LE90 K1-K3).
+    /// At 1:2.500 Tabel 1 prints Kelas 3 CE90 as 2,3; Tabel 2 gives 0.9 mm x 2.500 = 2.25 (owner decision).
+    #[test]
+    fn test_big_thresholds_match_perbig_6_2018_tabel_1() {
+        let tabel_1: [(u32, f64, [f64; 3], [f64; 3]); 10] = [
+            (
+                1_000_000,
+                400.0,
+                [300.0, 600.0, 900.0],
+                [200.0, 300.0, 400.0],
+            ),
+            (500_000, 200.0, [150.0, 300.0, 450.0], [100.0, 150.0, 200.0]),
+            (250_000, 100.0, [75.0, 150.0, 225.0], [50.0, 75.0, 100.0]),
+            (100_000, 40.0, [30.0, 60.0, 90.0], [20.0, 30.0, 40.0]),
+            (50_000, 20.0, [15.0, 30.0, 45.0], [10.0, 15.0, 20.0]),
+            (25_000, 10.0, [7.5, 15.0, 22.5], [5.0, 7.5, 10.0]),
+            (10_000, 4.0, [3.0, 6.0, 9.0], [2.0, 3.0, 4.0]),
+            (5_000, 2.0, [1.5, 3.0, 4.5], [1.0, 1.5, 2.0]),
+            (2_500, 1.0, [0.75, 1.5, 2.25], [0.5, 0.75, 1.0]),
+            (1_000, 0.4, [0.3, 0.6, 0.9], [0.2, 0.3, 0.4]),
+        ];
+        for (scale, ci, ce, le) in tabel_1 {
+            let big = big_classing(Some(scale), None).unwrap().unwrap();
+            assert!((big.contour_m - ci).abs() < 1e-12, "{scale}");
+            for (got, want) in big_ce90_thresholds(scale).iter().zip(ce) {
+                assert!((got - want).abs() < 1e-9, "CE90 {scale}: {got} vs {want}");
+            }
+            for (got, want) in big_le90_thresholds(ci).iter().zip(le) {
+                assert!((got - want).abs() < 1e-9, "LE90 {scale}: {got} vs {want}");
+            }
+        }
+        assert!(big_classing(Some(20_000), None).is_err());
+        assert!(big_classing(None, Some(5.0)).is_err());
+        assert!(big_classing(Some(25_000), Some(0.0)).is_err());
+        assert_eq!(
+            big_classing(Some(25_000), Some(12.5))
+                .unwrap()
+                .unwrap()
+                .contour_m,
+            12.5
+        );
+        assert_eq!(
+            big_class(1.5, &[1.5, 3.0, 4.5]),
+            Some(1),
+            "on the threshold stays in the class"
+        );
+        assert_eq!(big_class(4.51, &[1.5, 3.0, 4.5]), None);
+        assert_eq!(id_decimal(1.4123), "1,41");
+    }
+
+    /// Perka BIG 15/2014 worked examples (1:5.000, 10 points). B2/B4 reproduce the printed results;
+    /// B1/B3 are recomputed here because the printed RMSE (0.81, 1.74) does not follow from their
+    /// own tables (true RMSEr 0.9307 and 1.1804). Classes are under the PerBIG 6/2018 thresholds.
+    #[test]
+    fn test_big_class_perka_15_2014_worked_examples() {
+        let dir = tempdir().unwrap();
+        let b1: [(f64, f64); 10] = [
+            (0.0847, 0.4445),
+            (0.0126, 0.8183),
+            (-0.0529, -1.4287),
+            (0.3905, 0.7609),
+            (0.6214, 0.6432),
+            (0.4115, -0.7153),
+            (0.3179, 0.5793),
+            (0.4270, 0.9039),
+            (-0.2183, 1.1794),
+            (0.5557, -0.5892),
+        ];
+        let b3: [(f64, f64); 10] = [
+            (0.0847, 0.4445),
+            (0.0126, 0.8183),
+            (-0.0529, -1.4287),
+            (0.3905, 0.7609),
+            (0.6214, 0.6432),
+            (-0.3399, -1.8624),
+            (0.3179, 0.5793),
+            (0.4270, 0.9039),
+            (-0.2183, 1.1794),
+            (0.8750, 1.5031),
+        ];
+        let b2 = [
+            -0.13, -0.05, -0.11, 0.73, -0.42, 1.18, -0.26, 1.25, -0.92, 0.49,
+        ];
+        let b4 = [-1.77, -1.8, 1.7, 1.18, 1.54, 1.24, -1.23, 1.25, -1.91, 1.48];
+        let big = big_classing(Some(5_000), None).unwrap();
+        let run = |name: &str, h: &[(f64, f64); 10], v: &[f64; 10]| -> Value {
+            let mut csv = String::from("PX,PY,RX,RY,PZ,RZ\n");
+            for ((dx, dy), dz) in h.iter().zip(v) {
+                csv.push_str(&format!("{dx},{dy},0,0,{dz},0\n"));
+            }
+            let input = dir.path().join(format!("{name}.csv"));
+            let out = dir.path().join(format!("{name}.json"));
+            fs::write(&input, csv).unwrap();
+            run_rmse(
+                &input,
+                Some("PZ"),
+                Some("RZ"),
+                Some("PX"),
+                Some("PY"),
+                Some("RX"),
+                Some("RY"),
+                big,
+                Some(&out),
+                true,
+            )
+            .unwrap();
+            serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap()
+        };
+        let pass = run("b1b2", &b1, &b2);
+        assert!((pass["ce90"].as_f64().unwrap() - 1.4123).abs() < 1e-3);
+        assert!(
+            (pass["le90"].as_f64().unwrap() - 1.149).abs() < 1e-3,
+            "Tabel B2 prints 1.15"
+        );
+        assert_eq!(pass["ce90_class"], 1);
+        assert_eq!(pass["le90_class"], 2);
+        assert_eq!(
+            pass["statement"],
+            "Peta ini memiliki ketelitian horizontal sebesar 1,41 meter dan ketelitian vertikal sebesar 1,15 meter. Kelas ketelitian peta ini adalah ketelitian horizontal kelas 1 dan ketelitian vertikal kelas 2."
+        );
+        let fail = run("b3b4", &b3, &b4);
+        assert!((fail["ce90"].as_f64().unwrap() - 1.7912).abs() < 1e-3);
+        let le90 = fail["le90"].as_f64().unwrap();
+        assert_eq!(
+            format!("{le90:.2}"),
+            "2.53",
+            "Tabel B4 prints 2.53 (1.6449 would give 2.52)"
+        );
+        assert_eq!(fail["ce90_class"], 2);
+        assert!(
+            fail["le90_class"].is_null(),
+            "2.53 m is above Kelas 3 (2.0 m) at 1:5.000"
+        );
+        assert!(fail["statement"].is_null());
+        assert_eq!(fail["scale"], 5000);
     }
 
     #[test]

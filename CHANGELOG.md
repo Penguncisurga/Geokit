@@ -4,6 +4,14 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **BIG Map Accuracy Class in `geokit accuracy rmse` (PerBIG 6/2018)**: `--scale <N>` gives the horizontal and vertical accuracy class of a base map from its check points, by the thresholds of Peraturan BIG 6/2018, which amends Perka BIG 15/2014: CE90 within 0.3 / 0.6 / 0.9 mm x scale for Kelas 1 / 2 / 3, LE90 within 0.5 x contour interval, 1.5x and 2x that. A value on a threshold stays in that class. Only the 10 scales of Tabel 1 (1:1.000 to 1:1.000.000) are accepted; the contour interval is the Tabel 1 interval of that scale unless `--contour-interval` gives another. At 1:2.500, Kelas 3 CE90 is 2.25 m as Tabel 2 gives it (Tabel 1 prints 2,3). The JSON adds `big_standard`, `scale`, `contour_interval_m`, `ce90_class`, `le90_class` (null when no class is met) and the thresholds; when both CE90 and LE90 meet a class, `statement` holds the sentence Perka BIG 15/2014 p. 4 asks for on the map and its metadata. The regulation sets no minimum number of check points, so GeoKit gives no count warning. MCP: `geokit_accuracy` gains `scale` and `contour_interval`.
+
+### Changed
+- **`geokit accuracy rmse` LE90 Uses 1.6499**: LE90 is now 1.6499 x RMSEz, as printed in Perka BIG 15/2014 p. 3 and p. 9 and used in its worked example (Tabel B4: 2.53); it was 1.6449, the factor on the p. 11 form and the 95% normal quantile. LE90 values are about 0.3% higher than before. The report notes the two printed factors.
+
 ## [3.0.0] - 2026-12-04
 
 ### Added
