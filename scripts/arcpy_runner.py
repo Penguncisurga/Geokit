@@ -3759,6 +3759,25 @@ def _usle_subbasins(spec, a_path, work, cell_w):
     ]
 
 
+def _usle_aoi(aoi, work, cell_w):
+    """AOI polygons on the grid (the caller sets the environment): raster with data inside."""
+    if not aoi:
+        return None
+    d = arcpy.Describe(aoi)
+    if getattr(d, "shapeType", "") != "Polygon":
+        raise ValueError(f"--aoi {aoi} must be a polygon layer.")
+    out = os.path.join(work, "aoi.tif")
+    arcpy.conversion.PolygonToRaster(aoi, d.OIDFieldName, out, "CELL_CENTER", "", cell_w)
+    return out
+
+
+def _inside(mask, r):
+    """`r` inside the AOI (NoData outside), or `r` itself without an AOI."""
+    from arcpy.sa import Con, IsNull, Raster
+
+    return r if mask is None else Con(IsNull(Raster(mask)) == 0, r)
+
+
 def cmd_hydro_usle_compute(payload):
     """hydro usle raster mode, step 1: A = R x K x LS x C x P per cell on the DEM/LS grid, erosion
     class and TBE in the work folder, and the counts and sums GeoKit needs for the report."""
@@ -3782,6 +3801,7 @@ def cmd_hydro_usle_compute(payload):
     ranges = {}
     try:
         with arcpy.EnvManager(snapRaster=grid, extent=grid, cellSize=grid, outputCoordinateSystem=sr):
+            mask = _usle_aoi(payload.get("aoi"), work, cell_w)
             facs = {}
             for name in ("R", "K", "C", "P", "SOLUM"):
                 spec = payload["factors"].get(name)
@@ -3789,6 +3809,9 @@ def cmd_hydro_usle_compute(payload):
                     facs[name] = _usle_factor(name, spec, work, cell_w)
             if "dem" in grid_spec:
                 ls_path, length = _usle_ls(grid, payload["ls_p32"], work, cell_w)
+                if mask is not None:
+                    _inside(mask, Raster(ls_path)).save(os.path.join(work, "ls_aoi.tif"))
+                    ls_path = os.path.join(work, "ls_aoi.tif")
                 work_out["ls"] = ls_path
                 if not isinstance(length, float):
                     facs["L"] = length
@@ -3801,9 +3824,13 @@ def cmd_hydro_usle_compute(payload):
                 facs["LS"] = ls
             for name, f in facs.items():
                 if not isinstance(f, float):
+                    # Ranges inside the AOI only: values outside it are never used.
+                    if mask is not None:
+                        f = _inside(mask, f)
+                        f.save(os.path.join(work, f"range_{name.lower()}.tif"))
                     arcpy.management.CalculateStatistics(f)
                     ranges[name] = [_props_float(f, "MINIMUM"), _props_float(f, "MAXIMUM")]
-            a = facs["R"] * facs["K"] * ls * facs["C"] * facs["P"]
+            a = _inside(mask, facs["R"] * facs["K"] * ls * facs["C"] * facs["P"])
             a.save(work_out["a"])
             cls = _usle_class(Raster(work_out["a"]), payload["class_breaks"])
             cls.save(work_out["class"])
@@ -3812,7 +3839,7 @@ def cmd_hydro_usle_compute(payload):
             else:
                 del work_out["tbe"]
             null_path = os.path.join(work, "grid_null.tif")
-            IsNull(grid).save(null_path)
+            _inside(mask, IsNull(grid)).save(null_path)
             grid_cells = _value_counts(null_path).get("0", 0)
             rows = _zonal_rows(work_out["class"], work_out["a"], os.path.join(work, "class_stats.dbf"))
             subs = None

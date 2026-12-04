@@ -107,6 +107,7 @@ pub struct UsleRasterRun {
     pub p: Factor,
     pub solum: Option<Factor>,
     pub subbasins: Option<(PathBuf, String)>,
+    pub aoi: Option<PathBuf>,
     pub sdr: Option<SdrMethod>,
     pub bulk_density: f64,
     pub raster_out: Option<PathBuf>,
@@ -132,6 +133,7 @@ pub struct RasterArgs {
     pub solum: (Option<String>, Option<String>),
     pub ls_field: Option<String>,
     pub subbasins: Option<(PathBuf, String)>,
+    pub aoi: Option<PathBuf>,
     pub sdr: Option<SdrMethod>,
     pub bulk_density: f64,
     pub raster_out: Option<PathBuf>,
@@ -188,6 +190,7 @@ pub fn from_args(a: RasterArgs) -> Result<UsleRasterRun> {
         p: required_factor(a.p, "p")?,
         solum,
         subbasins: a.subbasins,
+        aoi: a.aoi,
         sdr: a.sdr,
         bulk_density: a.bulk_density,
         raster_out: a.raster_out,
@@ -249,6 +252,9 @@ fn input_paths(r: &UsleRasterRun) -> Vec<&Path> {
     }];
     v.extend(factors(r).iter().filter_map(|(_, f)| f.path()));
     if let Some((p, _)) = &r.subbasins {
+        v.push(p);
+    }
+    if let Some(p) = &r.aoi {
         v.push(p);
     }
     if let RRaster::Csv(RSource::Csv { path, .. }) = &r.r {
@@ -344,6 +350,7 @@ pub(crate) fn compute_payload(
         "solum_rules": [[">", 90.0, 0], [">=", 60.0, 1], [">=", 30.0, 2]],
         "solum_default_row": 3,
         "tbe_matrix": tbe_matrix_codes(),
+        "aoi": r.aoi.as_deref().map(crate::engine::abs_string),
         "subbasins": r.subbasins.as_ref().map(|(p, f)| json!({ "polygons": crate::engine::abs_string(p), "field": f })),
         "work_dir": work.display().to_string(),
         "result_json": result_json.display().to_string(),
@@ -487,7 +494,12 @@ pub(crate) fn build_payload(
                 }
             }
             None => {
-                groups.insert("(whole grid)".into(), (area, erosion));
+                let label = if r.aoi.is_some() {
+                    "(AOI)"
+                } else {
+                    "(whole grid)"
+                };
+                groups.insert(label.into(), (area, erosion));
             }
         }
         report::sediment_table(&groups, method, r.bulk_density)
@@ -515,6 +527,7 @@ pub(crate) fn build_payload(
         "raster": {
             "grid": grid_path(r).display().to_string(),
             "cell_size_m": format!("{} x {}", s.cell_w, s.cell_h),
+            "aoi": r.aoi.as_ref().map(|p| p.display().to_string()),
             "grid_cells": s.grid_cells,
             "cells_with_a": s.a_cells,
             "factors": Value::Object(factors_info),
@@ -564,6 +577,9 @@ fn notes(r: &UsleRasterRun, s: &Stats) -> Vec<String> {
             ));
         }
     }
+    if r.aoi.is_some() {
+        n.push("Only cells inside --aoi (by cell centre) are computed; areas, classes and sediment yield are within it.".into());
+    }
     let missing = s.grid_cells.saturating_sub(s.a_cells);
     if missing > 0 {
         n.push(format!(
@@ -607,6 +623,7 @@ mod tests {
             p: Factor::Value(1.0),
             solum: Some(Factor::Value(100.0)),
             subbasins: None,
+            aoi: None,
             sdr: Some(SdrMethod::Vanoni),
             bulk_density: 1.2,
             raster_out: None,
@@ -703,6 +720,23 @@ mod tests {
         assert!(report::render_csv(&p)
             .starts_with("GROUP,CLASS,AREA_HA,AREA_PCT\nerosion_class,I,4.0,40.0\n"));
         assert!(report::render_markdown(&p).contains("## Raster"));
+    }
+
+    #[test]
+    fn aoi_is_noted_and_sent_to_the_runner() {
+        let mut r = run_cfg();
+        r.aoi = Some("das.shp".into());
+        let p = build_payload(&r, &stats(), json!({"source": "value"}), None);
+        let notes = p["provenance"]["notes"].to_string();
+        assert!(notes.contains("inside --aoi"), "{notes}");
+        assert_eq!(p["sediment"]["subbasins"][0]["subbasin"], "(AOI)");
+        assert_eq!(p["raster"]["aoi"], "das.shp");
+        assert_eq!(
+            compute_payload(&r, None, Path::new("w"), Path::new("w/s.json"))["aoi"]
+                .as_str()
+                .map(|v| v.ends_with("das.shp")),
+            Some(true)
+        );
     }
 
     #[test]

@@ -245,6 +245,9 @@ pub struct UsleArgs {
     /// Raster mode: sub-catchment polygons (with --subbasin-field)
     #[arg(long, requires = "subbasin_field")]
     subbasins: Option<PathBuf>,
+    /// Raster mode: compute only inside these polygons (e.g. the catchment boundary)
+    #[arg(long)]
+    aoi: Option<PathBuf>,
     /// Raster mode: folder for usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif (with --solum) and ls.tif (with --dem)
     #[arg(long)]
     raster_out: Option<PathBuf>,
@@ -623,6 +626,7 @@ fn run_usle(
         solum_field,
         subbasin_field,
         subbasins,
+        aoi,
         raster_out,
         id_field,
         sdr,
@@ -655,6 +659,7 @@ fn run_usle(
             solum: (solum, solum_field),
             ls_field,
             subbasins: subbasins.zip(subbasin_field),
+            aoi,
             sdr,
             bulk_density,
             raster_out,
@@ -667,9 +672,10 @@ fn run_usle(
     };
     if [&k, &c, &p, &solum].iter().any(|v| v.is_some())
         || subbasins.is_some()
+        || aoi.is_some()
         || raster_out.is_some()
     {
-        bail!("--k, --c, --p, --solum, --subbasins and --raster-out are for the raster mode (--dem or --ls); for land units give the *-field attributes.");
+        bail!("--k, --c, --p, --solum, --subbasins, --aoi and --raster-out are for the raster mode (--dem or --ls); for land units give the *-field attributes.");
     }
     let need = |v: Option<String>, flag: &str| {
         v.with_context(|| format!("Land units need --{flag} (the attribute name)."))

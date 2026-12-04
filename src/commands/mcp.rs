@@ -515,7 +515,7 @@ fn tool_definitions() -> Value {
                     "threshold": { "type": "integer", "description": "Stream accumulation threshold (for delineate)" },
                     "pour_point": { "type": "string", "description": "Optional outlet point shapefile (for delineate)" },
                     "levels": { "type": "string", "description": "Comma-separated water-level scenarios in meters e.g. '0.5,1.0,1.5' (for flood-inundation)" },
-                    "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation)" },
+                    "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation); raster usle: compute only inside these polygons" },
                     "polygons": { "type": "boolean", "description": "Export dissolved flood polygons with AREA_HA (default: true, for flood-inundation)" },
                     "table": { "type": "string", "description": "Optional summary report path (.md/.csv/.json, for flood-inundation)" },
                     "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
@@ -1760,6 +1760,7 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 "ls",
                 "slope_length_field",
                 "subbasins",
+                "aoi",
                 "raster_out",
                 "r_field",
                 "r_csv",
