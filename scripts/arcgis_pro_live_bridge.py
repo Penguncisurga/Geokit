@@ -236,6 +236,12 @@ def _frames_for(lyt, m):
     return [f for f in lyt.listElements("MAPFRAME_ELEMENT") if getattr(f, "map", None) is not None and f.map.name == m.name]
 
 
+# Name prefix of the layouts built by geokit_pro_layout.py (its LAYOUT_PREFIX + " - ").
+PERKABIG_LAYOUT_PREFIX = "GeoKit PerKaBIG - "
+# Layouts imported by geokit_pro_layout_esri.py: "GeoKit Esri - <template> - <map>".
+ESRI_LAYOUT_PREFIX = "GeoKit Esri - "
+
+
 def _target_map(aprx, req):
     """The map a request works on: --map by name, else the active map, else the map of the only
     map frame of the active layout. Never a guess: an unrelated map would be edited silently."""
@@ -252,6 +258,18 @@ def _target_map(aprx, req):
     maps = {f.map.name: f.map for f in frames if getattr(f, "map", None) is not None}
     if len(maps) == 1:
         return next(iter(maps.values()))
+    # A GeoKit PerKaBIG layout ("GeoKit PerKaBIG - <map>") also frames its inset maps: its main
+    # map is the one in its name, so it can be rebuilt from its own view.
+    av_name = getattr(av, "name", "") or ""
+    if av_name.startswith(PERKABIG_LAYOUT_PREFIX):
+        named = _named(aprx.listMaps(), av_name[len(PERKABIG_LAYOUT_PREFIX):])
+        if named is not None:
+            return named
+    # A GeoKit Esri layout also frames the template's overview basemap (template names hold no " - ").
+    if av_name.startswith(ESRI_LAYOUT_PREFIX) and " - " in av_name[len(ESRI_LAYOUT_PREFIX):]:
+        named = _named(aprx.listMaps(), av_name[len(ESRI_LAYOUT_PREFIX):].split(" - ", 1)[1])
+        if named is not None:
+            return named
     raise RuntimeError("No active map: open a map view in ArcGIS Pro or pass --map <name>.")
 
 
@@ -386,6 +404,54 @@ def _style_class_symbol(symbol, rgb, shape, req):
     if shape in ("Point", "Multipoint"):
         symbol.size = float(req.get("size") or 7.0)
     symbol.outlineWidth = float(req.get("outline_width") or 0.0)
+
+
+def _load_layout_module(module="geokit_pro_layout"):
+    """<module>.py next to this file, read fresh on every call so a reinstall applies without
+    restarting the bridge. Started with exec() in the Python window there is no __file__: then the
+    default install folder is used."""
+    import importlib.util
+    here = globals().get("__file__")
+    folder = os.path.dirname(os.path.abspath(here)) if here else os.path.join(
+        os.path.expanduser("~"), ".geokit", "pro")
+    path = os.path.join(folder, module + ".py")
+    if not os.path.exists(path):
+        return None
+    spec = importlib.util.spec_from_file_location(module, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _layout_opts(aprx, m, req):
+    """Request values for a layout generator, plus the zoom layer object or the extent of the
+    map's active view. Raises when --zoom-layer names no layer."""
+    opts = dict(req)
+    zoom = req.get("zoom_layer")
+    if zoom:
+        lyr = _find_layer(m, zoom)
+        if lyr is None:
+            raise RuntimeError("Layer not found: %s" % zoom)
+        opts["zoom_layer_obj"] = lyr
+    else:
+        mv = aprx.activeView
+        if type(mv).__name__ == "MapView" and mv.map.name == m.name:
+            e = mv.camera.getExtent()
+            opts["view_extent"] = (e.XMin, e.YMin, e.XMax, e.YMax)
+    opts["hide_legend"] = [n.strip() for n in str(req.get("hide_legend") or "").split(",") if n.strip()]
+    return opts
+
+
+def _generated_layout(aprx, m, req, module, build):
+    lay = _load_layout_module(module)
+    if lay is None:
+        return {"ok": False, "error": "%s.py is missing next to the bridge: "
+                                      "run `geokit live install-pro-bridge` again." % module}
+    try:
+        opts = _layout_opts(aprx, m, req)
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}
+    return getattr(lay, build)(arcpy, aprx, m, opts)
 
 
 def _find_layer_exact(m, name):
@@ -958,11 +1024,11 @@ def _handle_request(req):
         return {"ok": True, "cleared": "all"}
 
     if action == "layout_update":
-        if (req.get("template") or "").lower() == "perkabig":
-            return {
-                "ok": False,
-                "error": "Automated 7-section PerKaBIG layout template generation is currently supported in the ArcMap 10.x Add-In; in ArcGIS Pro, open a Layout template first and use `layout_update` to update text elements (title/region/subtitle/source/author/edition/note).",
-            }
+        template = (req.get("template") or "").lower()
+        if template == "perkabig":
+            return _generated_layout(aprx, m, req, "geokit_pro_layout", "build_perkabig_layout")
+        if template == "esri":
+            return _generated_layout(aprx, m, req, "geokit_pro_layout_esri", "build_esri_layout")
         lyt = _target_layout(aprx, m, req, need_map=False)
         key_map = {
             "title": ("lbl_judul", "title", "judul"),
