@@ -22,7 +22,9 @@ PAPER_LABELS = {
     "a1": "A1 Landscape (84.1 x 59.4 cm)",
     "a0": "A0 Landscape (118.9 x 84.1 cm)",
 }
-STD_SCALES = [5000, 10000, 25000, 50000, 75000, 100000, 125000, 150000, 200000, 250000,
+# 1:2.500, 1:5.000 and 1:10.000 are the PerKaBIG 3/2016 scales (Lampiran I Tabel 1-2); the rest
+# are GeoKit's own steps for maps outside the regulation.
+STD_SCALES = [2500, 5000, 10000, 25000, 50000, 75000, 100000, 125000, 150000, 200000, 250000,
               300000, 350000, 400000, 500000, 750000, 1000000]
 LAYOUT_PREFIX = "GeoKit PerKaBIG"
 INSET_DIAGRAM = "GeoKit - Diagram Lokasi"
@@ -102,17 +104,23 @@ def scale_text(scale):
     return "SKALA 1 : %s" % "{:,}".format(int(round(scale))).replace(",", ".") if scale else "SKALA 1 : -"
 
 
+def is_utm(sr_name):
+    up = (sr_name or "").replace("_", " ").upper()
+    return "UTM" in up and "ZONE" in up
+
+
 def projection_text(sr_name, datum_name, grid_mode):
-    """Section 4 rows (label, value) from the map's spatial reference."""
+    """Section 4 rows (label, value) from the map's spatial reference. A metric grid on a CRS
+    that is not UTM is labelled "Grid Proyeksi", not UTM (owner decision 2026-12-04)."""
     name = (sr_name or "").replace("_", " ").strip()
-    up = name.upper()
-    if "UTM" in up and "ZONE" in up:
-        proj = "UTM Zona " + up.split("ZONE")[-1].strip()
+    if is_utm(sr_name):
+        proj = "UTM Zona " + name.upper().split("ZONE")[-1].strip()
     else:
         proj = name or "-"
     datum = (datum_name or "").replace("D_", "", 1).replace("_", " ").strip() or "-"
-    grid = {"dual": "Grid UTM & Gratikul Geografi", "dms": "Gratikul Geografi (DMS)",
-            "none": "-"}.get(grid_mode, "Grid UTM (Meter)")
+    metric = "Grid UTM" if is_utm(sr_name) else "Grid Proyeksi"
+    grid = {"dual": metric + " & Gratikul Geografi", "dms": "Gratikul Geografi (DMS)",
+            "none": "-"}.get(grid_mode, metric + " (Meter)")
     return [("Proyeksi", proj), ("Sistem Grid", grid), ("Datum Horizontal", datum)]
 
 
@@ -186,6 +194,15 @@ def fit_extent_to_frame(ext, frame_w, frame_h):
 
 def frame_scale(ext_w_m, frame_w_cm):
     return ext_w_m / (frame_w_cm / 100.0)
+
+
+def scale_props(obj, names, factor):
+    """Multiply the set numeric attributes `names` of a CIM object by the paper factor: the Pro
+    styles size legends and scale bars for A4, so larger paper needs them grown to match."""
+    for n in names:
+        v = getattr(obj, n, None)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            setattr(obj, n, v * factor)
 
 
 # --------------------------------------------------------------------------- CIM helpers
@@ -382,6 +399,11 @@ def _scale_bar(page, mf, scale, x1, x2, y_bot, y_top):
     d.unitLabel = "m" if use_m else "km"
     d.division, d.divisions, d.subdivisions, d.divisionsBeforeZero = div, 2, 2, 0
     d.fittingStrategy = "AdjustFrame"
+    scale_props(d, ("barHeight", "divisionMarkHeight", "subdivisionMarkHeight", "midpointMarkHeight",
+                    "labelGap", "unitLabelGap"), s)
+    for ref in (d.labelSymbol, d.unitLabelSymbol):
+        if ref is not None and ref.symbol is not None:
+            scale_props(ref.symbol, ("height",), s)
     sb.setDefinition(d)
     sb.elementPositionX = (x1 + x2) / 2.0 - sb.elementWidth / 2.0
     page.text((x1 + x2) / 2.0, y_top - 0.24 * s, scale_text(scale), 9.6, "skala_angka", bold=True,
@@ -431,12 +453,16 @@ def _style_legend(page, leg):
                 sym.renderer.label = lyr.name
                 lyr.symbology = sym
     d = leg.getDefinition("V3")
+    scale_props(d, ("labelWidth", "descriptionWidth", "defaultPatchWidth", "defaultPatchHeight",
+                    "classGap", "groupGap", "groupLayerNameGap", "headingGap", "horizontalItemGap",
+                    "itemGap", "layerNameGap", "patchGap", "textGap", "titleGap", "minFontSize"), s)
     _set_text_symbol(d.titleSymbol, 8.6 * s, True)
     d.titleSymbol.symbol.horizontalAlignment = "Left"
     for item in d.items:
         show_name, show_labels = legend_item_style(kinds.get(item.name, ""))
         item.showLayerName, item.showLabels, item.showHeading = show_name, show_labels, False
         item.showGroupLayerName = False
+        scale_props(item, ("patchWidth", "patchHeight", "classIndent", "headingIndent", "layerNameIndent"), s)
         _set_text_symbol(item.layerNameSymbol, 7.4 * s, True)
         _set_text_symbol(item.labelSymbol, 7.0 * s, False)
     leg.setDefinition(d)
@@ -662,6 +688,9 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
     if grid_mode in ("utm", "dual") and getattr(sr, "type", "") != "Projected":
         warnings.append("Map is not in a projected CRS: UTM grid replaced by a DMS graticule.")
         grid_mode = "dms"
+    if grid_mode in ("utm", "dual") and not is_utm(sr.name):
+        warnings.append("PerKaBIG 3/2016 uses UTM; the map CRS is %s, so the grid shows its projected "
+                        "metres and is labelled 'Grid Proyeksi', not UTM." % sr.name)
     if opts.get("logo"):
         warnings.append("--logo is not supported by the ArcGIS Pro generator yet; the logo was left out.")
     g = page_geometry(paper, grid_mode)

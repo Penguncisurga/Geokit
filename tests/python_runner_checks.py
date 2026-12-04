@@ -1630,6 +1630,22 @@ def check_pro_perkabig_layout_pure_helpers():
 
     assert lay.projection_text("WGS_1984_UTM_Zone_49S", "D_WGS_1984", "utm") == [
         ("Proyeksi", "UTM Zona 49S"), ("Sistem Grid", "Grid UTM (Meter)"), ("Datum Horizontal", "WGS 1984")]
+    # PerKaBIG 3/2016 Tabel 1-2: 1:2.500 is an official scale (village <= 10 km2 on A1/A0).
+    assert lay.STD_SCALES[0] == 2500 and lay.snap_scale(2167) == 2500 and lay.snap_scale(2600) == 5000
+    # A grid on a CRS that is not UTM is not called UTM (owner decision 2026-12-04).
+    assert lay.is_utm("WGS_1984_UTM_Zone_49S") and not lay.is_utm("WGS_1984_Web_Mercator_Auxiliary_Sphere")
+    assert lay.projection_text("WGS_1984_Web_Mercator_Auxiliary_Sphere", "D_WGS_1984", "utm")[1] == (
+        "Sistem Grid", "Grid Proyeksi (Meter)")
+    assert lay.projection_text("WGS_1984_Web_Mercator_Auxiliary_Sphere", "D_WGS_1984", "dual")[1] == (
+        "Sistem Grid", "Grid Proyeksi & Gratikul Geografi")
+
+    # Legend and scale bar sizes from the A4 style grow with the paper factor; unset values stay unset.
+    class _Cim(object):
+        pass
+    o = _Cim()
+    o.labelWidth, o.itemGap, o.patchGap = 72.0, 5.0, None
+    lay.scale_props(o, ("labelWidth", "itemGap", "patchGap", "missing"), 4.0)
+    assert (o.labelWidth, o.itemGap, o.patchGap) == (288.0, 20.0, None) and not hasattr(o, "missing")
 
     # Extent fitting keeps the center and only grows to the frame's aspect.
     ext = lay.fit_extent_to_frame((0.0, 0.0, 100.0, 100.0), 20.0, 10.0)
