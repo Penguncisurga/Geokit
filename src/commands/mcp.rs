@@ -807,7 +807,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_accuracy",
-            "description": "Scientific map accuracy assessment (100% Native Rust, no ArcGIS required): generate Stratified Random validation samples (.shp/.kml/.geojson/.csv) OR compute Confusion Matrix + Kappa + F1, continuous RMSE/MAE/Bias/R2/BIG LE90/CE90, and ROC-AUC + Youden's J.",
+            "description": "Scientific map accuracy assessment (100% Native Rust, no ArcGIS required): generate Stratified Random validation samples (.shp/.kml/.geojson/.csv) OR compute Confusion Matrix + Kappa + F1, continuous RMSE/MAE/Bias/R2/BIG LE90/CE90 with the PerBIG 6/2018 accuracy class for a map scale, and ROC-AUC + Youden's J.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -824,6 +824,8 @@ fn tool_definitions() -> Value {
                     "pred_y": { "type": "string", "description": "Predicted Y field for 2D horizontal CE90 (for rmse)" },
                     "ref_x": { "type": "string", "description": "Reference X field for 2D horizontal CE90 (for rmse)" },
                     "ref_y": { "type": "string", "description": "Reference Y field for 2D horizontal CE90 (for rmse)" },
+                    "scale": { "type": "integer", "description": "Map scale denominator for the PerBIG 6/2018 accuracy class (for rmse): 1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000 or 1000000" },
+                    "contour_interval": { "type": "number", "description": "Contour interval in metres for the vertical class (for rmse, default: the PerBIG 6/2018 Tabel 1 interval of scale)" },
                     "score": { "type": "string", "description": "Numeric hazard/probability score field (for roc)" },
                     "label": { "type": "string", "description": "Binary ground-truth label field (for roc)" },
                     "positive": { "type": "string", "description": "Positive class label value (for roc, default: '1')" }
@@ -2509,6 +2511,12 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     }
                     if let Some(ry) = str_arg(args, "ref_y") {
                         cli_args.extend(["--ref-y".into(), ry.into()]);
+                    }
+                    if let Some(sc) = args.get("scale").and_then(|v| v.as_u64()) {
+                        cli_args.extend(["--scale".into(), sc.to_string()]);
+                    }
+                    if let Some(ci) = args.get("contour_interval").and_then(|v| v.as_f64()) {
+                        cli_args.push(format!("--contour-interval={ci}"));
                     }
                     if let Some(out) = str_arg(args, "out") {
                         cli_args.extend(["--out".into(), out.into()]);

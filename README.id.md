@@ -365,6 +365,7 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit agri population ./kebun.shp --commodity sawit --exclude ./sungai.shp --buffer-preset sungai-besar --reserve-pct 10 --out ./populasi.md
   geokit agri slope-guide ./lereng.shp --slope-field LERENG_PCT --out ./konservasi_lereng.md
   geokit accuracy matrix ./validasi.csv --pred PRED --ref-field REF --out ./confusion.md
+  geokit accuracy rmse ./icp.csv --pred Z_PETA --ref Z_GPS --pred-x X_PETA --pred-y Y_PETA --ref-x X_GPS --ref-y Y_GPS --scale 25000 --out ./ketelitian.md
   geokit gp change ./lc_2018.shp ./lc_2024.shp --field-t1 KELAS --field-t2 KELAS --out ./change.shp --table ./transisi.md
   geokit survey blocks ./aoi.shp --block-ha 50 --split-kml --out ./drone_blocks
   geokit update --check
