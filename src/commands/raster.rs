@@ -193,6 +193,12 @@ pub enum RasterCommand {
         #[arg(long, default_value = "BILINEAR")]
         resampling: String,
     },
+    /// Euclidean distance in metres from points, lines or polygons, on the grid of --ref (ArcGIS Pro)
+    Distance(super::raster_criteria::DistanceArgs),
+    /// Kernel density of points or lines (quartic kernel, --radius required), on the grid of --ref (ArcGIS Pro)
+    Density(super::raster_criteria::DensityArgs),
+    /// Numeric polygon attribute (e.g. BPS figures per village) to the grid of --ref by cell centre (ArcGIS Pro)
+    Rasterize(super::raster_criteria::RasterizeArgs),
     /// Extract raster pixel values onto point locations (e.g. DEM elevation / slope / NDVI at sample points)
     ExtractPoints {
         /// Input point shapefile or .gdb feature class
@@ -306,6 +312,15 @@ pub fn run(
     let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
 
     match cmd {
+        RasterCommand::Distance(a) => {
+            super::raster_criteria::run_distance(a, resolved, override_propy)
+        }
+        RasterCommand::Density(a) => {
+            super::raster_criteria::run_density(a, resolved, override_propy)
+        }
+        RasterCommand::Rasterize(a) => {
+            super::raster_criteria::run_rasterize(a, resolved, override_propy)
+        }
         RasterCommand::Mosaic { input, out } => {
             if !input.exists() {
                 bail!("Input directory does not exist: {}", input.display());

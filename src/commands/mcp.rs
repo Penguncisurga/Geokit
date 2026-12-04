@@ -387,11 +387,11 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_raster",
-            "description": "Run raster mosaic, terrain (slope/aspect/hillshade), zonal statistics, reclass (with optional smoothing), weighted-sum multi-raster overlay, point-to-raster interpolation (IDW/Spline/Kriging), satellite spectral index (NDVI/NDWI/NDBI/SAVI/NBR/MNDWI/EVI/BSI/NDRE/VARI/ExG/LST/NDTI/NSMI/NDCI, from band files or a multi-band sensor stack), multi-sensor RGB composite (composite: true-color/cir/urban/agriculture/land-water/geology/sar for Landsat 5/7/8/9, Sentinel-1/2, PlanetScope, SPOT), topographic contour lines (with BIG INDEX_KTR), raster grid alignment (align), raster value extraction to points (extract-points), DEM morphometry (TWI/TPI/Curvature), or scanned-map georeferencing with GCP RMSE report (georef).",
+            "description": "Run raster mosaic, terrain (slope/aspect/hillshade), zonal statistics, reclass (with optional smoothing), weighted-sum multi-raster overlay, point-to-raster interpolation (IDW/Spline/Kriging), satellite spectral index (NDVI/NDWI/NDBI/SAVI/NBR/MNDWI/EVI/BSI/NDRE/VARI/ExG/LST/NDTI/NSMI/NDCI, from band files or a multi-band sensor stack), multi-sensor RGB composite (composite: true-color/cir/urban/agriculture/land-water/geology/sar for Landsat 5/7/8/9, Sentinel-1/2, PlanetScope, SPOT), topographic contour lines (with BIG INDEX_KTR), raster grid alignment (align), raster value extraction to points (extract-points), DEM morphometry (TWI/TPI/Curvature), or scanned-map georeferencing with GCP RMSE report (georef), or criterion rasters on the grid of a reference raster for weighted overlays on ArcGIS Pro: Euclidean distance from features (distance, optional max_distance), quartic kernel density of points or lines (density: radius and kernel 'quartic' required, optional population_field and area_unit km2|ha), and a numeric polygon attribute by cell centre (rasterize: field) (distance/density/rasterize need input, reference and a .tif out; aoi optional).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["mosaic", "terrain", "zonal-stats", "reclass", "weighted-sum", "interpolate", "index", "composite", "contour", "align", "extract-points", "morphometry", "georef"] },
+                    "action": { "type": "string", "enum": ["mosaic", "terrain", "zonal-stats", "reclass", "weighted-sum", "interpolate", "index", "composite", "contour", "align", "extract-points", "morphometry", "georef", "distance", "density", "rasterize"] },
                     "input": { "type": "string", "description": "Input raster, point layer (for interpolate), DEM (for contour/morphometry), scanned image (for georef), or folder" },
                     "inputs": { "type": "string", "description": "Comma-separated '<raster>:<weight>' pairs (for weighted-sum) OR comma-separated raster paths (for align)" },
                     "out": { "type": "string", "description": "Output file or directory" },
@@ -402,7 +402,7 @@ fn tool_definitions() -> Value {
                     "smooth": { "type": "boolean", "description": "Apply MajorityFilter smoothing (for reclass or weighted-sum)" },
                     "classes": { "type": "integer", "description": "Optional number of classes (for weighted-sum or index)" },
                     "polygon_out": { "type": "string", "description": "Optional classified polygon output path (for weighted-sum or index)" },
-                    "field": { "type": "string", "description": "Value field to interpolate (for interpolate) or output field name (for extract-points)" },
+                    "field": { "type": "string", "description": "Value field to interpolate (for interpolate), output field name (for extract-points), or numeric polygon attribute (for rasterize)" },
                     "method": { "type": "string", "enum": ["idw", "spline", "kriging"], "description": "Interpolation method (for interpolate)" },
                     "cell_size": { "type": "number", "description": "Output cell size in map units (for interpolate)" },
                     "mask": { "type": "string", "description": "Optional polygon mask/AOI (for interpolate)" },
@@ -417,7 +417,12 @@ fn tool_definitions() -> Value {
                     "interval": { "type": "number", "description": "Contour elevation interval e.g. 12.5 or 25 (for contour)" },
                     "base": { "type": "number", "description": "Base contour elevation (for contour)" },
                     "index_every": { "type": "integer", "description": "Index contour interval count (default 4 per BIG RBI, for contour)" },
-                    "reference": { "type": "string", "description": "Reference raster path defining CRS, pixel size, snap grid, and extent (for align)" },
+                    "reference": { "type": "string", "description": "Reference raster path defining CRS, pixel size, snap grid, and extent (for align, distance, density, rasterize)" },
+                    "max_distance": { "type": "number", "description": "Cells farther than this many metres are NoData (for distance)" },
+                    "radius": { "type": "number", "description": "Kernel search radius in metres, required (for density)" },
+                    "kernel": { "type": "string", "enum": ["quartic"], "description": "Kernel function, required; ArcGIS Pro offers quartic only (for density)" },
+                    "population_field": { "type": "string", "description": "Numeric field counting each feature that many times (for density)" },
+                    "area_unit": { "type": "string", "enum": ["km2", "ha"], "description": "Area unit of the density (default km2, for density)" },
                     "resampling": { "type": "string", "enum": ["BILINEAR", "NEAREST", "CUBIC"], "description": "Resampling method (for align)" },
                     "points": { "type": "string", "description": "Input point shapefile or .gdb feature class (for extract-points)" },
                     "raster": { "type": "string", "description": "Input raster file to sample (for extract-points)" },
@@ -1739,6 +1744,17 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(ie) = args.get("index_every").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--index-every".into(), ie.to_string()]);
+            }
+            for key in ["kernel", "population_field", "area_unit"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+            // `--flag=value`, so a negative number reaches the range check instead of clap.
+            for key in ["max_distance", "radius"] {
+                if let Some(v) = args.get(key).and_then(|v| v.as_f64()) {
+                    cli_args.push(format!("--{}={v}", key.replace('_', "-")));
+                }
             }
         }
         "geokit_hydro" if str_arg(args, "action") == Some("water-balance") => {

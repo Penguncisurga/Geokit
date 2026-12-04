@@ -4193,6 +4193,109 @@ def cmd_hydro_usle_compute(payload):
     return 0
 
 
+def _criteria_grid(ref):
+    """Spatial reference and cell size of a criterion's reference raster (projected, metres)."""
+    desc = arcpy.Describe(ref)
+    sr = desc.spatialReference
+    if sr is None or sr.type != "Projected" or abs(float(sr.metersPerUnit) - 1.0) > 1e-6:
+        raise ValueError(
+            f"Reference raster {ref} must be in a projected CRS in metres "
+            f"(got {getattr(sr, 'name', 'unknown')}). Reproject it first."
+        )
+    return sr, float(desc.meanCellWidth), float(desc.meanCellHeight)
+
+
+def _numeric_field(layer, field, what):
+    fields = {f.name.lower(): f for f in arcpy.ListFields(layer)}
+    f = fields.get(str(field).lower())
+    if f is None:
+        raise ValueError(f"Field '{field}' not found in {layer}.")
+    if f.type not in ("Double", "Single", "Integer", "SmallInteger", "BigInteger"):
+        raise ValueError(f"Field '{field}' of {layer} must be numeric for {what} (got {f.type}).")
+    return f.name
+
+
+def _criteria_raster(tool, src, spec, work, cell_w):
+    """The criterion raster of `tool` on the current environment grid."""
+    from arcpy.sa import EucDistance, KernelDensity, Raster
+
+    shape = getattr(arcpy.Describe(src), "shapeType", "")
+    if tool == "distance":
+        if shape not in ("Point", "Multipoint", "Polyline", "Polygon"):
+            raise ValueError(f"{src} must be a point, line or polygon layer (got {shape or 'no geometry'}).")
+        dist = spec.get("max_distance")
+        return EucDistance(src, float(dist) if dist is not None else "#", cell_w, "#", "PLANAR")
+    if tool == "density":
+        if shape not in ("Point", "Multipoint", "Polyline"):
+            raise ValueError(f"{src} must be a point or line layer for kernel density (got {shape or 'no geometry'}).")
+        pop = spec.get("population_field")
+        pop = _numeric_field(src, pop, "the population field") if pop else "NONE"
+        return KernelDensity(src, pop, cell_w, float(spec["radius"]), spec["area_unit"], "DENSITIES", "PLANAR")
+    if shape != "Polygon":
+        raise ValueError(f"{src} must be a polygon layer to rasterize (got {shape or 'no geometry'}).")
+    field = _numeric_field(src, spec["field"], "rasterize")
+    tmp = os.path.join(work, "rasterized.tif")
+    arcpy.conversion.PolygonToRaster(src, field, tmp, "CELL_CENTER", "", cell_w)
+    return Raster(tmp)
+
+
+def _criteria_cmd(tool, payload):
+    """raster distance | density | rasterize on the grid of the reference raster, AOI-masked,
+    written as an LZW GeoTIFF; statistics go to result_json."""
+    checkout_spatial_analyst()
+    from arcpy.sa import IsNull, Raster
+
+    ref, out, work = payload["reference"], payload["out"], payload["work_dir"]
+    try:
+        sr, cell_w, cell_h = _criteria_grid(ref)
+        with arcpy.EnvManager(snapRaster=ref, extent=ref, cellSize=ref, outputCoordinateSystem=sr):
+            mask = _usle_aoi(payload.get("aoi"), work, cell_w)
+            r = _inside(mask, _criteria_raster(tool, payload["input"], payload["spec"], work, cell_w))
+            tmp = os.path.join(work, "criterion.tif")
+            r.save(tmp)
+            null_path = os.path.join(work, "null.tif")
+            IsNull(Raster(tmp)).save(null_path)
+            cells = _value_counts(null_path).get("0", 0)
+            if cells == 0:
+                raise ValueError(f"No cell of {ref} got a value: check that the layers overlap it.")
+            arcpy.management.CalculateStatistics(tmp)
+            stats = {k: _props_float(tmp, prop) for k, prop in (("min", "MINIMUM"), ("mean", "MEAN"), ("max", "MAXIMUM"))}
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    parent = os.path.dirname(out)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    if _is_overwrite(payload) and arcpy.Exists(out):
+        arcpy.management.Delete(out)
+    with arcpy.EnvManager(compression="LZW"):
+        arcpy.management.CopyRaster(tmp, out)
+    epsg = getattr(sr, "factoryCode", 0) or 0
+    result = {
+        "crs_label": f"{sr.name} (EPSG:{epsg})" if epsg else sr.name,
+        "cell_w": cell_w,
+        "cell_h": cell_h,
+        "cells": cells,
+        **stats,
+    }
+    with open(payload["result_json"], "w", encoding="utf-8") as fh:
+        json.dump(result, fh)
+    print(f"OK Raster -> {out}")
+    return 0
+
+
+def cmd_raster_distance(payload):
+    return _criteria_cmd("distance", payload)
+
+
+def cmd_raster_density(payload):
+    return _criteria_cmd("density", payload)
+
+
+def cmd_raster_rasterize(payload):
+    return _criteria_cmd("rasterize", payload)
+
+
 def cmd_hydro_usle_write(payload):
     """hydro usle raster mode, step 2: copy the checked work rasters to their targets (LZW)."""
     pairs = payload["rasters"]
@@ -4642,6 +4745,9 @@ HANDLERS = {
     "raster_index": cmd_raster_index,
     "raster_composite": cmd_raster_composite,
     "raster_contour": cmd_raster_contour,
+    "raster_distance": cmd_raster_distance,
+    "raster_density": cmd_raster_density,
+    "raster_rasterize": cmd_raster_rasterize,
     "raster_align": cmd_raster_align,
     "raster_extract_points": cmd_raster_extract_points,
     "raster_morphometry": cmd_raster_morphometry,
@@ -4670,6 +4776,9 @@ PROVENANCE_ACTIONS = {
     "raster_index",
     "raster_composite",
     "raster_contour",
+    "raster_distance",
+    "raster_density",
+    "raster_rasterize",
     "raster_align",
     "raster_morphometry",
     "raster_georef",
