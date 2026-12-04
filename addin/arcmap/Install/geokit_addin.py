@@ -173,6 +173,12 @@ def _handle_command_on_ui_thread(req):
             "port": PORT,
         }
 
+    if action in ("create_map", "create_layout", "activate_view"):
+        return {
+            "ok": False,
+            "error": "create-map, create-layout and activate are ArcGIS Pro only (an ArcMap .mxd has data frames and one layout).",
+        }
+
     if action == "list_layers":
         items = []
         for lyr in arcpy.mapping.ListLayers(mxd, "", df):

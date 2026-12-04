@@ -148,9 +148,47 @@ pub enum LiveCommand {
         /// Fractional margin around extent (default: 0.12 = 12% breathing room so polygons never clip frame edges)
         #[arg(long, default_value_t = 0.12)]
         padding: f64,
-        /// Optional scale denominator or "auto" to snap to standard cartographic scales (1:25k, 1:50k, 1:100k, 1:250k)
+        /// Optional scale denominator or "auto" to snap up to the next standard scale (1:5k, 10k, 25k, 50k, 75k, 100k, ... 1:1M)
         #[arg(long)]
         scale: Option<String>,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// ArcGIS Pro: create an empty map in the open project
+    CreateMap {
+        /// Name of the new map (must not exist yet)
+        #[arg(long)]
+        name: String,
+        /// Open the new map's view and make it active
+        #[arg(long)]
+        activate: bool,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// ArcGIS Pro: create a layout page with one map frame showing --map (or the active map), zoomed to its layers
+    CreateLayout {
+        /// Name of the new layout (must not exist yet)
+        #[arg(long)]
+        name: String,
+        /// Paper size (ISO 216)
+        #[arg(long, default_value = "a4", value_parser = ["a4", "a3", "a2", "a1", "a0"])]
+        paper: String,
+        #[arg(long, default_value = "landscape", value_parser = ["landscape", "portrait"])]
+        orientation: String,
+        /// Page margin around the map frame in millimetres
+        #[arg(long, default_value_t = 10.0)]
+        margin_mm: f64,
+        /// Open the new layout's view and make it active
+        #[arg(long)]
+        activate: bool,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// ArcGIS Pro: open a map or layout view by name and make it active
+    Activate {
+        /// Exact name of a map or layout
+        #[arg(long)]
+        name: String,
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
@@ -393,8 +431,74 @@ pub enum LiveCommand {
     },
 }
 
+/// `--map` / `--layout` of this run; sent with every bridge request except `ping`.
+static TARGET: std::sync::Mutex<(Option<String>, Option<String>)> =
+    std::sync::Mutex::new((None, None));
+/// Whether the running bridge was checked to honour the target (once per process).
+static TARGET_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn target() -> (Option<String>, Option<String>) {
+    TARGET.lock().map(|t| t.clone()).unwrap_or_default()
+}
+
+/// A bridge that ignores `map`/`layout` (ArcMap add-in, older Pro bridge) would act on the active
+/// map instead: refuse before sending anything.
+pub(crate) fn check_target_support(
+    ping: &Value,
+    map: Option<&str>,
+    layout: Option<&str>,
+) -> Result<()> {
+    if ping.get("supports_map_target").and_then(Value::as_bool) != Some(true) {
+        bail!(
+            "This live bridge does not support --map/--layout ({}). They need the ArcGIS Pro bridge of this GeoKit: run `geokit live install-pro-bridge` and restart it in ArcGIS Pro.",
+            ping.get("app").and_then(Value::as_str).unwrap_or("unknown app")
+        );
+    }
+    let names = |key: &str| -> Vec<String> {
+        ping.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for (want, key, what) in [(map, "maps", "Map"), (layout, "layouts", "Layout")] {
+        if let Some(w) = want {
+            let all = names(key);
+            if !all.iter().any(|n| n == w) {
+                bail!(
+                    "{what} '{w}' not found in the open project. {what}s: {}",
+                    all.join(", ")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
-    send_live_request_with_timeout(port, payload, None)
+    let (map, layout) = target();
+    let action = payload.get("action").and_then(Value::as_str);
+    if (map.is_none() && layout.is_none()) || action == Some("ping") {
+        return send_live_request_with_timeout(port, payload, None);
+    }
+    if !TARGET_CHECKED.load(std::sync::atomic::Ordering::Relaxed) {
+        let ping = send_live_request_with_timeout(port, &json!({ "action": "ping" }), None)?;
+        check_target_support(&ping, map.as_deref(), layout.as_deref())?;
+        TARGET_CHECKED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let mut req = payload.clone();
+    if let Some(obj) = req.as_object_mut() {
+        if let Some(m) = map {
+            obj.entry("map").or_insert_with(|| json!(m));
+        }
+        if let Some(l) = layout {
+            obj.entry("layout").or_insert_with(|| json!(l));
+        }
+    }
+    send_live_request_with_timeout(port, &req, None)
 }
 
 /// Pings the live bridge with a short timeout (for `doctor`); None if it does not answer.
@@ -895,7 +999,11 @@ fn resolve_live_add_targets_unchecked(raw: &Path) -> Result<Vec<PathBuf>> {
     Ok(vec![path])
 }
 
-pub fn run(cmd: LiveCommand) -> Result<()> {
+pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Result<()> {
+    let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Ok(mut t) = TARGET.lock() {
+        *t = (clean(map), clean(layout));
+    }
     // S5: also enforced here so a `pipeline run` step started by MCP cannot bypass it.
     if let LiveCommand::RunGp { tool, .. } = &cmd {
         if crate::commands::mcp::running_under_mcp() {
@@ -1061,6 +1169,40 @@ pub fn run(cmd: LiveCommand) -> Result<()> {
             port,
             &json!({ "action": "clear_selection", "layer": layer }),
         )?,
+        LiveCommand::CreateMap {
+            name,
+            activate,
+            port,
+        } => send_live_request(
+            port,
+            &json!({ "action": "create_map", "name": name, "activate": activate }),
+        )?,
+        LiveCommand::CreateLayout {
+            name,
+            paper,
+            orientation,
+            margin_mm,
+            activate,
+            port,
+        } => {
+            if !(margin_mm.is_finite() && margin_mm >= 0.0) {
+                bail!("--margin-mm must be >= 0.");
+            }
+            send_live_request(
+                port,
+                &json!({
+                    "action": "create_layout",
+                    "name": name,
+                    "paper": paper,
+                    "orientation": orientation,
+                    "margin_mm": margin_mm,
+                    "activate": activate,
+                }),
+            )?
+        }
+        LiveCommand::Activate { name, port } => {
+            send_live_request(port, &json!({ "action": "activate_view", "name": name }))?
+        }
         LiveCommand::Export { out, dpi, port } => send_live_request(
             port,
             &json!({ "action": "export_view", "out": abs_string(&out), "dpi": dpi }),
@@ -1240,6 +1382,40 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn map_and_layout_targets_need_a_bridge_that_honours_them() {
+        let pro = json!({
+            "app": "ArcGIS Pro",
+            "supports_map_target": true,
+            "maps": ["Map", "Map3"],
+            "layouts": ["Peta Geologi"],
+        });
+        assert!(check_target_support(&pro, Some("Map3"), None).is_ok());
+        assert!(check_target_support(&pro, Some("Map3"), Some("Peta Geologi")).is_ok());
+        // Exact names only: no case folding, no wildcard.
+        let e = check_target_support(&pro, Some("map3"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("Map 'map3' not found") && e.contains("Map, Map3"),
+            "{e}"
+        );
+        let e = check_target_support(&pro, None, Some("Layout"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("Layout 'Layout' not found"), "{e}");
+        // The ArcMap add-in and older Pro bridges ignore `map`: refuse instead of editing the
+        // active map.
+        let arcmap = json!({ "app": "ArcMap", "maps": ["Layers"] });
+        let e = check_target_support(&arcmap, Some("Layers"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("does not support --map") && e.contains("ArcMap"),
+            "{e}"
+        );
+    }
 
     #[test]
     fn test_normalize_explorer_drive_prefix() {

@@ -504,7 +504,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_live",
-            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, add-manifest layer trees, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge).",
+            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, add-manifest layer trees, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge). ArcGIS Pro only: create-map, create-layout (page + one map frame), activate a map/layout view, and `map` / `layout` to target a map or layout by name instead of the active one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -536,10 +536,18 @@ fn tool_definitions() -> Value {
                             "tool-usage",
                             "run-gp",
                             "install-addin",
-                            "install-pro-bridge"
+                            "install-pro-bridge",
+                            "create-map",
+                            "create-layout",
+                            "activate"
                         ]
                     },
                     "path": { "type": "string", "description": "Dataset path or folder (for add), or the .json/.toml layer-tree manifest (for add-manifest)" },
+                    "map": { "type": "string", "description": "ArcGIS Pro: exact map name to work on instead of the active map (any action; create-layout puts it in the new map frame)" },
+                    "layout": { "type": "string", "description": "ArcGIS Pro: exact layout name for atlas, layout and export instead of the active layout" },
+                    "activate": { "type": "boolean", "description": "Open the new map or layout view (for create-map, create-layout)" },
+                    "orientation": { "type": "string", "enum": ["landscape", "portrait"], "description": "Page orientation (for create-layout, default landscape)" },
+                    "margin_mm": { "type": "number", "description": "Page margin around the map frame in mm (for create-layout, default 10)" },
                     "group": { "type": "string", "description": "Group layer path, nested with '/' e.g. '02 Turunan/Indeks Satelit' (for group; for add puts the new layer in it). Created if missing in ArcGIS Pro; ArcMap needs it to exist" },
                     "layers": { "type": "array", "items": { "type": "string" }, "description": "Exact TOC layer names to move into the group (for group)" },
                     "layer": { "type": "string", "description": "Layer name in ArcMap TOC" },
@@ -554,13 +562,13 @@ fn tool_definitions() -> Value {
                     "outline_color": { "type": "string", "description": "Outline hex color e.g. '#37474F'" },
                     "outline_width": { "type": "number", "description": "Outline width in pt (0.0 = borderless)" },
                     "outline_style": { "type": "string", "enum": ["solid", "dash", "dot", "dashdot", "admin-kab", "admin-kec", "admin-desa"], "description": "True CartographicLineSymbol dash or BIG admin boundary pattern" },
-                    "name": { "type": "string", "description": "New clean TOC/legend display name (for rename)" },
+                    "name": { "type": "string", "description": "New clean TOC/legend display name (for rename); name of the new map/layout (for create-map, create-layout) or of the map/layout to open (for activate)" },
                     "padding": { "type": "number", "description": "Zoom extent padding ratio e.g. 0.12 (for zoom)" },
                     "scale": { "type": "string", "description": "Target scale or 'auto' to snap to standard scale (for zoom)" },
                     "halo": { "type": "boolean", "description": "White halo around labels (for labels, default: true)" },
                     "font_size": { "type": "number", "description": "Label font size in pt (for labels)" },
                     "template": { "type": "string", "enum": ["perkabig"], "description": "Built-in PerKaBIG No. 3/2016 7-section layout generator (for layout)" },
-                    "paper": { "type": "string", "enum": ["a4", "a3", "a1", "a0"], "description": "Paper size for perkabig layout: a4 (default), a3, a1, or a0" },
+                    "paper": { "type": "string", "enum": ["a4", "a3", "a2", "a1", "a0"], "description": "Paper size: perkabig layout a4 (default), a3, a1 or a0; create-layout also a2" },
                     "region": { "type": "string", "description": "Region / study area name (bold header line 3, e.g. 'KABUPATEN KENDAL')" },
                     "sheet_number": { "type": "string", "description": "Optional BIG sheet number in blue (e.g. 'Lembar: 33.24.01.2001')" },
                     "author": { "type": "string", "description": "Map author / publisher / institution name (PerKaBIG Section 5)" },
@@ -1781,6 +1789,20 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 return ("Missing required argument: action".into(), true);
             };
             cli_args.extend(["live".into(), action.into()]);
+            for key in ["map", "layout"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{key}"), v.into()]);
+                }
+            }
+            if bool_arg(args, "activate") {
+                cli_args.push("--activate".into());
+            }
+            if let Some(o) = str_arg(args, "orientation") {
+                cli_args.extend(["--orientation".into(), o.into()]);
+            }
+            if let Some(mm) = args.get("margin_mm").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--margin-mm".into(), mm.to_string()]);
+            }
             if let Some(path) = str_arg(args, "path") {
                 cli_args.push(path.into());
             }
