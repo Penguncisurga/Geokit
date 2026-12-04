@@ -293,6 +293,13 @@ geokit live export --out ./peta_perkabig.png --dpi 300
 geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./atlas_out --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN"
 geokit live save --out ./peta_kerja.mxd
 
+# ArcGIS Pro: pilih peta/layout lewat nama persis, bukan tampilan yang sedang aktif
+geokit live --map Map3 layers
+geokit live create-layout --name "Atlas Desa" --paper a3 --orientation landscape --margin-mm 12 --activate   # halaman + satu map frame dari peta aktif (atau --map)
+geokit live --layout "Atlas Desa" atlas Batas_Desa --field NAMOBJ --out-dir ./atlas_desa --format pdf
+geokit live create-map --name "Analisis Banjir" --activate
+geokit live activate --name "Map3"
+
 # Cari & jalankan SEMUA tool di ArcToolbox (otomatis checkout ekstensi Spatial/3D/Network!)
 geokit live tools slope
 geokit live tool-usage Slope_sa
