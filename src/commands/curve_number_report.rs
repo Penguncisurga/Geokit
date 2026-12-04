@@ -129,7 +129,7 @@ pub(crate) fn emit(cfg: &CnRun, payload: &Value, inputs: &[&Path]) -> Result<()>
     Ok(())
 }
 
-fn read_units(input: &Path, area_field: &str) -> Result<(Vec<Unit>, String)> {
+pub(crate) fn read_units(input: &Path, area_field: &str) -> Result<(Vec<Unit>, String)> {
     let ext = input
         .extension()
         .and_then(|e| e.to_str())
@@ -204,7 +204,7 @@ fn read_csv_units(input: &Path, area_field: &str) -> Result<Vec<Unit>> {
     Ok(units)
 }
 
-fn prop_text(props: &Map<String, Value>, field: &str) -> Option<String> {
+pub(crate) fn prop_text(props: &Map<String, Value>, field: &str) -> Option<String> {
     let v = props
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(field))

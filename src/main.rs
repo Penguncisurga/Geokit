@@ -255,6 +255,12 @@ enum Commands {
     },
     /// Control a currently open ArcMap 10.x window live (add/remove/zoom/select/export/run-gp)
     Live {
+        /// ArcGIS Pro: work on this map (exact name) instead of the active one
+        #[arg(long, global = true, env = "GEOKIT_LIVE_MAP")]
+        map: Option<String>,
+        /// ArcGIS Pro: layout (exact name) for atlas, layout and export, instead of guessing
+        #[arg(long, global = true, env = "GEOKIT_LIVE_LAYOUT")]
+        layout: Option<String>,
         #[command(subcommand)]
         command: Box<LiveCommand>,
     },
@@ -406,7 +412,11 @@ fn real_main() -> Result<()> {
             &basemap,
             simplify,
         ),
-        Commands::Live { command } => commands::live::run(*command),
+        Commands::Live {
+            map,
+            layout,
+            command,
+        } => commands::live::run(*command, map, layout),
         Commands::Daemon { command } => {
             commands::daemon::run(command, effective_propy, &cfg, effective_engine)
         }
