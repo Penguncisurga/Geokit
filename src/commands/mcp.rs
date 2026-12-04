@@ -456,17 +456,19 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or native SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55, from land-cover polygons or a class table, no ArcGIS needed). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup (out optional for both, read-only without it).",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup (out optional for both; cn is read-only without out and raster_out).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn"] },
                     "dem": { "type": "string", "description": "Input DEM raster path (required for delineate, basin, flood-inundation)" },
                     "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance and cn: optional .csv/.md/.json report or folder" },
-                    "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance). For cn: polygon .shp/.geojson in a projected metric CRS, or .csv with an area column in hectares" },
+                    "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance). For cn: polygon .shp/.geojson in a projected metric CRS, .csv with an area column in hectares, or an integer land-cover raster .tif/.img (ArcGIS Pro, needs hsg_layer)" },
+                    "hsg_layer": { "type": "string", "description": "Raster cn: soil groups as an integer raster or polygons (polygons need hsg_field)" },
+                    "raster_out": { "type": "string", "description": "Raster cn: folder for cn.tif and q_mm.tif" },
                     "rain_mm": { "type": "number", "description": "Design storm rainfall depth P in mm (required for cn)" },
                     "cn_field": { "type": "string", "description": "Attribute holding CN (ARC II) (for cn; instead of lulc_field+hsg_field)" },
-                    "lulc_field": { "type": "string", "description": "Land-cover class attribute (for cn)" },
+                    "lulc_field": { "type": "string", "description": "Land-cover class attribute (for cn; for a raster, its attribute-table field with class names, default the pixel value)" },
                     "hsg_field": { "type": "string", "description": "Hydrologic soil group attribute A/B/C/D or A/D, B/D, C/D (for cn)" },
                     "preset": { "type": "string", "enum": ["klhk-tr55"], "description": "Built-in KLHK class-to-CN table, a GeoKit draft assumption (for cn). Mangrove and swamp forest/shrub have no default and need lookup" },
                     "lookup": { "type": "string", "description": "CSV class,a,b,c,d[,source] with CN per HSG; overrides the preset (for cn)" },
@@ -947,6 +949,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_hydro" => {
             matches!(str_arg(args, "action"), Some("water-balance" | "cn"))
                 && str_arg(args, "out").is_none()
+                && str_arg(args, "raster_out").is_none()
         }
         _ => false,
     }
@@ -999,6 +1002,8 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "assets",
         "pour_point",
         "lookup",
+        "hsg_layer",
+        "raster_out",
     ];
     for k in path_keys {
         // In geokit_db, `table` is a PostgreSQL SQL table name rather than a filesystem path.
@@ -1680,6 +1685,8 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 "lookup",
                 "dual_hsg",
                 "area_field",
+                "hsg_layer",
+                "raster_out",
                 "out",
             ] {
                 if let Some(v) = str_arg(args, key) {

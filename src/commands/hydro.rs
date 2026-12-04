@@ -131,9 +131,9 @@ pub enum HydroCommand {
         #[arg(long)]
         json: bool,
     },
-    /// SCS Curve Number runoff (NEH-630 Ch.10 / TR-55) from land-cover polygons or a class table, no ArcGIS needed
+    /// SCS Curve Number runoff (NEH-630 Ch.10 / TR-55) from land-cover polygons or a class table (native), or a land-cover raster (ArcGIS Pro)
     Cn {
-        /// Land units: polygon .shp / .geojson in a projected metric CRS (area from geometry) or a .csv with an area column in hectares
+        /// Land units: polygon .shp / .geojson in a projected metric CRS (area from geometry), a .csv with an area column in hectares, or an integer land-cover raster .tif/.img (needs --hsg-layer, ArcGIS Pro)
         input: PathBuf,
         /// Design storm rainfall depth P in mm
         #[arg(long)]
@@ -141,12 +141,18 @@ pub enum HydroCommand {
         /// Attribute that already holds CN (ARC II); otherwise use --lulc-field + --hsg-field
         #[arg(long, conflicts_with_all = ["lulc_field", "hsg_field", "preset", "lookup"])]
         cn_field: Option<String>,
-        /// Land-cover class attribute (KLHK class names for --preset klhk-tr55)
-        #[arg(long, requires = "hsg_field")]
+        /// Land-cover class attribute (KLHK class names for --preset klhk-tr55); for a raster, the attribute-table field with the class name (default: the pixel value, matched through --lookup)
+        #[arg(long)]
         lulc_field: Option<String>,
-        /// Hydrologic soil group attribute (A, B, C, D, A/D, B/D, C/D)
-        #[arg(long, requires = "lulc_field")]
+        /// Hydrologic soil group attribute (A, B, C, D, A/D, B/D, C/D); for --hsg-layer, its field (required for polygons)
+        #[arg(long)]
         hsg_field: Option<String>,
+        /// Raster mode: soil groups as an integer raster or polygons, rasterized onto the land-cover grid
+        #[arg(long)]
+        hsg_layer: Option<PathBuf>,
+        /// Raster mode: folder for cn.tif (CN at the chosen ARC) and q_mm.tif (runoff depth)
+        #[arg(long)]
+        raster_out: Option<PathBuf>,
         /// Built-in class-to-CN table (klhk-tr55: GeoKit draft assumption, see report notes)
         #[arg(long)]
         preset: Option<String>,
@@ -235,7 +241,7 @@ pub fn run(
 ) -> Result<()> {
     let cmd = match cmd {
         HydroCommand::WaterBalance { .. } => return run_water_balance(cmd),
-        HydroCommand::Cn { .. } => return run_cn(cmd),
+        HydroCommand::Cn { .. } => return run_cn(cmd, override_propy, cfg, backend),
         other => other,
     };
     let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
@@ -419,8 +425,14 @@ fn run_water_balance(cmd: HydroCommand) -> Result<()> {
     })
 }
 
-fn run_cn(cmd: HydroCommand) -> Result<()> {
-    use super::curve_number::{Arc, DualHsg};
+fn run_cn(
+    cmd: HydroCommand,
+    override_propy: Option<&Path>,
+    cfg: &GeokitConfig,
+    backend: EngineBackend,
+) -> Result<()> {
+    use super::curve_number::Arc;
+    use super::curve_number_raster::{self as cn_raster, CnRasterRun};
     use super::curve_number_report::{self as cn_report, CnRun, CnSource};
     let HydroCommand::Cn {
         input,
@@ -428,6 +440,8 @@ fn run_cn(cmd: HydroCommand) -> Result<()> {
         cn_field,
         lulc_field,
         hsg_field,
+        hsg_layer,
+        raster_out,
         preset,
         lookup,
         dual_hsg,
@@ -445,32 +459,21 @@ fn run_cn(cmd: HydroCommand) -> Result<()> {
         "3" => Arc::III,
         _ => Arc::II,
     };
-    let source = match (cn_field, lulc_field, hsg_field) {
-        (Some(field), _, _) => CnSource::Field(field),
-        (None, Some(lulc_field), Some(hsg_field)) => {
-            if let Some(p) = &preset {
-                cn_report::check_preset(p)?;
-            }
-            if preset.is_none() && lookup.is_none() {
-                bail!("--lulc-field needs --preset klhk-tr55 and/or --lookup <csv>.");
-            }
-            CnSource::Classes {
-                lulc_field,
-                hsg_field,
-                preset: preset.is_some(),
-                lookup: match &lookup {
-                    Some(p) => cn_report::load_lookup(p)?,
-                    None => Vec::new(),
-                },
-                dual: dual_hsg.map(|d| match d {
-                    CnDualHsg::Drained => DualHsg::Drained,
-                    CnDualHsg::Undrained => DualHsg::Undrained,
-                }),
-            }
-        }
-        _ => bail!("Give --cn-field, or --lulc-field with --hsg-field."),
+    let raster = cn_raster::is_raster(&input);
+    if !raster && (hsg_layer.is_some() || raster_out.is_some()) {
+        bail!("--hsg-layer and --raster-out are for a land-cover raster input (.tif/.img).");
+    }
+    let source = match (&cn_field, raster) {
+        (Some(field), false) => CnSource::Field(field.clone()),
+        (Some(_), true) => bail!("--cn-field is for vector or table input; a raster needs --hsg-layer with --preset and/or --lookup."),
+        (None, false) => match (&lulc_field, &hsg_field) {
+            (Some(l), Some(h)) => cn_classes(l, h, &preset, &lookup, dual_hsg)?,
+            _ => bail!("Give --cn-field, or --lulc-field with --hsg-field."),
+        },
+        // Internal keys are set by the raster mode; the user's field names go to the runner.
+        (None, true) => cn_classes("CLASS", "HSG", &preset, &lookup, dual_hsg)?,
     };
-    cn_report::run(&CnRun {
+    let base = CnRun {
         input,
         rain_mm,
         arc,
@@ -481,6 +484,55 @@ fn run_cn(cmd: HydroCommand) -> Result<()> {
         out,
         json,
         overwrite: crate::engine::overwrite_enabled(),
+    };
+    if !raster {
+        return cn_report::run(&base);
+    }
+    let Some(hsg_layer) = hsg_layer else {
+        bail!("A land-cover raster needs --hsg-layer (soil-group raster or polygons).");
+    };
+    let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
+    if resolved != ResolvedBackend::Arcgis {
+        bail!("The raster mode of `hydro cn` runs on ArcGIS Pro (Spatial Analyst) for now; ArcMap 10.x and GDAL are not supported yet. Use polygons for the native mode.");
+    }
+    cn_raster::run(&CnRasterRun {
+        base,
+        hsg_layer,
+        raster_out,
+        lulc_field,
+        hsg_field,
+        override_propy: override_propy.map(Path::to_path_buf),
+    })
+}
+
+/// Class-based CN settings: preset and/or lookup, dual soil groups.
+fn cn_classes(
+    lulc_field: &str,
+    hsg_field: &str,
+    preset: &Option<String>,
+    lookup: &Option<PathBuf>,
+    dual_hsg: Option<CnDualHsg>,
+) -> Result<super::curve_number_report::CnSource> {
+    use super::curve_number::DualHsg;
+    use super::curve_number_report as cn_report;
+    if let Some(p) = preset {
+        cn_report::check_preset(p)?;
+    }
+    if preset.is_none() && lookup.is_none() {
+        bail!("Land-cover classes need --preset klhk-tr55 and/or --lookup <csv>.");
+    }
+    Ok(cn_report::CnSource::Classes {
+        lulc_field: lulc_field.into(),
+        hsg_field: hsg_field.into(),
+        preset: preset.is_some(),
+        lookup: match lookup {
+            Some(p) => cn_report::load_lookup(p)?,
+            None => Vec::new(),
+        },
+        dual: dual_hsg.map(|d| match d {
+            CnDualHsg::Drained => DualHsg::Drained,
+            CnDualHsg::Undrained => DualHsg::Undrained,
+        }),
     })
 }
 

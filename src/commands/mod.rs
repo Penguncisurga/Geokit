@@ -5,6 +5,7 @@ pub mod clean;
 pub mod coastal;
 pub mod coastal_report;
 pub mod curve_number;
+pub mod curve_number_raster;
 pub mod curve_number_report;
 pub mod daemon;
 pub mod db;

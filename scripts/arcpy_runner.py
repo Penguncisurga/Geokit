@@ -3487,6 +3487,169 @@ def _format_level_tag(level_m):
     return s.replace("-", "neg").replace(".", "_") + "m"
 
 
+def _raster_text_map(raster, field):
+    """Pixel value -> text of `field` in the raster attribute table, or None when the table has
+    no such field (the pixel value is then the text)."""
+    try:
+        names = {f.name.lower(): f.name for f in arcpy.ListFields(raster)}
+    except (RuntimeError, OSError):
+        return None
+    real = names.get(str(field).lower())
+    if real is None or "value" not in names:
+        return None
+    out = {}
+    with arcpy.da.SearchCursor(raster, [names["value"], real]) as cur:
+        for v, t in cur:
+            out[int(v)] = "" if t is None else str(t).strip()
+    return out
+
+
+def _raster_cell_count(raster):
+    """Cells with a value, from the attribute table's Count, or None without a table."""
+    try:
+        names = {f.name.lower(): f.name for f in arcpy.ListFields(raster)}
+    except (RuntimeError, OSError):
+        return None
+    if "count" not in names:
+        return None
+    with arcpy.da.SearchCursor(raster, [names["count"]]) as cur:
+        return int(sum(int(r[0] or 0) for r in cur))
+
+
+def _hsg_grid(hsg, hsg_field, work, cell_w):
+    """Soil groups on the land-cover grid (the caller sets snap, extent and CRS): polygons are
+    rasterized on `hsg_field`. Returns (raster path, value -> text map or None)."""
+    d = arcpy.Describe(hsg)
+    if d.dataType in ("ShapeFile", "FeatureClass", "FeatureLayer"):
+        if not hsg_field:
+            raise ValueError("--hsg-layer is a polygon layer: pass --hsg-field.")
+        if hsg_field.lower() not in {f.name.lower() for f in arcpy.ListFields(hsg)}:
+            raise ValueError(f"Field '{hsg_field}' not found in {hsg}.")
+        out = os.path.join(work, "hsg.tif")
+        arcpy.conversion.PolygonToRaster(hsg, hsg_field, out, "CELL_CENTER", "", cell_w)
+        # A text field is carried into the raster table; a numeric one becomes the pixel value.
+        return out, _raster_text_map(out, hsg_field)
+    if not getattr(d, "isInteger", False):
+        raise ValueError(f"Soil-group raster {hsg} must be an integer raster.")
+    if hsg_field:
+        names = _raster_text_map(hsg, hsg_field)
+        if names is None:
+            raise ValueError(f"Field '{hsg_field}' not found in the attribute table of {hsg}.")
+        return hsg, names
+    return hsg, None
+
+
+def cmd_hydro_cn_tabulate(payload):
+    """hydro cn raster mode, step 1: cells per land-cover class x soil group (Combine)."""
+    lulc = payload["input"]
+    lulc_field = payload.get("lulc_field")
+    work = payload["work_dir"]
+    checkout_spatial_analyst()
+    from arcpy.sa import Combine
+
+    desc = arcpy.Describe(lulc)
+    sr = desc.spatialReference
+    if sr is None or sr.type != "Projected" or abs(float(sr.metersPerUnit) - 1.0) > 1e-6:
+        print(
+            f"Land-cover raster {lulc} must be in a projected CRS in metres "
+            f"(got {getattr(sr, 'name', 'unknown')}). Reproject it first.",
+            file=sys.stderr,
+        )
+        return 1
+    if not getattr(desc, "isInteger", False):
+        print(f"Land-cover raster {lulc} must be an integer class raster.", file=sys.stderr)
+        return 1
+    cell_w, cell_h = float(desc.meanCellWidth), float(desc.meanCellHeight)
+    lulc_names = None
+    if lulc_field:
+        lulc_names = _raster_text_map(lulc, lulc_field)
+        if lulc_names is None:
+            print(f"Field '{lulc_field}' not found in the attribute table of {lulc}.", file=sys.stderr)
+            return 1
+    combo_path = os.path.join(work, "combo.tif")
+    try:
+        with arcpy.EnvManager(snapRaster=lulc, extent=lulc, cellSize=lulc, outputCoordinateSystem=sr):
+            hsg_r, hsg_names = _hsg_grid(payload["hsg"], payload.get("hsg_field"), work, cell_w)
+            Combine([lulc, hsg_r]).save(combo_path)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    fields = [f for f in arcpy.ListFields(combo_path) if f.type != "OID"]
+    extra = [f.name for f in fields if f.name.lower() not in ("value", "count", "rowid")]
+    if len(extra) < 2:
+        print(f"Unexpected Combine table fields: {[f.name for f in fields]}", file=sys.stderr)
+        return 1
+    combos = []
+    with arcpy.da.SearchCursor(combo_path, ["Value", "Count", extra[0], extra[1]]) as cur:
+        for value, count, lv, hv in cur:
+            lv, hv = int(lv), int(hv)
+            cls = lulc_names.get(lv, "") if lulc_names is not None else ""
+            hsg_text = hsg_names.get(hv, "") if hsg_names is not None else ""
+            combos.append({
+                "value": int(value),
+                "lulc_class": cls or str(lv),
+                "hsg_text": hsg_text or str(hv),
+                "count": int(count),
+            })
+    epsg = getattr(sr, "factoryCode", 0) or 0
+    result = {
+        "crs_label": f"{sr.name} (EPSG:{epsg})" if epsg else sr.name,
+        "cell_w": cell_w,
+        "cell_h": cell_h,
+        "combo_raster": combo_path,
+        "lulc_cells": _raster_cell_count(lulc),
+        "combos": combos,
+    }
+    with open(payload["result_json"], "w", encoding="utf-8") as fh:
+        json.dump(result, fh)
+    print(f"OK Combined land cover x soil group: {len(combos)} combinations")
+    return 0
+
+
+def cmd_hydro_cn_write(payload):
+    """hydro cn raster mode, step 2: CN per cell from the resolved combinations, then runoff Q
+    (NEH-630 eq. 10-9/10-11: S = 25400/CN - 254, Ia = ratio*S, Q = (P-Ia)^2/(P-Ia+S) for P > Ia)."""
+    combo = payload["combo_raster"]
+    mapping = {int(v): float(c) for v, c in payload["cn_map"]}
+    rain = float(payload["rain_mm"])
+    ratio = float(payload["ia_ratio"])
+    cn_out, q_out = payload["cn_out"], payload["q_out"]
+    inputs = payload.get("inputs") or []
+    overwrite = _is_overwrite(payload)
+    for out in (cn_out, q_out):
+        err = _check_safe_output(out, inputs, overwrite)
+        if err:
+            print(err, file=sys.stderr)
+            return 1
+    checkout_spatial_analyst()
+    from arcpy.sa import Con, Lookup, SetNull, Square
+
+    arcpy.management.AddField(combo, "GK_CN", "DOUBLE")
+    with arcpy.da.UpdateCursor(combo, ["Value", "GK_CN"]) as cur:
+        for row in cur:
+            v = int(row[0])
+            if v not in mapping:
+                print(f"Combination {v} has no CN from GeoKit.", file=sys.stderr)
+                return 1
+            row[1] = mapping[v]
+            cur.updateRow(row)
+    looked = Lookup(combo, "GK_CN")
+    cn_r = SetNull(looked < 0, looked)  # -1 = excluded (cloud)
+    s_r = 25400.0 / cn_r - 254.0
+    ia_r = s_r * ratio
+    q_r = Con(ia_r < rain, Square(rain - ia_r) / (rain - ia_r + s_r), 0.0)
+    for r, out in ((cn_r, cn_out), (q_r, q_out)):
+        parent = os.path.dirname(out)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        if overwrite and arcpy.Exists(out):
+            arcpy.management.Delete(out)
+        r.save(out)
+        print(f"OK Raster -> {out}")
+    return 0
+
+
 def cmd_hydro_flood_inundation(payload):
     """Coastal/rob flood inundation simulation (Bathtub Model) from DEM across water-level scenarios."""
     dem_path = payload["dem"]
@@ -3902,6 +4065,8 @@ HANDLERS = {
     "hydro_delineate": cmd_hydro_delineate,
     "hydro_basin": cmd_hydro_basin,
     "hydro_flood_inundation": cmd_hydro_flood_inundation,
+    "hydro_cn_tabulate": cmd_hydro_cn_tabulate,
+    "hydro_cn_write": cmd_hydro_cn_write,
 }
 
 
@@ -4030,7 +4195,7 @@ def _stage_geojson_payload(payload):
     import shutil
     import tempfile
 
-    keys = ("input", "aoi", "overlay", "mask", "extent", "near", "zones", "points")
+    keys = ("input", "aoi", "overlay", "mask", "extent", "near", "zones", "points", "hsg")
     staged_dir = None
     updated = dict(payload)
 
