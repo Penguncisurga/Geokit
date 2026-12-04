@@ -8,7 +8,7 @@
 use anyhow::{bail, Result};
 use serde::Serialize;
 
-pub use super::water_balance_csv::{parse_monthly_csv, Columns};
+pub use super::water_balance_csv::{month_from_label, parse_monthly_csv, Columns};
 
 /// F.J. Mock parameters (catchment-specific, to be calibrated against observed discharge).
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -277,6 +277,39 @@ pub fn dependable_flow(flows: &[f64], exceed_pct: f64) -> Option<f64> {
         return Some(q[lo - 1]);
     }
     Some(q[lo - 1] + (q[lo] - q[lo - 1]) * frac)
+}
+
+/// Dependable flow of one calendar month across the years of the record
+/// (SNI 6738:2015 Pasal 6.2, discrete mode).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MonthlyDependable {
+    /// Calendar month, 1 = January.
+    pub month: usize,
+    /// Number of values (years) for this month.
+    pub years: usize,
+    pub q80: Option<f64>,
+    pub q90: Option<f64>,
+}
+
+/// Q80 and Q90 per calendar month: the flows of each month are ranked across years
+/// (SNI 6738:2015 Pasal 6.2), with the same Weibull rule as [`dependable_flow`].
+/// `flows` pairs each value with its calendar month (1-12); months without data are left out.
+pub fn dependable_flow_by_month(flows: &[(usize, f64)]) -> Vec<MonthlyDependable> {
+    (1..=12)
+        .filter_map(|month| {
+            let q: Vec<f64> = flows
+                .iter()
+                .filter(|(m, _)| *m == month)
+                .map(|(_, v)| *v)
+                .collect();
+            (!q.is_empty()).then(|| MonthlyDependable {
+                month,
+                years: q.len(),
+                q80: dependable_flow(&q, 80.0),
+                q90: dependable_flow(&q, 90.0),
+            })
+        })
+        .collect()
 }
 
 /// Evapotranspiration the soil could not supply, per month (mm).
@@ -588,6 +621,136 @@ mod tests {
                 bad.label
             );
         }
+    }
+
+    /// SNI 6738:2015 Lampiran A: 20 years (1982-2001) x 12 months, Tabel A.1.1 (m3/s).
+    const SNI_6738_A11: [[f64; 12]; 20] = [
+        [
+            118.0, 63.9, 77.2, 155.0, 39.6, 23.9, 14.2, 9.1, 8.2, 6.2, 9.8, 92.2,
+        ],
+        [
+            104.0, 117.0, 116.0, 127.0, 99.3, 32.4, 16.3, 6.7, 2.2, 28.5, 94.5, 69.6,
+        ],
+        [
+            138.0, 136.0, 104.0, 140.0, 109.0, 41.9, 23.1, 30.8, 117.0, 101.0, 80.3, 138.0,
+        ],
+        [
+            116.0, 118.0, 84.6, 115.0, 78.0, 93.2, 54.2, 18.1, 39.1, 68.8, 40.2, 100.0,
+        ],
+        [
+            110.0, 74.4, 210.0, 146.0, 62.0, 73.8, 59.9, 44.7, 72.5, 82.5, 144.0, 64.8,
+        ],
+        [
+            73.5, 84.2, 122.0, 111.0, 54.0, 43.7, 20.0, 6.3, 7.0, 24.0, 58.4, 117.0,
+        ],
+        [
+            184.0, 169.0, 106.0, 101.0, 143.0, 48.2, 15.3, 13.6, 12.4, 52.9, 78.9, 165.0,
+        ],
+        [
+            76.0, 131.0, 69.7, 165.0, 122.0, 51.5, 32.9, 41.4, 34.4, 44.2, 64.3, 132.0,
+        ],
+        [
+            67.7, 136.0, 87.6, 92.7, 63.6, 57.5, 26.9, 31.7, 24.8, 13.3, 22.3, 108.0,
+        ],
+        [
+            71.8, 64.1, 155.0, 123.0, 43.8, 42.9, 29.0, 5.7, 6.9, 6.3, 115.0, 96.7,
+        ],
+        [
+            138.0, 126.0, 173.0, 171.0, 90.2, 50.6, 34.0, 28.6, 42.7, 81.7, 97.6, 141.0,
+        ],
+        [
+            77.4, 51.8, 164.0, 106.0, 67.4, 45.9, 13.8, 23.8, 15.2, 17.8, 56.7, 128.0,
+        ],
+        [
+            173.0, 166.0, 149.0, 167.0, 68.7, 41.1, 7.2, 5.3, 6.0, 9.2, 35.3, 46.8,
+        ],
+        [
+            92.4, 79.2, 123.0, 111.0, 69.6, 74.8, 65.2, 11.8, 19.1, 32.5, 103.0, 66.6,
+        ],
+        [
+            99.9, 89.0, 97.9, 111.0, 39.0, 27.6, 27.0, 19.1, 28.6, 45.5, 184.0, 128.0,
+        ],
+        [
+            88.2, 56.7, 55.6, 72.6, 72.5, 14.1, 9.6, 8.4, 6.4, 8.8, 14.1, 37.0,
+        ],
+        [
+            56.1, 156.0, 174.0, 181.0, 92.2, 80.9, 129.0, 39.4, 37.1, 76.9, 129.0, 96.1,
+        ],
+        [
+            118.0, 83.9, 113.0, 113.0, 96.2, 37.1, 17.3, 10.6, 8.8, 41.4, 106.0, 106.0,
+        ],
+        [
+            125.0, 81.8, 35.2, 43.0, 81.0, 79.3, 44.8, 79.9, 25.1, 132.0, 176.0, 42.0,
+        ],
+        [
+            120.0, 116.0, 103.0, 194.0, 102.0, 65.4, 19.4, 33.3, 31.1, 115.0, 226.0, 83.7,
+        ],
+    ];
+
+    #[test]
+    fn dependable_flow_matches_sni_6738_2015_annex_a() {
+        // Continuous mode (Pasal 6.1), n = 240, Weibull m/(n+1): Q80 27.12, Q90 13.33.
+        // The printed Tabel A.1.2 (27.60 / 13.60) ranks with m/n, contrary to Persamaan (1).
+        let all: Vec<f64> = SNI_6738_A11.iter().flatten().copied().collect();
+        close(
+            dependable_flow(&all, 80.0).unwrap(),
+            27.12,
+            1e-3,
+            "continuous Q80",
+        );
+        close(
+            dependable_flow(&all, 90.0).unwrap(),
+            13.33,
+            1e-3,
+            "continuous Q90",
+        );
+        // Discrete mode per calendar month (Pasal 6.2, Tabel A.2.1), n = 20, Weibull m/21.
+        let expected: [(f64, f64); 12] = [
+            (74.000, 68.110),  // Jan
+            (66.160, 57.420),  // Feb
+            (78.680, 57.010),  // Mar
+            (102.000, 74.610), // Apr
+            (55.600, 40.020),  // Mei
+            (33.340, 24.270),  // Jun
+            (14.420, 10.020),  // Jul
+            (7.040, 5.760),    // Agust
+            (6.920, 6.040),    // Sep
+            (10.020, 6.550),   // Oct
+            (36.280, 14.920),  // Nov
+            (65.160, 42.480),  // Des
+        ];
+        let pairs: Vec<(usize, f64)> = SNI_6738_A11
+            .iter()
+            .flat_map(|year| year.iter().enumerate().map(|(i, q)| (i + 1, *q)))
+            .collect();
+        let by_month = dependable_flow_by_month(&pairs);
+        assert_eq!(by_month.len(), 12);
+        for (got, (q80, q90)) in by_month.iter().zip(expected) {
+            assert_eq!(got.years, 20, "month {}", got.month);
+            close(
+                got.q80.unwrap(),
+                q80,
+                1e-3,
+                &format!("Q80 month {}", got.month),
+            );
+            close(
+                got.q90.unwrap(),
+                q90,
+                1e-3,
+                &format!("Q90 month {}", got.month),
+            );
+        }
+    }
+
+    #[test]
+    fn dependable_flow_by_month_skips_empty_months_and_short_records() {
+        let pairs = [(1, 10.0), (1, 20.0), (3, 5.0)];
+        let by_month = dependable_flow_by_month(&pairs);
+        assert_eq!(by_month.len(), 2);
+        assert_eq!((by_month[0].month, by_month[0].years), (1, 2));
+        // P = 80% needs rank 0.8 * 3 = 2.4 > n = 2: outside the record.
+        assert_eq!(by_month[0].q80, None);
+        assert_eq!((by_month[1].month, by_month[1].q90), (3, None));
     }
 
     #[test]
