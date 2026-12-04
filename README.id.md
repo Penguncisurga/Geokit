@@ -295,6 +295,8 @@ geokit live layout --template esri --esri-name "Title Bar A4 Landscape" --map Ma
 # Lembar RBI (SNI 6502, 1:10.000-1:250.000) dan peta KLHK (Perdirjen PKTL P.6/2017) pada ukuran kertas resmi
 geokit live layout --template rbi --scale 25000 --map Map3 --zoom-layer batas_studi
 geokit live layout --template klhk --scale 50000 --map Map3 --title "PETA AREAL KERJA" --area-layer batas_studi --signature-parties
+# Peta geologi (SNI 13-4691-1998, potret 65x100 cm) dengan layer satuan batuan dan gambar penampang Anda
+geokit live layout --template geologi --scale 50000 --map Map3 --region "DAERAH STUDI" --unit-layer satuan_batuan --section-image ./penampang.png
 geokit live atlas Batas_Kecamatan --field WADMKC --out-dir ./atlas_out --format pdf --dpi 300 --scale auto --region-prefix "KECAMATAN"
 geokit live save --out ./peta_kerja.mxd
 

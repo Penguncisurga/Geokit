@@ -420,6 +420,7 @@ def _logo(page, box, path, warnings):
         w, h = pic.elementWidth, pic.elementHeight
         f = min((x2 - x1 - 2 * pad) / w, (y2 - y1 - 2 * pad) / h)
         pic.elementWidth, pic.elementHeight = w * f, h * f
+        pic.setAnchor("BOTTOM_LEFT_CORNER")  # Pro anchors a new picture at its top-left corner
         pic.elementPositionX = (x1 + x2 - w * f) / 2.0
         pic.elementPositionY = (y1 + y2 - h * f) / 2.0
     except Exception as exc:  # a bad picture must not lose the layout

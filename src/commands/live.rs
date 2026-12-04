@@ -17,9 +17,12 @@ const PRO_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_pe
 const PRO_ESRI_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_esri.py");
 const PRO_SNI_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_sni.py");
 const PRO_SNI_SPECS_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_sni_specs.py");
+const PRO_GEOLOGI_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_geologi.py");
 /// Scales the standards set: SNI 6502 parts 1-4 and Perdirjen PKTL P.6/2017 (Tabel 3, p. 11).
 const RBI_SCALES: [u32; 4] = [10_000, 25_000, 50_000, 250_000];
 const KLHK_SCALES: [u32; 4] = [25_000, 50_000, 100_000, 250_000];
+/// SNI 13-4691-1998 butir 1.4(2) and 2.7: the large-scale systematic geological maps.
+const GEOLOGI_SCALES: [u32; 4] = [25_000, 50_000, 100_000, 250_000];
 /// Source of `Install/geokit_addin.py` inside the embedded .esriaddin
 /// (tests/python_runner_checks.py keeps the two identical).
 const ARCMAP_ADDIN_SOURCE: &str = include_str!("../../addin/arcmap/Install/geokit_addin.py");
@@ -411,13 +414,13 @@ pub struct LayoutArgs {
     /// View mode: layout or data
     #[arg(long)]
     view: Option<String>,
-    /// Built-in layout generator: "perkabig" (strict PerKaBIG No. 3 Tahun 2016 7-section layout), "rbi" (SNI 6502 peta rupa bumi, Lampiran D; needs --scale), "klhk" (Perdirjen PKTL P.6/2017 peta LHK, Tabel 3; needs --scale) or "esri" (a template from your own ArcGIS Pro installation, see --esri-name). rbi, klhk and esri are ArcGIS Pro only
+    /// Built-in layout generator: "perkabig" (strict PerKaBIG No. 3 Tahun 2016 7-section layout), "rbi" (SNI 6502 peta rupa bumi, Lampiran D; needs --scale), "klhk" (Perdirjen PKTL P.6/2017 peta LHK, Tabel 3; needs --scale), "geologi" (SNI 13-4691-1998 large-scale geological map, Gambar 7, portrait; needs --scale) or "esri" (a template from your own ArcGIS Pro installation, see --esri-name). rbi, klhk, geologi and esri are ArcGIS Pro only
     #[arg(long)]
     template: Option<String>,
     /// Esri template for --template esri: a .pagx file name without extension from your ArcGIS Pro installation (e.g. "Title Bar A4 Landscape", "Summary A4 Portrait", "A3 Landscape"); an unknown name lists the available ones. ArcGIS Pro only
     #[arg(long)]
     esri_name: Option<String>,
-    /// Paper size. perkabig: a4 (default, 29.7x21.0 cm), a3, a2 (ArcGIS Pro only), a1 or a0; PerKaBIG 3/2016 itself sets A0 and A1 landscape only. rbi and klhk: sni (default: the size the standard sets, e.g. 82.5x52.5 cm for RBI 1:25.000, 80x60 cm for KLHK 1:50.000) or an A size
+    /// Paper size. perkabig: a4 (default, 29.7x21.0 cm), a3, a2 (ArcGIS Pro only), a1 or a0; PerKaBIG 3/2016 itself sets A0 and A1 landscape only. rbi, klhk and geologi: sni (default: the size the standard sets, e.g. 82.5x52.5 cm for RBI 1:25.000, 80x60 cm for KLHK 1:50.000, 65x100 cm portrait for geologi) or an A size (portrait for geologi)
     #[arg(long, value_parser = ["sni", "a4", "a3", "a2", "a1", "a0"])]
     paper: Option<String>,
     /// Page orientation for perkabig template; portrait (ArcGIS Pro only, not in PerKaBIG 3/2016) puts the information panel below the map in three columns
@@ -471,10 +474,10 @@ pub struct LayoutArgs {
     /// North arrow style for perkabig layout: big (default Indonesian 'U' Gambar D.5 vector arrow) or classic (compass rose)
     #[arg(long, default_value = "big")]
     north_style: String,
-    /// Map scale denominator for rbi (10000, 25000, 50000, 250000: SNI 6502) and klhk (25000, 50000, 100000, 250000: Perdirjen PKTL P.6/2017)
+    /// Map scale denominator for rbi (10000, 25000, 50000, 250000: SNI 6502), klhk (25000, 50000, 100000, 250000: Perdirjen PKTL P.6/2017) and geologi (25000, 50000, 100000, 250000: SNI 13-4691-1998)
     #[arg(long)]
     scale: Option<u32>,
-    /// Magnetic declination in degrees, east positive, for the rbi north diagram (US/UG/UM); without it the declination is left to fill in by hand
+    /// Magnetic declination in degrees, east positive, for the rbi and geologi north diagram (US/UG/UM); without it the declination is left to fill in by hand
     #[arg(long, allow_hyphen_values = true)]
     declination: Option<f64>,
     /// Contour interval of your contour data in metres, for the rbi projection block (left out when not given; a value other than the SNI interval is warned about)
@@ -486,7 +489,7 @@ pub struct LayoutArgs {
     /// Polygon layer of the map whose area klhk prints as "Luas Areal" (computed in UTM, ha with the Perdirjen's decimals)
     #[arg(long)]
     area_layer: Option<String>,
-    /// Legal basis of the map for klhk ("Dasar pembuatan peta", item 12)
+    /// Legal basis of the map for klhk ("Dasar pembuatan peta", item 12); the base map source for geologi (item 10)
     #[arg(long)]
     basis: Option<String>,
     /// Signature block text for klhk item 15 (place and date, position, name); without it the box is left to fill in by hand
@@ -495,6 +498,12 @@ pub struct LayoutArgs {
     /// Add the klhk row for signatures of the parties under map and panel (Gambar 11, +15 cm)
     #[arg(long)]
     signature_parties: bool,
+    /// Layer of the map with the geological units, listed under geologi item 5 (Uraian satuan); every other layer goes to item 6 (Simbol)
+    #[arg(long)]
+    unit_layer: Option<String>,
+    /// Your own cross-section picture (PNG/JPG) for geologi item 9; without it the box is left to fill in by hand
+    #[arg(long)]
+    section_image: Option<PathBuf>,
     #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
     port: u16,
 }
@@ -577,12 +586,13 @@ fn check_pro_engine(ping: &Value, template: &str) -> Result<()> {
     Ok(())
 }
 
-/// rbi and klhk need one of the scales their standard sets, and are landscape only.
+/// rbi, klhk and geologi need one of the scales their standard sets; rbi and klhk are landscape
+/// only, geologi is always portrait (Gambar 7), so it ignores --orientation.
 fn check_sni_request(template: &str, scale: Option<u32>, orientation: &str) -> Result<()> {
-    let (allowed, source): (&[u32], &str) = if template == "rbi" {
-        (&RBI_SCALES, "SNI 6502")
-    } else {
-        (&KLHK_SCALES, "Perdirjen PKTL P.6/2017")
+    let (allowed, source): (&[u32], &str) = match template {
+        "rbi" => (&RBI_SCALES, "SNI 6502"),
+        "geologi" => (&GEOLOGI_SCALES, "SNI 13-4691-1998"),
+        _ => (&KLHK_SCALES, "Perdirjen PKTL P.6/2017"),
     };
     let list = allowed
         .iter()
@@ -594,7 +604,7 @@ fn check_sni_request(template: &str, scale: Option<u32>, orientation: &str) -> R
         Some(s) => bail!("--template {template} takes --scale {list} ({source}); got {s}."),
         None => bail!("--template {template} needs --scale: {list} ({source})."),
     }
-    if orientation != "landscape" {
+    if template != "geologi" && orientation != "landscape" {
         bail!("--template {template} is landscape only.");
     }
     Ok(())
@@ -963,6 +973,7 @@ fn install_pro_bridge(out: Option<&Path>) -> Result<()> {
         ("geokit_pro_layout_esri.py", PRO_ESRI_LAYOUT_SCRIPT),
         ("geokit_pro_layout_sni.py", PRO_SNI_LAYOUT_SCRIPT),
         ("geokit_pro_layout_sni_specs.py", PRO_SNI_SPECS_SCRIPT),
+        ("geokit_pro_layout_geologi.py", PRO_GEOLOGI_LAYOUT_SCRIPT),
     ] {
         let path = target_dir.join(file);
         std::fs::write(&path, src)
@@ -1576,17 +1587,19 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                 basis,
                 signature,
                 signature_parties,
+                unit_layer,
+                section_image,
                 port,
             } = *args;
             let tpl = template.as_deref().map(str::to_lowercase);
             let perkabig = tpl.as_deref() == Some("perkabig");
             let esri = tpl.as_deref() == Some("esri");
-            let sni = matches!(tpl.as_deref(), Some("rbi" | "klhk"));
+            let sni = matches!(tpl.as_deref(), Some("rbi" | "klhk" | "geologi"));
             if esri && esri_name.as_deref().is_none_or(|n| n.trim().is_empty()) {
                 bail!("--template esri needs --esri-name, e.g. --esri-name \"Title Bar A4 Landscape\".");
             }
             if perkabig && paper.as_deref() == Some("sni") {
-                bail!("--paper sni is for --template rbi and klhk; PerKaBIG takes a4, a3, a2, a1 or a0.");
+                bail!("--paper sni is for --template rbi, klhk and geologi; PerKaBIG takes a4, a3, a2, a1 or a0.");
             }
             if sni {
                 check_sni_request(tpl.as_deref().unwrap_or_default(), scale, &orientation)?;
@@ -1634,6 +1647,8 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                     "basis": basis,
                     "signature": signature,
                     "signature_parties": signature_parties,
+                    "unit_layer": unit_layer,
+                    "section_image": section_image.as_deref().map(abs_string),
                 }),
             )?;
             if perkabig {
@@ -1760,6 +1775,11 @@ mod tests {
             .to_string();
         assert!(e.contains("needs --scale"), "{e}");
         assert!(check_sni_request("rbi", Some(25_000), "portrait").is_err());
+        assert!(check_sni_request("geologi", Some(100_000), "landscape").is_ok());
+        let e = check_sni_request("geologi", Some(10_000), "landscape")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("SNI 13-4691-1998"), "{e}");
         // An older bridge answers ok without building it.
         let old = json!({ "ok": true, "engine": "ArcGIS Pro", "updated_elements": [] });
         let e = check_sni_result(&old, "rbi").unwrap_err().to_string();
