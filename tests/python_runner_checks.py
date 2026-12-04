@@ -1589,6 +1589,36 @@ def stop_bridge():
     print("[OK] Pro toolbox Start reloads the installed bridge and frees the old port first")
 
 
+def check_bridge_fingerprint():
+    """`ping` reports bridge_fingerprint: FNV-1a 64 of the bridge file, CRLF read as LF.
+
+    The Rust side (live::code_fingerprint) hashes the copies inside the binary; both are
+    pinned to the same vectors, and the add-in zip must carry the repo's geokit_addin.py.
+    """
+    import tempfile
+
+    for rel in ("scripts/arcgis_pro_live_bridge.py", "addin/arcmap/Install/geokit_addin.py"):
+        src = open(os.path.join(ROOT, rel), encoding="utf-8").read()
+        start = src.index("def _source_fingerprint():")
+        end = src.index("BRIDGE_FINGERPRINT = _source_fingerprint()")
+        assert '"bridge_fingerprint": BRIDGE_FINGERPRINT' in src, rel
+        for content, want in ((b"a", "af63dc4c8601ec8c"), (b"a\r\nb\n", "78ed6781f136a14e")):
+            with tempfile.TemporaryDirectory() as tmp:
+                fake = os.path.join(tmp, "bridge.py")
+                with open(fake, "wb") as fh:
+                    fh.write(content)
+                ns = {"os": os, "__file__": fake}
+                exec(src[start:end], ns)
+                got = ns["_source_fingerprint"]()
+                assert got == want, (rel, content, got)
+    with zipfile.ZipFile(os.path.join(ROOT, "addin/arcmap/geokit-arcmap.esriaddin")) as zf:
+        zipped = zf.read("Install/geokit_addin.py").replace(b"\r\n", b"\n")
+    with open(os.path.join(ROOT, "addin/arcmap/Install/geokit_addin.py"), "rb") as fh:
+        repo = fh.read().replace(b"\r\n", b"\n")
+    assert zipped == repo, "geokit-arcmap.esriaddin is stale: run python addin/arcmap/build_addin.py"
+    print("[OK] Bridge fingerprint: same FNV-1a vectors as Rust; .esriaddin carries the repo add-in source")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -1609,4 +1639,5 @@ if __name__ == "__main__":
     check_pro_layer_fields_off_main_thread()
     check_pro_unique_style_line_width_and_class_order()
     check_pro_toolbox_start_reloads_bridge()
+    check_bridge_fingerprint()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

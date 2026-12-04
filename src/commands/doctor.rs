@@ -20,6 +20,8 @@ struct LiveAndDaemonStatus {
     /// answering, or older than 2.19).
     bridge_version: Option<String>,
     bridge_version_mismatch: bool,
+    /// Same version, different code (from another build): see `live::bridge_status`.
+    bridge_code_differs: bool,
     arcmap_daemon_port: u16,
     arcmap_daemon_running: bool,
     arcgis_daemon_port: u16,
@@ -69,13 +71,17 @@ pub fn run(
         std::time::Duration::from_millis(80),
     )
     .is_ok();
-    let (bridge_version, bridge_version_mismatch) = if live_bridge_running {
-        crate::commands::live::ping_live_bridge(live_port, 3)
-            .map(|resp| crate::commands::live::bridge_version_status(&resp))
-            .unwrap_or((None, false))
-    } else {
-        (None, false)
-    };
+    let bridge = live_bridge_running
+        .then(|| crate::commands::live::ping_live_bridge(live_port, 3))
+        .flatten()
+        .map(|resp| crate::commands::live::bridge_status(&resp));
+    let bridge_warning = bridge
+        .as_ref()
+        .filter(|s| s.mismatch())
+        .map(|s| s.warning());
+    let bridge_version = bridge.as_ref().and_then(|s| s.version.clone());
+    let bridge_version_mismatch = bridge.as_ref().is_some_and(|s| s.mismatch());
+    let bridge_code_differs = bridge.as_ref().is_some_and(|s| s.code_differs);
 
     let am_port = arcmap_daemon_port();
     let ap_port = arcpy_daemon_port();
@@ -90,6 +96,7 @@ pub fn run(
         live_bridge_running,
         bridge_version,
         bridge_version_mismatch,
+        bridge_code_differs,
         arcmap_daemon_port: am_port,
         arcmap_daemon_running,
         arcgis_daemon_port: ap_port,
@@ -212,12 +219,8 @@ pub fn run(
             "idle"
         }
     );
-    if bridges.bridge_version_mismatch {
-        println!(
-            "      {}",
-            crate::commands::live::bridge_version_warning(bridges.bridge_version.as_deref())
-                .yellow()
-        );
+    if let Some(w) = &bridge_warning {
+        println!("      {}", w.yellow());
     }
     println!(
         "  {} Hot-Worker Daemons: ArcMap({am_port})={} | ArcGIS Pro({ap_port})={} | Auth Token={}",
