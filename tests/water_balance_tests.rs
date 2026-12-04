@@ -74,7 +74,18 @@ fn water_balance_cli_mock_golden_reports_and_safe_mode() {
     }
     // Three months are too few for Q80 / Q90 (Weibull rank outside the record).
     assert!(report["summary"]["q80_m3s"].is_null());
+    let by_month = report["dependable_by_month"].as_array().unwrap();
+    let names: Vec<&str> = by_month
+        .iter()
+        .map(|m| m["month"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Jan", "Jul", "Oct"]);
+    assert!(by_month
+        .iter()
+        .all(|m| m["years"] == 1 && m["q80_m3s"].is_null()));
     let notes = report["provenance"]["notes"].to_string();
+    assert!(notes.contains("SNI 6738:2015 Pasal 4.1a"), "{notes}");
+    assert!(notes.contains("Jan (1)"), "{notes}");
     assert!(report["provenance"]["method_source"]
         .as_str()
         .unwrap()
@@ -337,4 +348,66 @@ fn water_balance_over_mcp_readonly_and_validation() {
         .as_str()
         .unwrap()
         .contains("dem"));
+}
+
+/// Q80/Q90 per calendar month (SNI 6738:2015 discrete mode) agree with ranking each month's
+/// discharges from the monthly table; 12 years need no short-record note.
+#[test]
+fn water_balance_reports_dependable_flow_per_calendar_month() {
+    let dir = tempdir().unwrap();
+    let csv = dir.path().join("hujan12.csv");
+    let mut text = String::from("MONTH,P_MM,PET_MM,RAIN_DAYS\n");
+    for y in 2010..2022 {
+        for m in 1..=12u32 {
+            // Wet Nov-Apr, dry Jun-Sep, varying by year.
+            let wet = matches!(m, 11 | 12 | 1..=4);
+            let p = if wet {
+                250 + (y - 2010) * 13 % 90
+            } else {
+                40 + (y * m as i32) % 70
+            };
+            let rd = if wet { 16 } else { 5 };
+            text.push_str(&format!("{y}-{m:02},{p},140,{rd}\n"));
+        }
+    }
+    fs::write(&csv, text).unwrap();
+    let res = geokit_bin()
+        .args(["hydro", "water-balance", csv.to_str().unwrap()])
+        .args(GOLDEN_ARGS)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+    let months = report["months"].as_array().unwrap();
+    let by_month = report["dependable_by_month"].as_array().unwrap();
+    assert_eq!(by_month.len(), 12);
+    for (i, row) in by_month.iter().enumerate() {
+        assert_eq!(row["years"], 12);
+        let mut q: Vec<f64> = months
+            .iter()
+            .filter(|m| {
+                m["month"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("-{:02}", i + 1))
+            })
+            .map(|m| m["q_m3s"].as_f64().unwrap())
+            .collect();
+        q.sort_by(|a, b| b.partial_cmp(a).unwrap());
+        // n = 12: P80 -> rank 10.4, P90 -> rank 11.7 (Weibull m/(n+1), linear interpolation)
+        let at = |r: f64| q[r as usize - 1] + (q[r as usize] - q[r as usize - 1]) * r.fract();
+        close(row["q80_m3s"].as_f64().unwrap(), at(10.4), "Q80 per month");
+        close(row["q90_m3s"].as_f64().unwrap(), at(11.7), "Q90 per month");
+    }
+    let notes = report["provenance"]["notes"].to_string();
+    assert!(
+        !notes.contains("Pasal 4.1a"),
+        "12 years need no note: {notes}"
+    );
+    assert!(notes.contains("Pasal 6.2"), "{notes}");
 }
