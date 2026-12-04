@@ -590,12 +590,19 @@ fn tool_definitions() -> Value {
                     "outline_style": { "type": "string", "enum": ["solid", "dash", "dot", "dashdot", "admin-kab", "admin-kec", "admin-desa"], "description": "True CartographicLineSymbol dash or BIG admin boundary pattern" },
                     "name": { "type": "string", "description": "New clean TOC/legend display name (for rename); name of the new map/layout (for create-map, create-layout) or of the map/layout to open (for activate)" },
                     "padding": { "type": "number", "description": "Zoom extent padding ratio e.g. 0.12 (for zoom)" },
-                    "scale": { "type": "string", "description": "Target scale or 'auto' to snap to standard scale (for zoom)" },
+                    "scale": { "type": "string", "description": "Target scale or 'auto' to snap to standard scale (for zoom); for the rbi layout 10000, 25000, 50000 or 250000 (SNI 6502), for klhk 25000, 50000, 100000 or 250000 (Perdirjen PKTL P.6/2017)" },
                     "halo": { "type": "boolean", "description": "White halo around labels (for labels, default: true)" },
                     "font_size": { "type": "number", "description": "Label font size in pt (for labels)" },
-                    "template": { "type": "string", "enum": ["perkabig", "esri"], "description": "Layout generator (for layout): perkabig (PerKaBIG No. 3/2016 7-section layout) or esri (a template imported from the user's own ArcGIS Pro installation, named by esri_name; ArcGIS Pro only)" },
+                    "template": { "type": "string", "enum": ["perkabig", "rbi", "klhk", "esri"], "description": "Layout generator (for layout): perkabig (PerKaBIG No. 3/2016 7-section layout), rbi (SNI 6502 Lampiran D, needs scale), klhk (Perdirjen PKTL P.6/2017 Tabel 3, needs scale) or esri (a template imported from the user's own ArcGIS Pro installation, named by esri_name); rbi, klhk and esri are ArcGIS Pro only" },
+                    "declination": { "type": "number", "description": "Magnetic declination in degrees, east positive, for the rbi north diagram; omitted means left to fill in by hand" },
+                    "contour_interval": { "type": "number", "description": "Contour interval of the user's contour data in metres, printed in the rbi projection block" },
+                    "letter_number": { "type": "string", "description": "klhk: letter number and date (maps attached to a letter)" },
+                    "area_layer": { "type": "string", "description": "klhk: polygon layer of the map whose area is printed as Luas Areal (computed in UTM)" },
+                    "basis": { "type": "string", "description": "klhk: legal basis of the map (Dasar pembuatan peta)" },
+                    "signature": { "type": "string", "description": "klhk: signature block text (place and date, position, name)" },
+                    "signature_parties": { "type": "boolean", "description": "klhk: add the row for signatures of the parties (Gambar 11, +15 cm)" },
                     "esri_name": { "type": "string", "description": "Esri template for template=esri: .pagx file name without extension, e.g. 'Title Bar A4 Landscape', 'Summary A4 Portrait', 'A3 Landscape'; an unknown name returns the list this ArcGIS Pro has" },
-                    "paper": { "type": "string", "enum": ["a4", "a3", "a2", "a1", "a0"], "description": "Paper size for create-layout and the perkabig layout: a4 (default), a3, a2, a1 or a0 (perkabig a2 is ArcGIS Pro only)" },
+                    "paper": { "type": "string", "enum": ["sni", "a4", "a3", "a2", "a1", "a0"], "description": "Paper size for create-layout and the perkabig layout: a4 (default), a3, a2, a1 or a0 (perkabig a2 is ArcGIS Pro only); for rbi and klhk: sni (default, the size the standard sets) or an A size" },
                     "region": { "type": "string", "description": "Region / study area name (bold header line 3, e.g. 'KABUPATEN KENDAL')" },
                     "sheet_number": { "type": "string", "description": "Optional BIG sheet number in blue (e.g. 'Lembar: 33.24.01.2001')" },
                     "author": { "type": "string", "description": "Map author / publisher / institution name (PerKaBIG Section 5)" },
@@ -2068,6 +2075,20 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(en) = str_arg(args, "esri_name") {
                 cli_args.extend(["--esri-name".into(), en.into()]);
+            }
+            for key in ["declination", "contour_interval"] {
+                if let Some(v) = args.get(key).and_then(|v| v.as_f64()) {
+                    // `--flag=value`, so a negative declination is not read as a flag.
+                    cli_args.push(format!("--{}={v}", key.replace('_', "-")));
+                }
+            }
+            for key in ["letter_number", "area_layer", "basis", "signature"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+            if bool_arg(args, "signature_parties") {
+                cli_args.push("--signature-parties".into());
             }
             if let Some(pp) = str_arg(args, "paper") {
                 cli_args.extend(["--paper".into(), pp.into()]);

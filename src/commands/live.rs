@@ -15,6 +15,11 @@ const ARCMAP_ADDIN_BYTES: &[u8] = include_bytes!("../../addin/arcmap/geokit-arcm
 const PRO_BRIDGE_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_live_bridge.py");
 const PRO_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_perkabig.py");
 const PRO_ESRI_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_esri.py");
+const PRO_SNI_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_sni.py");
+const PRO_SNI_SPECS_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_sni_specs.py");
+/// Scales the standards set: SNI 6502 parts 1-4 and Perdirjen PKTL P.6/2017 (Tabel 3, p. 11).
+const RBI_SCALES: [u32; 4] = [10_000, 25_000, 50_000, 250_000];
+const KLHK_SCALES: [u32; 4] = [25_000, 50_000, 100_000, 250_000];
 /// Source of `Install/geokit_addin.py` inside the embedded .esriaddin
 /// (tests/python_runner_checks.py keeps the two identical).
 const ARCMAP_ADDIN_SOURCE: &str = include_str!("../../addin/arcmap/Install/geokit_addin.py");
@@ -337,7 +342,7 @@ pub enum LiveCommand {
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
-    /// Build a PerKaBIG No. 3/2016 layout (A4/A3/A1/A0 landscape; A2 and portrait on ArcGIS Pro: UTM/DMS grids, North+Scale, Dual Insets, CRS, Author, KETERANGAN, Source) or update layout view/text live
+    /// Build a layout (PerKaBIG No. 3/2016; on ArcGIS Pro also RBI after SNI 6502, KLHK after Perdirjen PKTL P.6/2017, or an Esri template from your Pro install) or update layout view/text live
     Layout(Box<LayoutArgs>),
     /// Run ANY ArcToolbox tool inside the live ArcMap window (auto-checks out Spatial/3D/Network extensions)
     RunGp {
@@ -406,15 +411,15 @@ pub struct LayoutArgs {
     /// View mode: layout or data
     #[arg(long)]
     view: Option<String>,
-    /// Built-in layout generator: "perkabig" (strict PerKaBIG No. 3 Tahun 2016 7-section layout) or "esri" (a template from your own ArcGIS Pro installation, see --esri-name)
+    /// Built-in layout generator: "perkabig" (strict PerKaBIG No. 3 Tahun 2016 7-section layout), "rbi" (SNI 6502 peta rupa bumi, Lampiran D; needs --scale), "klhk" (Perdirjen PKTL P.6/2017 peta LHK, Tabel 3; needs --scale) or "esri" (a template from your own ArcGIS Pro installation, see --esri-name). rbi, klhk and esri are ArcGIS Pro only
     #[arg(long)]
     template: Option<String>,
     /// Esri template for --template esri: a .pagx file name without extension from your ArcGIS Pro installation (e.g. "Title Bar A4 Landscape", "Summary A4 Portrait", "A3 Landscape"); an unknown name lists the available ones. ArcGIS Pro only
     #[arg(long)]
     esri_name: Option<String>,
-    /// Paper size for perkabig template: a4 (29.7x21.0 cm), a3 (42.0x29.7 cm), a2 (59.4x42.0 cm, ArcGIS Pro only), a1 (84.1x59.4 cm), or a0 (118.9x84.1 cm). PerKaBIG 3/2016 itself sets A0 and A1 landscape only
-    #[arg(long, default_value = "a4", value_parser = ["a4", "a3", "a2", "a1", "a0"])]
-    paper: String,
+    /// Paper size. perkabig: a4 (default, 29.7x21.0 cm), a3, a2 (ArcGIS Pro only), a1 or a0; PerKaBIG 3/2016 itself sets A0 and A1 landscape only. rbi and klhk: sni (default: the size the standard sets, e.g. 82.5x52.5 cm for RBI 1:25.000, 80x60 cm for KLHK 1:50.000) or an A size
+    #[arg(long, value_parser = ["sni", "a4", "a3", "a2", "a1", "a0"])]
+    paper: Option<String>,
     /// Page orientation for perkabig template; portrait (ArcGIS Pro only, not in PerKaBIG 3/2016) puts the information panel below the map in three columns
     #[arg(long, default_value = "landscape", value_parser = ["landscape", "portrait"])]
     orientation: String,
@@ -442,7 +447,7 @@ pub struct LayoutArgs {
     /// Optional footer note / disclaimer (defaults to official PerKaBIG disclaimer)
     #[arg(long)]
     note: Option<String>,
-    /// Optional PNG logo path for the institution block (ArcMap add-in only for now)
+    /// Optional PNG logo path for the institution block (ArcMap add-in; on Pro, the klhk template)
     #[arg(long)]
     logo: Option<PathBuf>,
     /// Optional context polygon shapefile (e.g. Province boundaries) to build an automatic DIAGRAM LOKASI inset map with red extent box!
@@ -466,6 +471,30 @@ pub struct LayoutArgs {
     /// North arrow style for perkabig layout: big (default Indonesian 'U' Gambar D.5 vector arrow) or classic (compass rose)
     #[arg(long, default_value = "big")]
     north_style: String,
+    /// Map scale denominator for rbi (10000, 25000, 50000, 250000: SNI 6502) and klhk (25000, 50000, 100000, 250000: Perdirjen PKTL P.6/2017)
+    #[arg(long)]
+    scale: Option<u32>,
+    /// Magnetic declination in degrees, east positive, for the rbi north diagram (US/UG/UM); without it the declination is left to fill in by hand
+    #[arg(long, allow_hyphen_values = true)]
+    declination: Option<f64>,
+    /// Contour interval of your contour data in metres, for the rbi projection block (left out when not given; a value other than the SNI interval is warned about)
+    #[arg(long)]
+    contour_interval: Option<f64>,
+    /// Letter number and date for klhk (item 2, maps attached to a letter)
+    #[arg(long)]
+    letter_number: Option<String>,
+    /// Polygon layer of the map whose area klhk prints as "Luas Areal" (computed in UTM, ha with the Perdirjen's decimals)
+    #[arg(long)]
+    area_layer: Option<String>,
+    /// Legal basis of the map for klhk ("Dasar pembuatan peta", item 12)
+    #[arg(long)]
+    basis: Option<String>,
+    /// Signature block text for klhk item 15 (place and date, position, name); without it the box is left to fill in by hand
+    #[arg(long)]
+    signature: Option<String>,
+    /// Add the klhk row for signatures of the parties under map and panel (Gambar 11, +15 cm)
+    #[arg(long)]
+    signature_parties: bool,
     #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
     port: u16,
 }
@@ -536,14 +565,49 @@ fn check_perkabig_engine(ping: &Value, paper: &str, orientation: &str) -> Result
     Ok(())
 }
 
-/// Esri templates are imported by the ArcGIS Pro bridge only.
-fn check_esri_engine(ping: &Value) -> Result<()> {
+/// The esri, rbi and klhk generators exist in the ArcGIS Pro bridge only.
+fn check_pro_engine(ping: &Value, template: &str) -> Result<()> {
     let app = ping
         .get("app")
         .and_then(Value::as_str)
         .unwrap_or("unknown app");
     if app != "ArcGIS Pro" {
-        bail!("--template esri imports ArcGIS Pro layout templates; the running bridge is {app}.");
+        bail!("--template {template} is ArcGIS Pro only; the running bridge is {app}.");
+    }
+    Ok(())
+}
+
+/// rbi and klhk need one of the scales their standard sets, and are landscape only.
+fn check_sni_request(template: &str, scale: Option<u32>, orientation: &str) -> Result<()> {
+    let (allowed, source): (&[u32], &str) = if template == "rbi" {
+        (&RBI_SCALES, "SNI 6502")
+    } else {
+        (&KLHK_SCALES, "Perdirjen PKTL P.6/2017")
+    };
+    let list = allowed
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match scale {
+        Some(s) if allowed.contains(&s) => {}
+        Some(s) => bail!("--template {template} takes --scale {list} ({source}); got {s}."),
+        None => bail!("--template {template} needs --scale: {list} ({source})."),
+    }
+    if orientation != "landscape" {
+        bail!("--template {template} is landscape only.");
+    }
+    Ok(())
+}
+
+/// A bridge older than the rbi/klhk generator treats them as a plain text update.
+fn check_sni_result(res: &Value, template: &str) -> Result<()> {
+    if res.get("ok").and_then(Value::as_bool) == Some(true)
+        && res.get("template").and_then(Value::as_str) != Some(template)
+    {
+        bail!(
+            "The bridge did not build the {template} layout: it is older than this GeoKit. Run `geokit live install-pro-bridge`, restart the bridge in ArcGIS Pro and rerun."
+        );
     }
     Ok(())
 }
@@ -895,9 +959,15 @@ fn install_pro_bridge(out: Option<&Path>) -> Result<()> {
     let layout_path = target_dir.join("geokit_pro_layout.py");
     std::fs::write(&layout_path, PRO_LAYOUT_SCRIPT)
         .with_context(|| format!("Failed to write {}", layout_path.display()))?;
-    let esri_path = target_dir.join("geokit_pro_layout_esri.py");
-    std::fs::write(&esri_path, PRO_ESRI_LAYOUT_SCRIPT)
-        .with_context(|| format!("Failed to write {}", esri_path.display()))?;
+    for (file, src) in [
+        ("geokit_pro_layout_esri.py", PRO_ESRI_LAYOUT_SCRIPT),
+        ("geokit_pro_layout_sni.py", PRO_SNI_LAYOUT_SCRIPT),
+        ("geokit_pro_layout_sni_specs.py", PRO_SNI_SPECS_SCRIPT),
+    ] {
+        let path = target_dir.join(file);
+        std::fs::write(&path, src)
+            .with_context(|| format!("Failed to write {}", path.display()))?;
+    }
 
     let pyt_path = target_dir.join("GeoKit_Live_Bridge.pyt");
     let pyt_content = r#"# -*- coding: utf-8 -*-
@@ -1498,21 +1568,37 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                 grid,
                 grid_mode,
                 north_style,
+                scale,
+                declination,
+                contour_interval,
+                letter_number,
+                area_layer,
+                basis,
+                signature,
+                signature_parties,
                 port,
             } = *args;
             let tpl = template.as_deref().map(str::to_lowercase);
             let perkabig = tpl.as_deref() == Some("perkabig");
             let esri = tpl.as_deref() == Some("esri");
+            let sni = matches!(tpl.as_deref(), Some("rbi" | "klhk"));
             if esri && esri_name.as_deref().is_none_or(|n| n.trim().is_empty()) {
                 bail!("--template esri needs --esri-name, e.g. --esri-name \"Title Bar A4 Landscape\".");
             }
-            if (perkabig && perkabig_needs_pro(&paper, &orientation)) || esri {
+            if perkabig && paper.as_deref() == Some("sni") {
+                bail!("--paper sni is for --template rbi and klhk; PerKaBIG takes a4, a3, a2, a1 or a0.");
+            }
+            if sni {
+                check_sni_request(tpl.as_deref().unwrap_or_default(), scale, &orientation)?;
+            }
+            let pk_paper = paper.clone().unwrap_or_else(|| "a4".to_string());
+            if (perkabig && perkabig_needs_pro(&pk_paper, &orientation)) || esri || sni {
                 let ping =
                     send_live_request_with_timeout(port, &json!({ "action": "ping" }), None)?;
-                if esri {
-                    check_esri_engine(&ping)?;
+                if perkabig {
+                    check_perkabig_engine(&ping, &pk_paper, &orientation)?;
                 } else {
-                    check_perkabig_engine(&ping, &paper, &orientation)?;
+                    check_pro_engine(&ping, tpl.as_deref().unwrap_or_default())?;
                 }
             }
             let res = send_live_request(
@@ -1522,7 +1608,7 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                     "view": view,
                     "template": template,
                     "esri_name": esri_name,
-                    "paper": paper,
+                    "paper": if perkabig { Some(pk_paper.clone()) } else { paper },
                     "orientation": orientation,
                     "title": title,
                     "region": region,
@@ -1540,13 +1626,24 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                     "grid": grid,
                     "grid_mode": grid_mode,
                     "north_style": north_style,
+                    "scale": scale,
+                    "declination": declination,
+                    "contour_interval": contour_interval,
+                    "letter_number": letter_number,
+                    "area_layer": area_layer,
+                    "basis": basis,
+                    "signature": signature,
+                    "signature_parties": signature_parties,
                 }),
             )?;
             if perkabig {
-                check_perkabig_result(&res, &paper, &orientation)?;
+                check_perkabig_result(&res, &pk_paper, &orientation)?;
             }
             if esri {
                 check_esri_result(&res)?;
+            }
+            if sni {
+                check_sni_result(&res, tpl.as_deref().unwrap_or_default())?;
             }
             res
         }
@@ -1631,11 +1728,11 @@ mod tests {
 
     #[test]
     fn esri_templates_need_the_pro_bridge_and_a_current_importer() {
-        assert!(check_esri_engine(&json!({ "app": "ArcGIS Pro" })).is_ok());
-        let e = check_esri_engine(&json!({ "app": "ArcMap" }))
+        assert!(check_pro_engine(&json!({ "app": "ArcGIS Pro" }), "esri").is_ok());
+        let e = check_pro_engine(&json!({ "app": "ArcMap" }), "esri")
             .unwrap_err()
             .to_string();
-        assert!(e.contains("ArcMap"), "{e}");
+        assert!(e.contains("ArcMap") && e.contains("--template esri"), "{e}");
         // An older bridge answers ok without importing anything.
         let old = json!({ "ok": true, "engine": "ArcGIS Pro", "updated_elements": [] });
         let e = check_esri_result(&old).unwrap_err().to_string();
@@ -1643,6 +1740,32 @@ mod tests {
         let new = json!({ "ok": true, "template": "Title Bar A4 Landscape" });
         assert!(check_esri_result(&new).is_ok());
         assert!(check_esri_result(&json!({ "ok": false, "error": "x" })).is_ok());
+    }
+
+    #[test]
+    fn rbi_and_klhk_take_only_the_scales_their_standard_sets() {
+        assert!(check_sni_request("rbi", Some(25_000), "landscape").is_ok());
+        assert!(check_sni_request("rbi", Some(10_000), "landscape").is_ok());
+        let e = check_sni_request("rbi", Some(100_000), "landscape")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("SNI 6502") && e.contains("250000"), "{e}");
+        assert!(check_sni_request("klhk", Some(100_000), "landscape").is_ok());
+        let e = check_sni_request("klhk", Some(10_000), "landscape")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("P.6/2017"), "{e}");
+        let e = check_sni_request("klhk", None, "landscape")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("needs --scale"), "{e}");
+        assert!(check_sni_request("rbi", Some(25_000), "portrait").is_err());
+        // An older bridge answers ok without building it.
+        let old = json!({ "ok": true, "engine": "ArcGIS Pro", "updated_elements": [] });
+        let e = check_sni_result(&old, "rbi").unwrap_err().to_string();
+        assert!(e.contains("install-pro-bridge"), "{e}");
+        assert!(check_sni_result(&json!({ "ok": true, "template": "klhk" }), "klhk").is_ok());
+        assert!(check_sni_result(&json!({ "ok": false }), "rbi").is_ok());
     }
 
     #[test]

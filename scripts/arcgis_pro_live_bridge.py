@@ -240,6 +240,8 @@ def _frames_for(lyt, m):
 PERKABIG_LAYOUT_PREFIX = "GeoKit PerKaBIG - "
 # Layouts imported by geokit_pro_layout_esri.py: "GeoKit Esri - <template> - <map>".
 ESRI_LAYOUT_PREFIX = "GeoKit Esri - "
+# Layouts built by geokit_pro_layout_sni.py (its LAYOUT_PREFIX values + " - "): "<prefix><map>".
+SNI_LAYOUT_PREFIXES = ("GeoKit RBI - ", "GeoKit KLHK - ")
 
 
 def _target_map(aprx, req):
@@ -261,10 +263,11 @@ def _target_map(aprx, req):
     # A GeoKit PerKaBIG layout ("GeoKit PerKaBIG - <map>") also frames its inset maps: its main
     # map is the one in its name, so it can be rebuilt from its own view.
     av_name = getattr(av, "name", "") or ""
-    if av_name.startswith(PERKABIG_LAYOUT_PREFIX):
-        named = _named(aprx.listMaps(), av_name[len(PERKABIG_LAYOUT_PREFIX):])
-        if named is not None:
-            return named
+    for prefix in (PERKABIG_LAYOUT_PREFIX,) + SNI_LAYOUT_PREFIXES:
+        if av_name.startswith(prefix):
+            named = _named(aprx.listMaps(), av_name[len(prefix):])
+            if named is not None:
+                return named
     # A GeoKit Esri layout also frames the template's overview basemap (template names hold no " - ").
     if av_name.startswith(ESRI_LAYOUT_PREFIX) and " - " in av_name[len(ESRI_LAYOUT_PREFIX):]:
         named = _named(aprx.listMaps(), av_name[len(ESRI_LAYOUT_PREFIX):].split(" - ", 1)[1])
@@ -1029,6 +1032,8 @@ def _handle_request(req):
             return _generated_layout(aprx, m, req, "geokit_pro_layout", "build_perkabig_layout")
         if template == "esri":
             return _generated_layout(aprx, m, req, "geokit_pro_layout_esri", "build_esri_layout")
+        if template in ("rbi", "klhk"):
+            return _generated_layout(aprx, m, req, "geokit_pro_layout_sni", "build_%s_layout" % template)
         lyt = _target_layout(aprx, m, req, need_map=False)
         key_map = {
             "title": ("lbl_judul", "title", "judul"),
