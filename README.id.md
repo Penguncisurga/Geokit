@@ -321,6 +321,16 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit toolbox create GeoKit_DAS --out ./GeoKit_DAS.pyt --template das
   geokit toolbox create Batch_Prep --out ./Batch_Prep.pyt --template batch-prep
   ```
+- **Jalankan model ModelBuilder dan script tool milikmu (`.atbx`, `.tbx`, `.pyt`) dengan parameter bernama:**
+  ```bash
+  # Daftar model dalam toolbox beserta parameternya (nama, tipe, wajib/opsional, default, pilihan)
+  geokit gp model-info ./Analisis.atbx
+  # Jalankan; parameter yang salah nama, dobel, atau wajib tapi kosong ditolak sebelum jalan
+  geokit gp model-run ./Analisis.atbx KesesuaianLahan --param lereng=./slope.tif --param out_raster=./hasil/kesesuaian.tif
+  # ArcGIS Pro live: jalankan di proyek yang terbuka dan tambahkan hasilnya ke Map3
+  geokit live --map Map3 model-run ./Analisis.atbx KesesuaianLahan --param lereng=./slope.tif --param out_raster=./hasil/kesesuaian.tif
+  ```
+  Mengimpor toolbox berarti menjalankan Python di dalamnya, jadi lewat MCP agen hanya boleh memakai toolbox yang terdaftar di `GEOKIT_MCP_TRUSTED_TOOLBOXES` (path dipisah `;`).
 - **Pipeline Resep & ModelBuilder+ (`pipeline.toml` → `.pyt` & Flowchart Bab III):**
   ```bash
   geokit pipeline init --out pipeline.toml

@@ -369,6 +369,16 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit toolbox create GeoKit_DAS --out ./GeoKit_DAS.pyt --template das
   geokit toolbox create Batch_Prep --out ./Batch_Prep.pyt --template batch-prep
   ```
+- **Run your own ModelBuilder models and script tools (`.atbx`, `.tbx`, `.pyt`) with named parameters:**
+  ```bash
+  # List the models of a toolbox and their parameters (name, type, required, default, choices)
+  geokit gp model-info ./Analisis.atbx
+  # Run one; unknown, repeated or missing required parameters are refused before it starts
+  geokit gp model-run ./Analisis.atbx KesesuaianLahan --param lereng=./slope.tif --param out_raster=./hasil/kesesuaian.tif
+  # ArcGIS Pro live: run it in the open project and add the outputs to Map3
+  geokit live --map Map3 model-run ./Analisis.atbx KesesuaianLahan --param lereng=./slope.tif --param out_raster=./hasil/kesesuaian.tif
+  ```
+  Importing a toolbox runs its Python, so over MCP agents may only use the toolboxes listed in `GEOKIT_MCP_TRUSTED_TOOLBOXES` (`;`-separated paths).
 - **Declarative Pipelines & ModelBuilder+ (`pipeline.toml` → `.pyt` & Flowchart):**
   ```bash
   geokit pipeline init --out pipeline.toml
