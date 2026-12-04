@@ -101,6 +101,8 @@ geokit hydro delineate ./work/dem/dem_aoi_clipped.tif --out ./output/das --thres
 # SCS-CN runoff for a 100 mm design storm (land cover x soil group polygons in UTM).
 # klhk-tr55 is a draft assumption: mangrove/swamp classes need --lookup; report every CN source used.
 geokit hydro cn ./work/lahan_tanah_utm.shp --rain-mm 100 --lulc-field PL --hsg-field HSG --preset klhk-tr55 --lookup ./work/cn_lahan_basah.csv --dual-hsg undrained --out ./output/cn
+# Raster mode (ArcGIS Pro): integer land-cover raster x soil groups -> cn.tif, q_mm.tif + the same report.
+geokit hydro cn ./work/tutupan_utm.tif --rain-mm 100 --lulc-field PL --hsg-layer ./work/tanah_utm.shp --hsg-field HSG --preset klhk-tr55 --lookup ./work/cn_lahan_basah.csv --dual-hsg undrained --raster-out ./output/cn_raster --out ./output/cn_raster
 geokit raster terrain ./work/dem/dem_aoi_clipped.tif --out ./output/terrain --all
 geokit raster morphometry ./work/dem/dem_aoi_clipped.tif --out ./output/morph --all
 geokit raster contour ./work/dem/dem_aoi_clipped.tif --interval 25 --index-every 4 --out ./output/kontur.shp

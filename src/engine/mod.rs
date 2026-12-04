@@ -450,7 +450,8 @@ fn try_run_via_daemon<T: Serialize>(port: u16, label: &str, payload: &T) -> Opti
         }
     };
     if let Some(out) = resp.get("stdout").and_then(|s| s.as_str()) {
-        if !out.is_empty() {
+        // Same as the subprocess path, where --quiet sends the runner's stdout to null.
+        if !out.is_empty() && !quiet_enabled() {
             print!("{out}");
             let _ = std::io::stdout().flush();
         }

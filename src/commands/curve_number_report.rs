@@ -45,14 +45,14 @@ pub struct CnRun {
 }
 
 /// One land unit: attributes + area (m2).
-struct Unit {
-    props: Map<String, Value>,
-    area_m2: f64,
+pub(crate) struct Unit {
+    pub(crate) props: Map<String, Value>,
+    pub(crate) area_m2: f64,
 }
 
 /// Units of the same class and HSG.
 #[derive(Debug, Clone)]
-struct Group {
+pub(crate) struct Group {
     class: String,
     hsg: Option<usize>,
     area_m2: f64,
@@ -76,6 +76,22 @@ pub fn run(cfg: &CnRun) -> Result<()> {
     if !cfg.input.is_file() {
         bail!("Input does not exist: {}", cfg.input.display());
     }
+    validate_params(cfg)?;
+    let (units, crs_label) = read_units(&cfg.input, &cfg.area_field)?;
+    let (groups, excluded_m2) = resolve_groups(&units, &cfg.source)?;
+    let payload = build_payload(cfg, &groups, excluded_m2, &crs_label)?;
+    emit(cfg, &payload, &report_inputs(cfg, &[]))
+}
+
+/// The files a report must not overwrite: the input, the lookup and any `extra` inputs.
+pub(crate) fn report_inputs<'a>(cfg: &'a CnRun, extra: &[&'a Path]) -> Vec<&'a Path> {
+    std::iter::once(cfg.input.as_path())
+        .chain(cfg.lookup_path.as_deref())
+        .chain(extra.iter().copied())
+        .collect()
+}
+
+pub(crate) fn validate_params(cfg: &CnRun) -> Result<()> {
     if !(cfg.rain_mm.is_finite() && cfg.rain_mm >= 0.0) {
         bail!(
             "--rain-mm must be a rainfall depth >= 0 mm (got {}).",
@@ -85,23 +101,27 @@ pub fn run(cfg: &CnRun) -> Result<()> {
     if !(cfg.ia_ratio.is_finite() && (0.0..1.0).contains(&cfg.ia_ratio)) {
         bail!("--ia-ratio must be in [0, 1) (got {}).", cfg.ia_ratio);
     }
-    let (units, crs_label) = read_units(&cfg.input, &cfg.area_field)?;
-    let (groups, excluded_m2) = resolve_groups(&units, &cfg.source)?;
-    let payload = build_payload(cfg, &groups, excluded_m2, &crs_label)?;
+    Ok(())
+}
+
+/// Checks every report target (Safe Mode, workspace root) without writing anything.
+pub(crate) fn check_report_targets(cfg: &CnRun, inputs: &[&Path]) -> Result<()> {
+    for f in cfg.out.as_deref().map(output_files).unwrap_or_default() {
+        crate::gis::check_safe_output_path(&f, inputs, cfg.overwrite)?;
+    }
+    Ok(())
+}
+
+/// Writes the report files (if `--out`) and prints the JSON or the summary.
+pub(crate) fn emit(cfg: &CnRun, payload: &Value, inputs: &[&Path]) -> Result<()> {
     let written = match &cfg.out {
-        Some(out) => write_outputs(
-            out,
-            &cfg.input,
-            cfg.lookup_path.as_deref(),
-            &payload,
-            cfg.overwrite,
-        )?,
+        Some(out) => write_outputs(out, inputs, payload, cfg.overwrite)?,
         None => Vec::new(),
     };
     if cfg.json {
-        println!("{}", serde_json::to_string_pretty(&payload)?);
+        println!("{}", serde_json::to_string_pretty(payload)?);
     } else {
-        print!("{}", summary_text(&payload));
+        print!("{}", summary_text(payload));
         for p in &written {
             println!("OK Report -> {}", p.display());
         }
@@ -204,7 +224,7 @@ fn field_exists(units: &[Unit], field: &str) -> bool {
 }
 
 /// Resolves every unit to a group; returns the groups and the excluded (cloud) area.
-fn resolve_groups(units: &[Unit], source: &CnSource) -> Result<(Vec<Group>, f64)> {
+pub(crate) fn resolve_groups(units: &[Unit], source: &CnSource) -> Result<(Vec<Group>, f64)> {
     match source {
         CnSource::Field(field) => Ok((field_groups(units, field)?, 0.0)),
         CnSource::Classes {
@@ -254,7 +274,7 @@ fn field_groups(units: &[Unit], field: &str) -> Result<Vec<Group>> {
 
 /// CN, source, alternatives, or None for an excluded (cloud) unit; Err(message) if unresolved.
 #[allow(clippy::type_complexity)]
-fn class_cn(
+pub(crate) fn class_cn(
     value: &str,
     hsg: usize,
     preset: bool,
@@ -398,7 +418,12 @@ fn arc_label(arc: Arc) -> &'static str {
     }
 }
 
-fn build_payload(cfg: &CnRun, groups: &[Group], excluded_m2: f64, crs: &str) -> Result<Value> {
+pub(crate) fn build_payload(
+    cfg: &CnRun,
+    groups: &[Group],
+    excluded_m2: f64,
+    crs: &str,
+) -> Result<Value> {
     let area: f64 = groups.iter().map(|g| g.area_m2).sum();
     if area <= 0.0 {
         bail!("The land units have no area.");
@@ -636,18 +661,11 @@ fn output_files(out: &Path) -> Vec<PathBuf> {
     }
 }
 
-fn write_outputs(
-    out: &Path,
-    input: &Path,
-    lookup: Option<&Path>,
-    p: &Value,
-    overwrite: bool,
-) -> Result<Vec<PathBuf>> {
+fn write_outputs(out: &Path, inputs: &[&Path], p: &Value, overwrite: bool) -> Result<Vec<PathBuf>> {
     let files = output_files(out);
-    let inputs: Vec<&Path> = std::iter::once(input).chain(lookup).collect();
     // Check every target before creating anything (Safe Mode, workspace root).
     for f in &files {
-        crate::gis::check_safe_output_path(f, &inputs, overwrite)?;
+        crate::gis::check_safe_output_path(f, inputs, overwrite)?;
     }
     for f in &files {
         if let Some(parent) = f.parent().filter(|p| !p.as_os_str().is_empty()) {

@@ -457,3 +457,125 @@ fn cn_over_mcp_readonly_workspace_root_and_validation() {
     assert_eq!(res[1]["result"]["isError"], false, "{}", res[1]);
     assert!(dir.path().join("hasil").join("curve_number.json").is_file());
 }
+
+/// Raster mode checks that run before ArcGIS starts (no ArcGIS needed, safe on CI).
+#[test]
+fn cn_raster_mode_validates_before_arcgis_runs() {
+    let dir = tempdir().unwrap();
+    let lc = dir.path().join("tutupan.tif");
+    fs::write(&lc, b"not read before the checks").unwrap();
+    let hsg = dir.path().join("tanah.geojson");
+    write_land_units(&hsg);
+    let lk = dir.path().join("lk.csv");
+    write_lookup(&lk);
+    let base = |extra: &[&str]| {
+        let mut c = geokit_bin();
+        c.args(["hydro", "cn", lc.to_str().unwrap(), "--rain-mm", "100"])
+            .args(["--preset", "klhk-tr55", "--lookup", lk.to_str().unwrap()])
+            .args(extra);
+        c.output().unwrap()
+    };
+    let err = |o: std::process::Output| String::from_utf8_lossy(&o.stderr).to_string();
+
+    let e = err(base(&[]));
+    assert!(e.contains("needs --hsg-layer"), "{e}");
+    let e = err(geokit_bin()
+        .args([
+            "hydro",
+            "cn",
+            lc.to_str().unwrap(),
+            "--rain-mm",
+            "100",
+            "--cn-field",
+            "CN",
+        ])
+        .output()
+        .unwrap());
+    assert!(e.contains("--cn-field is for vector"), "{e}");
+    let hsg_s = hsg.to_str().unwrap();
+    let e = err(base(&["--engine", "arcmap", "--hsg-layer", hsg_s]));
+    assert!(e.contains("runs on ArcGIS Pro"), "{e}");
+    let e = err(base(&["--engine", "arcgis", "--hsg-layer", hsg_s]));
+    assert!(e.contains("pass --hsg-field"), "{e}");
+
+    // Safe Mode: an existing cn.tif is refused before ArcGIS runs.
+    let ras = dir.path().join("raster");
+    fs::create_dir_all(&ras).unwrap();
+    fs::write(ras.join("cn.tif"), b"old").unwrap();
+    let e = err(base(&[
+        "--engine",
+        "arcgis",
+        "--hsg-layer",
+        hsg_s,
+        "--hsg-field",
+        "HSG",
+        "--raster-out",
+        ras.to_str().unwrap(),
+    ]));
+    assert!(e.contains("--overwrite"), "{e}");
+    assert_eq!(fs::read(ras.join("cn.tif")).unwrap(), b"old");
+
+    // A vector input does not take raster options.
+    let e = err(geokit_bin()
+        .args(["hydro", "cn", hsg_s, "--rain-mm", "100", "--cn-field", "CN"])
+        .args(["--raster-out", ras.to_str().unwrap()])
+        .output()
+        .unwrap());
+    assert!(e.contains("for a land-cover raster input"), "{e}");
+
+    // GEOKIT_WORKSPACE_ROOT covers --hsg-layer and --raster-out.
+    let outside = tempdir().unwrap();
+    let hsg_out = outside.path().join("tanah.geojson");
+    write_land_units(&hsg_out);
+    for extra in [
+        vec![
+            "--hsg-layer",
+            hsg_out.to_str().unwrap(),
+            "--hsg-field",
+            "HSG",
+        ],
+        vec![
+            "--hsg-layer",
+            hsg_s,
+            "--hsg-field",
+            "HSG",
+            "--raster-out",
+            outside.path().to_str().unwrap(),
+        ],
+    ] {
+        let res = geokit_bin()
+            .env("GEOKIT_WORKSPACE_ROOT", dir.path())
+            .args([
+                "--engine",
+                "arcgis",
+                "hydro",
+                "cn",
+                lc.to_str().unwrap(),
+                "--rain-mm",
+                "100",
+            ])
+            .args(["--preset", "klhk-tr55", "--lookup", lk.to_str().unwrap()])
+            .args(&extra)
+            .output()
+            .unwrap();
+        assert!(!res.status.success());
+        assert!(err(res).contains("GEOKIT_WORKSPACE_ROOT"));
+    }
+
+    // MCP: raster_out makes cn a write, refused under GEOKIT_MCP_READONLY.
+    let j = |p: &Path| serde_json::to_string(p.to_str().unwrap()).unwrap();
+    let res = mcp_calls(
+        &[("GEOKIT_MCP_READONLY", "1")],
+        &[format!(
+            r#"{{"action":"cn","input":{},"rain_mm":100,"preset":"klhk-tr55","hsg_layer":{},"hsg_field":"HSG","raster_out":{}}}"#,
+            j(&lc),
+            j(&hsg),
+            j(&dir.path().join("baru"))
+        )],
+    );
+    assert_eq!(res[0]["result"]["isError"], true, "{}", res[0]);
+    assert!(res[0]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("GEOKIT_MCP_READONLY"));
+}
