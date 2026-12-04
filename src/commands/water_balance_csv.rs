@@ -13,7 +13,7 @@ pub struct Columns {
     pub days: String,
 }
 
-fn split_row(line: &str, delim: char) -> Vec<String> {
+pub(crate) fn split_row(line: &str, delim: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_q = false;
@@ -42,7 +42,7 @@ fn split_row(line: &str, delim: char) -> Vec<String> {
     out.into_iter().map(|s| s.trim().to_string()).collect()
 }
 
-fn parse_num(raw: &str, decimal_comma: bool, line: usize, col: &str) -> Result<f64> {
+pub(crate) fn parse_num(raw: &str, decimal_comma: bool, line: usize, col: &str) -> Result<f64> {
     let s = if decimal_comma {
         raw.replace(',', ".")
     } else {

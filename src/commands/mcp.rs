@@ -456,14 +456,24 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed). delineate/basin/flood-inundation need dem and out; water-balance needs input and method (out optional, read-only without it).",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or native SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55, from land-cover polygons or a class table, no ArcGIS needed). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup (out optional for both, read-only without it).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance"] },
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn"] },
                     "dem": { "type": "string", "description": "Input DEM raster path (required for delineate, basin, flood-inundation)" },
-                    "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance: optional .csv/.md/.json report or folder" },
-                    "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance)" },
+                    "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance and cn: optional .csv/.md/.json report or folder" },
+                    "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance). For cn: polygon .shp/.geojson in a projected metric CRS, or .csv with an area column in hectares" },
+                    "rain_mm": { "type": "number", "description": "Design storm rainfall depth P in mm (required for cn)" },
+                    "cn_field": { "type": "string", "description": "Attribute holding CN (ARC II) (for cn; instead of lulc_field+hsg_field)" },
+                    "lulc_field": { "type": "string", "description": "Land-cover class attribute (for cn)" },
+                    "hsg_field": { "type": "string", "description": "Hydrologic soil group attribute A/B/C/D or A/D, B/D, C/D (for cn)" },
+                    "preset": { "type": "string", "enum": ["klhk-tr55"], "description": "Built-in KLHK class-to-CN table, a GeoKit draft assumption (for cn). Mangrove and swamp forest/shrub have no default and need lookup" },
+                    "lookup": { "type": "string", "description": "CSV class,a,b,c,d[,source] with CN per HSG; overrides the preset (for cn)" },
+                    "dual_hsg": { "type": "string", "enum": ["drained", "undrained"], "description": "How to read dual soil groups; required when they occur (for cn)" },
+                    "arc": { "type": "integer", "enum": [1, 2, 3], "description": "Antecedent runoff condition (default 2, for cn)" },
+                    "ia_ratio": { "type": "number", "description": "Initial abstraction ratio Ia/S (default 0.2, for cn)" },
+                    "area_field": { "type": "string", "description": "CSV input area column in hectares (default AREA_HA, for cn)" },
                     "method": { "type": "string", "enum": ["mock", "thornthwaite"], "description": "Water-balance method (for water-balance)" },
                     "area_km2": { "type": "number", "description": "Catchment area in km2 (required for water-balance method mock)" },
                     "m_pct": { "type": "number", "description": "Mock exposed surface m in percent 0-100 (default 30; calibrate)" },
@@ -935,7 +945,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         }
         "geokit_agri" => str_arg(args, "out").is_none(),
         "geokit_hydro" => {
-            matches!(str_arg(args, "action"), Some("water-balance"))
+            matches!(str_arg(args, "action"), Some("water-balance" | "cn"))
                 && str_arg(args, "out").is_none()
         }
         _ => false,
@@ -988,6 +998,7 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "matrix",
         "assets",
         "pour_point",
+        "lookup",
     ];
     for k in path_keys {
         // In geokit_db, `table` is a PostgreSQL SQL table name rather than a filesystem path.
@@ -1641,6 +1652,46 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(out) = str_arg(args, "out") {
                 cli_args.extend(["--out".into(), out.into()]);
+            }
+        }
+        "geokit_hydro" if str_arg(args, "action") == Some("cn") => {
+            let (Some(input), Some(rain)) = (
+                str_arg(args, "input"),
+                args.get("rain_mm").and_then(|v| v.as_f64()),
+            ) else {
+                return (
+                    "Missing required arguments for cn: input, rain_mm".into(),
+                    true,
+                );
+            };
+            cli_args.extend([
+                "hydro".into(),
+                "cn".into(),
+                input.into(),
+                "--rain-mm".into(),
+                rain.to_string(),
+                "--json".into(),
+            ]);
+            for key in [
+                "cn_field",
+                "lulc_field",
+                "hsg_field",
+                "preset",
+                "lookup",
+                "dual_hsg",
+                "area_field",
+                "out",
+            ] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+            if let Some(arc) = args.get("arc").filter(|v| !v.is_null()) {
+                let arc = arc.as_str().map_or_else(|| arc.to_string(), str::to_string);
+                cli_args.extend(["--arc".into(), arc]);
+            }
+            if let Some(v) = args.get("ia_ratio").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--ia-ratio".into(), v.to_string()]);
             }
         }
         "geokit_coastal" => {
