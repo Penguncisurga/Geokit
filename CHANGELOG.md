@@ -4,7 +4,7 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.2.0] - 2026-12-05
 
 ### Added
 - **Criterion Rasters on a Reference Grid (`geokit raster distance | density | rasterize`)**: Three ArcGIS Pro tools that write a criterion GeoTIFF on the grid of `--ref` (cell size, extent, snap and CRS, which must be projected in metres), so it lines up with the other criteria of a weighted overlay; `--aoi` keeps only the cells whose centre is inside it. `distance` gives the planar Euclidean distance in metres from points, lines or polygons (`--max-distance` leaves farther cells NoData). `density` gives the kernel density of points or lines with `--radius` and `--kernel quartic` both required, as there is no default; ArcGIS Pro offers only the quartic kernel (Silverman 1986), so other kernels are refused; `--population-field` counts a feature that many times and `--area-unit km2|ha` sets the unit. `rasterize` places a numeric polygon attribute, such as BPS figures per village, by cell centre; a text field is refused. Each prints the cell count, minimum, mean and maximum (`--json` for the full result with the method note) and writes the raster only through the usual Safe Mode output checks. MCP: `geokit_raster` actions `distance`, `density`, `rasterize` with `reference`, `max_distance`, `radius`, `kernel`, `population_field`, `area_unit`.
