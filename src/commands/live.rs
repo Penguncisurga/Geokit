@@ -351,7 +351,7 @@ pub enum LiveCommand {
     RunGp {
         /// ArcPy tool name (e.g. Buffer_analysis, Clip_analysis, Slope_sa, Dissolve_management)
         tool: String,
-        /// Tool arguments in order
+        /// Tool arguments in order; on ArcGIS Pro an argument that is exactly a layer's name is replaced by its data source
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
@@ -1010,7 +1010,7 @@ class Toolbox(object):
     def __init__(self):
         self.label = "GeoKit Live Bridge (ArcGIS Pro)"
         self.alias = "geokit_live_bridge"
-        self.tools = [StartGeoKitBridge, StopGeoKitBridge]
+        self.tools = [StartGeoKitBridge, RestartGeoKitBridge, StopGeoKitBridge]
 
 
 class StartGeoKitBridge(object):
@@ -1036,6 +1036,13 @@ class StartGeoKitBridge(object):
         bridge.start_bridge(port=port)
         messages.addMessage(f"[geokit] ArcGIS Pro Live-UI Bridge listening on 127.0.0.1:{port}")
         messages.addMessage("Test from terminal/AI: geokit live ping")
+
+
+class RestartGeoKitBridge(StartGeoKitBridge):
+    def __init__(self):
+        super().__init__()
+        self.label = "Restart GeoKit Live Bridge"
+        self.description = "Stop the running bridge, reload its code from disk (after `geokit live install-pro-bridge`) and start it again."
 
 
 class StopGeoKitBridge(object):

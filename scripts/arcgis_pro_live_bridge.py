@@ -237,6 +237,10 @@ def _frames_for(lyt, m):
 
 
 # Name prefix of the layouts built by geokit_pro_layout.py (its LAYOUT_PREFIX + " - ").
+LABEL_HALO_SIZE_PT = 1.5  # same as the ArcMap add-in (symbology.set_label_halo)
+LABEL_HALO_RGBA = [255, 255, 255, 100]
+_DATA_PARAM_KINDS = ("Layer", "Table", "Feature", "Raster", "Dataset")
+
 PERKABIG_LAYOUT_PREFIX = "GeoKit PerKaBIG - "
 # Layouts imported by geokit_pro_layout_esri.py: "GeoKit Esri - <template> - <map>".
 ESRI_LAYOUT_PREFIX = "GeoKit Esri - "
@@ -324,6 +328,8 @@ def _target_layout(aprx, m, req, need_map=True):
 
 def _find_layer(m, name):
     target = (name or "").lower()
+    if not target:
+        return None
     exact = None
     partial = None
     for lyr in m.listLayers():
@@ -464,6 +470,64 @@ def _find_layer_exact(m, name):
         if (lyr.name or "").lower() == target or (lyr.longName or "").lower() == target:
             return lyr
     return None
+
+
+def _layer_arg(m, value):
+    """An argument that is exactly a layer's name becomes that layer's data source: requests run on a
+    worker thread, where geoprocessing does not see the map's layers by name. A layer whose
+    definition query or selection that swap would drop is refused rather than read whole."""
+    if m is None or not isinstance(value, str) or not value.strip():
+        return value, None
+    lyr = _find_layer_exact(m, value)
+    if lyr is None or not lyr.supports("DATASOURCE") or not lyr.dataSource:
+        return value, None
+    if lyr.supports("DEFINITIONQUERY") and lyr.definitionQuery:
+        raise ValueError(f"Layer '{lyr.name}' has a definition query ({lyr.definitionQuery}); the tool "
+                         f"would read every feature of {lyr.dataSource}. Clear it, or pass a filtered copy.")
+    if lyr.isFeatureLayer and lyr.getSelectionSet():
+        raise ValueError(f"Layer '{lyr.name}' has selected features; the tool would read every feature "
+                         f"of {lyr.dataSource}. Clear the selection, or pass a copy of it.")
+    return lyr.dataSource, lyr.name
+
+
+def _norm_path(p):
+    # realpath expands 8.3 short names (PROGRA~1), so an input given short still matches the tool's output
+    return os.path.normcase(os.path.realpath(str(p)))
+
+
+def _add_new_outputs(m, res, existed_before):
+    """Add a tool's new dataset outputs to the map, as ArcMap's addOutputsToMap does. An output that
+    existed before the run (Add Field returns its input) and a non-dataset value are skipped."""
+    added, not_added = [], []
+    for i in range(res.outputCount):
+        out = str(res.getOutput(i))
+        if not out or _norm_path(out) in existed_before or not arcpy.Exists(out):
+            continue
+        try:
+            added.append(m.addDataFromPath(out).name)
+        except Exception as exc:
+            not_added.append(f"{out}: {exc}")
+    return added, not_added
+
+
+def _style_label_text(lyr, font_size, halo):
+    """Font size and white halo of every label class, through CIM: showLabels alone keeps Pro's defaults."""
+    cim = lyr.getDefinition("V3")
+    for lc in cim.labelClasses or []:
+        ts = lc.textSymbol.symbol
+        ts.height = font_size
+        if halo:
+            color = arcpy.cim.CreateCIMObjectFromClassName("CIMRGBColor", "V3")
+            color.values = list(LABEL_HALO_RGBA)
+            fill = arcpy.cim.CreateCIMObjectFromClassName("CIMSolidFill", "V3")
+            fill.color = color
+            poly = arcpy.cim.CreateCIMObjectFromClassName("CIMPolygonSymbol", "V3")
+            poly.symbolLayers = [fill]
+            ts.haloSize = LABEL_HALO_SIZE_PT
+            ts.haloSymbol = poly
+        else:
+            ts.haloSymbol = None
+    lyr.setDefinition(cim)
 
 
 def _move_into_group(m, lyr, grp, position="BOTTOM"):
@@ -652,6 +716,18 @@ def _handle_model(action, req):
         _model_pick_tool(tb, want)
         params = _model_params(alias, want)
         kwargs, inputs, outputs = _model_kwargs(params, req.get("params") or [])
+        target_map = _get_aprx_and_map(req)[1]
+        resolved = {}
+        for p in params:
+            if p["direction"] == "Output" or p["name"] not in kwargs:
+                continue
+            if not any(k in (p["datatype"] or "") for k in _DATA_PARAM_KINDS):
+                continue
+            value, layer_name = _layer_arg(target_map, kwargs[p["name"]])
+            if layer_name:
+                resolved[layer_name] = value
+                kwargs[p["name"]] = value
+        inputs = [kwargs[p["name"]] for p in params if p["direction"] != "Output" and p["name"] in kwargs]
         overwrite = bool(req.get("overwrite", False))
         norm = lambda p: os.path.normcase(os.path.abspath(str(p)))
         for out in outputs:
@@ -659,7 +735,7 @@ def _handle_model(action, req):
                 raise ValueError(f"Refusing to overwrite input/reference dataset: {out}")
             if not overwrite and arcpy.Exists(out):
                 raise ValueError(f"Output already exists: {out}. Pass --overwrite to replace it.")
-        m = _get_aprx_and_map(req)[1] if req.get("add_to_map", True) else None
+        m = target_map if req.get("add_to_map", True) else None
     except (ValueError, RuntimeError) as exc:
         return {"ok": False, "error": str(exc)}
     for ext in ("Spatial", "3D", "Network"):
@@ -686,7 +762,8 @@ def _handle_model(action, req):
         except Exception as exc:
             not_added.append(f"{out}: {exc}")
     return {"ok": True, "tool": want, "outputs": [o for o in outs if o], "messages": res.getMessages(),
-            "map": m.name if m is not None else None, "added": added, "not_added": not_added}
+            "map": m.name if m is not None else None, "added": added, "not_added": not_added,
+            "layers_resolved": resolved}
 
 
 def _locked_output_hint(m, outputs):
@@ -853,7 +930,15 @@ def _handle_request(req):
             return {"ok": False, "error": f"Layer not found: {req.get('layer')}"}
         if not lyr_file:
             return {"ok": False, "error": "Missing symbology layer file (`lyr_file`)."}
+        before = lyr.getDefinition("V3")
+        keep = hasattr(before, "labelClasses")
         arcpy.management.ApplySymbologyFromLayer(lyr, lyr_file)
+        if keep:
+            # the tool also resets the label classes (text symbol, halo) and turns labels off
+            cim = lyr.getDefinition("V3")
+            cim.labelClasses = before.labelClasses
+            cim.labelVisibility = before.labelVisibility
+            lyr.setDefinition(cim)
         return {"ok": True, "layer": lyr.name, "applied": lyr_file}
 
     if action == "zoom_to_layer":
@@ -1001,12 +1086,18 @@ def _handle_request(req):
         lyr = _find_layer(m, req.get("layer", ""))
         if not lyr:
             return {"ok": False, "error": f"Layer not found: {req.get('layer')}"}
-        lyr.showLabels = bool(req.get("show", True))
+        show = bool(req.get("show", True))
+        halo = bool(req.get("halo", True))
+        font_size = float(req.get("font_size") or 8.5)
+        lyr.showLabels = show
         field = req.get("field")
         if field and lyr.listLabelClasses():
             lc = lyr.listLabelClasses()[0]
             lc.expression = f"$feature.{field}"
-        return {"ok": True, "layer": lyr.name, "show_labels": lyr.showLabels, "field": field}
+        if show:
+            _style_label_text(lyr, font_size, halo)
+        return {"ok": True, "layer": lyr.name, "show_labels": lyr.showLabels, "field": field,
+                "font_size": font_size, "halo": halo}
 
     if action == "select":
         lyr = _find_layer(m, req.get("layer", ""))
@@ -1017,14 +1108,25 @@ def _handle_request(req):
         return {"ok": True, "layer": lyr.name, "selected_count": cnt}
 
     if action == "clear_selection":
-        lyr = _find_layer(m, req.get("layer", ""))
-        if lyr:
+        name = (req.get("layer") or "").strip()
+        if name:
+            lyr = _find_layer(m, name)
+            if not lyr:
+                return {"ok": False, "error": f"Layer not found: {name}"}
+            if not lyr.isFeatureLayer:
+                return {"ok": False, "error": f"Not a feature layer: {lyr.name}"}
             arcpy.management.SelectLayerByAttribute(lyr, "CLEAR_SELECTION")
-            return {"ok": True, "cleared": lyr.name}
+            return {"ok": True, "cleared": [lyr.name]}
+        cleared, skipped = [], []
         for cand in m.listLayers():
-            if cand.isFeatureLayer:
+            if not cand.isFeatureLayer:
+                continue
+            try:
                 arcpy.management.SelectLayerByAttribute(cand, "CLEAR_SELECTION")
-        return {"ok": True, "cleared": "all"}
+                cleared.append(cand.name)
+            except Exception as exc:
+                skipped.append(f"{cand.name}: {exc}")
+        return {"ok": True, "cleared": cleared, "skipped": skipped}
 
     if action == "layout_update":
         template = (req.get("template") or "").lower()
@@ -1305,13 +1407,28 @@ def _handle_request(req):
         fn = getattr(arcpy, tool, None) or getattr(arcpy.gp, tool, None)
         if fn is None or not callable(fn) or isinstance(fn, type):
             return {"ok": False, "error": f"Unknown ArcPy tool: {tool}"}
+        resolved, call_args = {}, []
+        try:
+            for a in args:
+                value, layer_name = _layer_arg(m, a)
+                if layer_name:
+                    resolved[layer_name] = value
+                call_args.append(value)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        existed_before = {_norm_path(a) for a in call_args
+                          if isinstance(a, str) and a.strip() and arcpy.Exists(a)}
         prev_ow = arcpy.env.overwriteOutput
         arcpy.env.overwriteOutput = bool(req.get("overwrite", False))
         try:
-            res = fn(*args)
+            res = fn(*call_args)
         finally:
             arcpy.env.overwriteOutput = prev_ow
-        return {"ok": True, "tool": tool, "output": str(res)}
+        added, not_added = [], []
+        if req.get("add_to_map", True):
+            added, not_added = _add_new_outputs(m, res, existed_before)
+        return {"ok": True, "tool": tool, "output": str(res), "layers_resolved": resolved,
+                "added": added, "not_added": not_added}
 
     return {"ok": False, "error": f"Unsupported action in ArcGIS Pro Live Bridge: {action}"}
 

@@ -618,6 +618,14 @@ def check_live_protocol_parity():
             self.definitionQuery = ""
             self.isFeatureLayer = True
             self.isRasterLayer = False
+            self.showLabels = False
+            self.dataSource = ""
+
+        def supports(self, _prop):
+            return True
+
+        def getDefinition(self, _version):
+            return types.SimpleNamespace()  # no label classes: nothing to keep
 
     class _FakeCamera:
         def __init__(self):
@@ -1508,6 +1516,117 @@ def check_pro_unique_style_line_width_and_class_order():
     print("[OK] Pro bridge unique/graduated styles: line width, polygon outline, classes order")
 
 
+def check_pro_live_ui_fixes():
+    """Pro bridge live UI: an empty layer name matches nothing, clear-selection refuses a misspelt
+    layer and clears every feature layer without one, labels get font size and halo through CIM,
+    symbology keeps the labels on, and run-gp swaps a layer name for its data source (refusing a
+    filtered layer) and adds only new dataset outputs to the map."""
+    import importlib.util
+    import types
+
+    calls = {"clear": [], "gp": []}
+
+    def _label_cim():
+        sym = types.SimpleNamespace(height=10.0, haloSize=1.0, haloSymbol=None)
+        return types.SimpleNamespace(labelVisibility=False,
+                                     labelClasses=[types.SimpleNamespace(textSymbol=types.SimpleNamespace(symbol=sym))])
+
+    def _layer(name, source, feature=True, defq="", selected=None):
+        lyr = types.SimpleNamespace(name=name, longName=name, isFeatureLayer=feature, isRasterLayer=False,
+                                    dataSource=source, definitionQuery=defq, showLabels=False)
+        lyr.cim = _label_cim()
+        lyr.supports = lambda prop: True
+        lyr.getSelectionSet = lambda: selected
+        lyr.getDefinition = lambda _v: lyr.cim
+        lyr.setDefinition = lambda c: setattr(lyr, "cim", c)
+        lyr.listLabelClasses = lambda: [types.SimpleNamespace(expression="")]
+        return lyr
+
+    basemap = _layer("World Imagery", "https://example.invalid/MapServer", feature=False)
+    desa = _layer("desa4", r"C:\data\desa4.shp")
+    rusak = _layer("rusak", r"C:\data\rusak.shp")
+    filtered = _layer("desa_f", r"C:\data\desa4.shp", defq="VAL > 2")
+    picked = _layer("desa_s", r"C:\data\desa4.shp", selected={1, 2})
+    added = []
+    fake_map = types.SimpleNamespace(
+        name="Map3", listLayers=lambda: [basemap, desa, rusak, filtered, picked],
+        addDataFromPath=lambda p: added.append(p) or types.SimpleNamespace(name=os.path.basename(p)))
+    existing = {os.path.normcase(r"C:\data\desa4.shp")}
+
+    def _select(lyr, how, where=None):
+        if lyr is rusak:
+            raise RuntimeError("ERROR 000840")
+        calls["clear"].append(lyr.name)
+
+    def _apply_sym(lyr, _src):
+        lyr.cim = _label_cim()  # what Pro does: label classes reset and labels off
+
+    def _buffer(*args):
+        calls["gp"].append(args)
+        existing.add(os.path.normcase(args[1]))
+        return types.SimpleNamespace(outputCount=1, getOutput=lambda i: args[1])
+
+    def _add_field(*args):
+        return types.SimpleNamespace(outputCount=1, getOutput=lambda i: args[0])
+
+    stub = types.ModuleType("arcpy")
+    stub.mp = types.SimpleNamespace(ArcGISProject=lambda _s: types.SimpleNamespace(activeMap=fake_map, listMaps=lambda: [fake_map]))
+    stub.management = types.SimpleNamespace(SelectLayerByAttribute=_select, ApplySymbologyFromLayer=_apply_sym)
+    stub.cim = types.SimpleNamespace(CreateCIMObjectFromClassName=lambda cls, _v: types.SimpleNamespace(cls=cls))
+    stub.env = types.SimpleNamespace(overwriteOutput=False)
+    stub.Exists = lambda p: os.path.normcase(str(p)) in existing
+    stub.CheckExtension = lambda _e: "Unavailable"
+    stub.Buffer_analysis = _buffer
+    stub.AddField_management = _add_field
+    old_arcpy = sys.modules.get("arcpy")
+    sys.modules["arcpy"] = stub
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "gk_pro_bridge_live_ui", os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod._find_layer(fake_map, "") is None, "empty name must not match the first layer"
+
+        r = mod._handle_request({"action": "clear_selection", "layer": "salah_ketik"})
+        assert not r["ok"] and "Layer not found" in r["error"] and not calls["clear"], r
+        r = mod._handle_request({"action": "clear_selection", "layer": None})
+        assert r["ok"] and r["cleared"] == ["desa4", "desa_f", "desa_s"], r
+        assert len(r["skipped"]) == 1 and r["skipped"][0].startswith("rusak"), r
+
+        r = mod._handle_request({"action": "set_labels", "layer": "desa4", "show": True, "field": "NAMA",
+                                 "halo": True, "font_size": 10})
+        ts = desa.cim.labelClasses[0].textSymbol.symbol
+        assert r["ok"] and ts.height == 10.0 and ts.haloSize == mod.LABEL_HALO_SIZE_PT, (r, ts)
+        fill = ts.haloSymbol.symbolLayers[0]
+        assert fill.cls == "CIMSolidFill" and fill.color.values == [255, 255, 255, 100], fill
+        mod._handle_request({"action": "set_labels", "layer": "desa4", "show": True, "halo": False, "font_size": 9})
+        assert desa.cim.labelClasses[0].textSymbol.symbol.haloSymbol is None, "--halo false must remove the halo"
+
+        mod._handle_request({"action": "set_labels", "layer": "desa4", "show": True, "halo": True, "font_size": 12})
+        desa.cim.labelVisibility = True
+        r = mod._handle_request({"action": "apply_symbology", "layer": "desa4", "lyr_file": r"C:\data\k.lyrx"})
+        ts = desa.cim.labelClasses[0].textSymbol.symbol
+        assert r["ok"] and desa.cim.labelVisibility is True, "symbology turned labels off"
+        assert ts.height == 12 and ts.haloSymbol is not None, "symbology reset the label text symbol: %s" % ts
+
+        out = r"C:\data\buf.shp"
+        r = mod._handle_request({"action": "run_gp", "tool": "Buffer_analysis", "args": ["desa4", out, "100 Meters"]})
+        assert r["ok"] and calls["gp"][-1][0] == r"C:\data\desa4.shp", (r, calls["gp"])
+        assert r["layers_resolved"] == {"desa4": r"C:\data\desa4.shp"} and r["added"] == ["buf.shp"], r
+        r = mod._handle_request({"action": "run_gp", "tool": "AddField_management", "args": ["desa4", "LUAS", "DOUBLE"]})
+        assert r["ok"] and r["added"] == [], "an output that existed before the run was added again: %s" % r
+        for name in ("desa_f", "desa_s"):
+            r = mod._handle_request({"action": "run_gp", "tool": "Buffer_analysis", "args": [name, out, "1 Meters"]})
+            assert not r["ok"] and "would read every feature" in r["error"], r
+        assert len(calls["gp"]) == 1, "a refused layer still ran the tool"
+    finally:
+        if old_arcpy is not None:
+            sys.modules["arcpy"] = old_arcpy
+        else:
+            sys.modules.pop("arcpy", None)
+    print("[OK] Pro bridge live UI: clear-selection, labels, symbology, run-gp layer names and outputs")
+
+
 def check_pro_toolbox_start_reloads_bridge():
     """`Start GeoKit Live Bridge` must run the bridge file now on disk: after
     `install-pro-bridge`, a Stop -> Start in the same ArcGIS Pro session kept the old code.
@@ -1581,6 +1700,13 @@ def stop_bridge():
             ns["StartGeoKitBridge"]().execute([_Param(None)], msgs)
             assert events[3:] == [("stop", 2), ("start", 3, 9877)], events
             assert sys.modules["geokit_pro_bridge"].VERSION == 3
+
+            # Restart: listed in the toolbox, and does what Start does.
+            assert ns["RestartGeoKitBridge"] in ns["Toolbox"]().tools
+            assert ns["RestartGeoKitBridge"]().label == "Restart GeoKit Live Bridge"
+            write_bridge(4)
+            ns["RestartGeoKitBridge"]().execute([_Param(None)], msgs)
+            assert events[5:] == [("stop", 3), ("start", 4, 9877)], "Restart did not reload the bridge: %s" % events
         finally:
             sys.path[:] = old_path
             for k, v in saved.items():
@@ -1991,6 +2117,7 @@ if __name__ == "__main__":
     check_n2_gp_arg_absolutize_rules()
     check_pro_layer_fields_off_main_thread()
     check_pro_unique_style_line_width_and_class_order()
+    check_pro_live_ui_fixes()
     check_pro_toolbox_start_reloads_bridge()
     check_pro_perkabig_layout_pure_helpers()
     check_pro_esri_layout_pure_helpers()
