@@ -920,7 +920,15 @@ def _handle_request(req):
         lyr = _find_layer(m, req.get("layer", ""))
         if not lyr:
             return {"ok": False, "error": f"Layer not found: {req.get('layer')}"}
-        lyr.definitionQuery = req.get("where") or ""
+        where = req.get("where") or ""
+        if where:
+            try:  # audit T4: a bad clause must not reach the layer
+                src = lyr.dataSource if lyr.supports("DATASOURCE") and lyr.dataSource else lyr
+                with arcpy.da.SearchCursor(src, ["OID@"], where) as cur:
+                    next(cur, None)
+            except Exception as e:
+                return {"ok": False, "error": f"Invalid definition query for '{lyr.name}': {e}"}
+        lyr.definitionQuery = where
         return {"ok": True, "layer": lyr.name, "definition_query": lyr.definitionQuery}
 
     if action == "apply_symbology":
@@ -1377,7 +1385,11 @@ def _handle_request(req):
     if action == "save_mxd":
         out_path = req.get("out")
         if out_path:
+            if os.path.splitext(out_path)[1].lower() != ".aprx":
+                return {"ok": False, "error": "ArcGIS Pro saves a project copy as .aprx only, not '%s'." % out_path}
             aprx.saveACopy(out_path)
+            if not os.path.isfile(out_path):
+                return {"ok": False, "error": "ArcGIS Pro reported no error, but '%s' was not written." % out_path}
             return {"ok": True, "saved": out_path}
         aprx.save()
         return {"ok": True, "saved": aprx.filePath}
@@ -1391,6 +1403,9 @@ def _handle_request(req):
 
     if action == "tool_usage":
         tool = req.get("tool", "")
+        # audit T5: arcpy.Usage answers an unknown tool with text, not an error
+        if not tool or tool.lower() not in [t.lower() for t in arcpy.ListTools(tool)]:
+            return {"ok": False, "error": f"Unknown ArcPy tool: {tool}"}
         return {"ok": True, "tool": tool, "usage": arcpy.Usage(tool)}
 
     if action == "run_gp":

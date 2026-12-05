@@ -259,7 +259,7 @@ pub enum LiveCommand {
     },
     /// Save the currently open ArcMap document (or save a copy to --out)
     Save {
-        /// Optional output .mxd path to save a copy
+        /// Optional path to save a copy: .aprx on ArcGIS Pro, .mxd on ArcMap. An existing file needs --overwrite
         #[arg(short, long)]
         out: Option<PathBuf>,
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
@@ -1503,10 +1503,16 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
             port,
             &json!({ "action": "export_view", "out": abs_string(&out), "dpi": dpi }),
         )?,
-        LiveCommand::Save { out, port } => send_live_request(
-            port,
-            &json!({ "action": "save_mxd", "out": out.as_deref().map(abs_string) }),
-        )?,
+        LiveCommand::Save { out, port } => {
+            // Safe Mode (audit T6): a copy never replaces an existing file without --overwrite.
+            if let Some(o) = out.as_deref() {
+                crate::gis::check_safe_output_path(o, &[], crate::engine::overwrite_enabled())?;
+            }
+            send_live_request(
+                port,
+                &json!({ "action": "save_mxd", "out": out.as_deref().map(abs_string) }),
+            )?
+        }
         LiveCommand::Tools { pattern, port } => {
             send_live_request(port, &json!({ "action": "list_tools", "pattern": pattern }))?
         }

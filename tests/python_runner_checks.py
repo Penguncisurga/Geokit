@@ -527,6 +527,7 @@ def check_pyflakes_and_runner_stubs():
                 "table": exp_html, "overwrite": False,
             })
             assert rc == 0 and os.path.exists(exp_out) and os.path.exists(exp_html), f"{rel} exposure failed"
+            check_t3_exposure_ratios(mod, rel, tmp, haz_shp, src_shp)
 
             # 4. _stage_geojson_payload (P0-4): Pro converts .geojson inputs to temp .shp and cleans
             #    up; ArcMap 10.x cannot read GeoJSON and refuses it (details: check_p0_4_geojson_staging)
@@ -698,6 +699,8 @@ def check_live_protocol_parity():
     stub_arcpy.management = types.SimpleNamespace(
         ApplySymbologyFromLayer=lambda l, f: applied_sym.append((l.name, f))
     )
+    # T4: set_definition_query tries the clause with a cursor first
+    stub_arcpy.da = types.SimpleNamespace(SearchCursor=lambda *a: contextlib.nullcontext(iter([])))
 
     old_arcpy = sys.modules.get("arcpy")
     sys.modules["arcpy"] = stub_arcpy
@@ -1322,6 +1325,119 @@ def check_s3_fail_closed_local_token():
             else:
                 os.environ[k] = v
     print("[OK] S3 fail-closed local token auth (ArcMap add-in, Pro bridge, arcpy + arcmap daemons)")
+
+
+def check_t3_exposure_ratios(mod, rel, tmp, haz_shp, src_shp):
+    """T3: --damage-ratios must cover every hazard class; without it only the exposed value is
+    reported. The stub hazard layer has one class, Tinggi, and every asset is worth 100."""
+
+    def run(name, ratios):
+        out = os.path.join(tmp, f"t3_{name}.shp")
+        table = os.path.join(tmp, f"t3_{name}.json")
+        payload = {"input": haz_shp, "overlay": src_shp, "in_field": "KELAS", "join_field": "ASSET",
+                   "field": "NILAI", "out": out, "table": table, "overwrite": False}
+        if ratios:
+            payload["damage_ratios"] = ratios
+        rc = mod.cmd_exposure(payload)
+        assert rc == 0, f"{rel} T3 {name}: rc {rc}"
+        return json.load(open(table, encoding="utf-8"))
+
+    plain = run("plain", None)
+    assert plain["total_exp_value"] == 100.0 and plain["total_est_loss"] is None, f"{rel} T3 plain: {plain}"
+    assert plain["by_hazard"][0]["est_loss"] is None and plain["damage_ratios"] is None
+    assert any("No --damage-ratios" in n for n in plain["notes"]), f"{rel} T3 plain notes"
+
+    full = run("full", "Tinggi=0.5,Rendah=0.1")
+    assert full["total_est_loss"] == 50.0 and full["total_exp_value"] == 100.0, f"{rel} T3 full: {full}"
+    assert any("rendah" in n for n in full["notes"]), f"{rel} T3 unused ratio not reported"
+
+    out = os.path.join(tmp, "t3_missing.shp")
+    try:
+        mod.cmd_exposure({"input": haz_shp, "overlay": src_shp, "in_field": "KELAS", "out": out,
+                          "unit_value": 10, "damage_ratios": "Rendah=0.1", "overwrite": False})
+        raise AssertionError(f"{rel} T3: a class without a ratio was accepted")
+    except RuntimeError as e:
+        assert "Tinggi" in str(e), f"{rel} T3 message: {e}"
+    assert not os.path.exists(out), f"{rel} T3: output written before the ratio check"
+
+
+def check_t6_live_save_copy():
+    """T6: a project copy is .aprx on Pro and .mxd on ArcMap, and must exist after saveACopy."""
+    import tempfile
+    import textwrap
+    import types
+
+    cases = (("scripts/arcgis_pro_live_bridge.py", ".aprx", ".mxd"),
+             ("addin/arcmap/Install/geokit_addin.py", ".mxd", ".aprx"))
+    for rel, good, bad in cases:
+        src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+        s = src.index('    if action == "save_mxd":')
+        e = src.index("\n    if action ==", s + 10)
+        body = textwrap.indent(textwrap.dedent(src[s:e]), "    ")
+        ns = {"os": os}
+        exec("def handle(action, req, aprx, mxd):\n" + body + "\n    return None\n", ns)
+        with tempfile.TemporaryDirectory() as tmp:
+            def doc(writes):
+                return types.SimpleNamespace(
+                    saveACopy=lambda p: open(p, "wb").write(b"x") if writes else None,
+                    save=lambda: None, filePath=os.path.join(tmp, "open" + good))
+
+            ok = ns["handle"]("save_mxd", {"out": os.path.join(tmp, "copy" + good)}, doc(True), doc(True))
+            assert ok["ok"], f"{rel}: {ok}"
+            wrong = ns["handle"]("save_mxd", {"out": os.path.join(tmp, "copy" + bad)}, doc(True), doc(True))
+            assert not wrong["ok"] and not os.path.exists(os.path.join(tmp, "copy" + bad)), f"{rel}: {wrong}"
+            lost = ns["handle"]("save_mxd", {"out": os.path.join(tmp, "lost" + good)}, doc(False), doc(False))
+            assert not lost["ok"] and "not written" in lost["error"], f"{rel}: {lost}"
+    print("[OK] T6 live save copy: extension per app, file checked after saveACopy")
+
+
+def _handler_block(rel, start):
+    """Source of one `if action ...` block of a bridge, as the body of a function."""
+    import textwrap
+    src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+    s = src.index(start)
+    e = src.index("\n    if action", s + 10)
+    return textwrap.indent(textwrap.dedent(src[s:e]), "    ")
+
+
+def check_t4_t5_live_checks():
+    """T4: a definition query is tried before it reaches the layer; a bad one is refused and
+    the layer keeps its query. T5: tool-usage refuses a tool ArcPy does not list."""
+    import types
+
+    class Cursor:
+        def __init__(self, src, fields, where):
+            if "NOPE" in where:
+                raise RuntimeError("An invalid SQL statement was used.")
+        def __enter__(self):
+            return iter([])
+        def __exit__(self, *a):
+            return False
+
+    arcpy = types.SimpleNamespace(
+        da=types.SimpleNamespace(SearchCursor=Cursor),
+        ListTools=lambda pat: ["Buffer_analysis"] if pat.lower() == "buffer_analysis" else [],
+        Usage=lambda tool: "Buffer_analysis(in_features, ...)")
+    cases = (("scripts/arcgis_pro_live_bridge.py", '    if action in ("set_definition_query"'),
+             ("addin/arcmap/Install/geokit_addin.py", '    if action == "set_definition_query":'))
+    for rel, start in cases:
+        lyr = types.SimpleNamespace(name="Jalan", dataSource="C:/x.gdb/Jalan", definitionQuery="KELAS = 1",
+                                    supports=lambda prop: True)
+        ns = {"arcpy": arcpy, "_find_layer": lambda *a: lyr, "_force_refresh": lambda: None}
+        body = _handler_block(rel, start) + _handler_block(rel, '    if action == "tool_usage":')
+        exec("def handle(action, req, m=None, mxd=None, df=None):\n" + body + "\n    return None\n", ns)
+        bad = ns["handle"]("set_definition_query", {"layer": "Jalan", "where": "NOPE = 1"})
+        assert not bad["ok"] and "Invalid definition query" in bad["error"], f"{rel}: {bad}"
+        assert lyr.definitionQuery == "KELAS = 1", f"{rel}: bad query reached the layer"
+        good = ns["handle"]("set_definition_query", {"layer": "Jalan", "where": "KELAS = 2"})
+        assert good["ok"] and lyr.definitionQuery == "KELAS = 2", f"{rel}: {good}"
+        cleared = ns["handle"]("set_definition_query", {"layer": "Jalan", "where": ""})
+        assert cleared["ok"] and lyr.definitionQuery == "", f"{rel}: {cleared}"
+        unknown = ns["handle"]("tool_usage", {"tool": "Bufer_analysis"})
+        assert not unknown["ok"] and "Unknown ArcPy tool" in unknown["error"], f"{rel}: {unknown}"
+        known = ns["handle"]("tool_usage", {"tool": "buffer_analysis"})
+        assert known["ok"] and known["usage"].startswith("Buffer"), f"{rel}: {known}"
+    print("[OK] T4/T5 live checks: bad definition query refused, layer untouched; unknown tool refused")
 
 
 def check_s8_exclusive_bind():
@@ -2186,6 +2302,8 @@ if __name__ == "__main__":
     check_m2_batch_continues_after_safe_mode_conflict()
     check_s3_fail_closed_local_token()
     check_s8_exclusive_bind()
+    check_t6_live_save_copy()
+    check_t4_t5_live_checks()
     check_bridge_version_parity()
     check_n2_gp_arg_absolutize_rules()
     check_pro_layer_fields_off_main_thread()
