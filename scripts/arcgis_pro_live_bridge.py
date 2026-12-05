@@ -326,20 +326,22 @@ def _target_layout(aprx, m, req, need_map=True):
     return lyt
 
 
+def _long_name(lyr):
+    """Group path of a layer (Group, Sub and name joined by backslashes); its name where there is none."""
+    return getattr(lyr, "longName", None) or lyr.name
+
+
 def _find_layer(m, name):
-    target = (name or "").lower()
-    if not target:
-        return None
-    exact = None
-    partial = None
-    for lyr in m.listLayers():
-        ln = (lyr.name or "").lower()
-        if ln == target or (lyr.longName or "").lower() == target:
-            exact = lyr
-            break
-        if target in ln and partial is None:
-            partial = lyr
-    return exact or partial
+    """Exact match only; a near miss is never used but named in the error (audit T8)."""
+    lyr = _find_layer_exact(m, name)
+    if lyr is None and (name or "").strip():
+        want = name.strip().lower()
+        near = [_long_name(l).replace("\\", "/") for l in m.listLayers()
+                if want in (l.name or "").lower()][:5]
+        if near:
+            raise ValueError("Layer not found: '%s' (exact name needed). Did you mean: %s?" % (
+                name, ", ".join(near)))
+    return lyr
 
 
 def _layer_fields(lyr):
@@ -479,12 +481,17 @@ def _generated_layout(aprx, m, req, module, build):
 
 
 def _find_layer_exact(m, name):
-    """Exact name or long name match only: moving layers must never pick a near-miss."""
-    target = (name or "").strip().lower()
-    for lyr in m.listLayers():
-        if (lyr.name or "").lower() == target or (lyr.longName or "").lower() == target:
-            return lyr
-    return None
+    """The one layer named `name` (case ignored) or at group path 'Group/Sub/layer' (/ or \\).
+    Two layers that both match are refused rather than the first one used (audit T8)."""
+    target = "\\".join(_group_parts(name)).lower()
+    if not target:
+        return None
+    hits = [l for l in m.listLayers()
+            if _long_name(l).lower() == target or (l.name or "").lower() == target]
+    if len(hits) > 1:
+        raise ValueError("%d layers are named '%s': give the group path, one of: %s" % (
+            len(hits), name, ", ".join(_long_name(l).replace("\\", "/") for l in hits)))
+    return hits[0] if hits else None
 
 
 def _layer_arg(m, value):
@@ -881,7 +888,8 @@ def _handle_request(req):
         else:
             lyr = m.addDataFromPath(path)
         if grp is not None:
-            pos = "TOP" if (req.get("position") or "").lower() == "top" else "BOTTOM"
+            # audit T7: on top of the group, as add-manifest and Pro's own Add Data do
+            pos = "BOTTOM" if (req.get("position") or "").lower() == "bottom" else "TOP"
             lyr = _move_into_group(m, lyr, grp, pos)
         if (req.get("name") or "").strip():
             lyr.name = req["name"].strip()
@@ -892,21 +900,17 @@ def _handle_request(req):
         return {"ok": True, "added": lyr.name, "path": path}
 
     if action == "group_layers":
+        # audit T9: every name is resolved before the group is made or anything moves
+        layers = [(n, _find_layer_exact(m, n)) for n in req.get("layers") or []]
+        missing = [n for n, lyr in layers if lyr is None]
+        if missing:
+            return {"ok": False, "moved": [], "not_found": missing, "error": (
+                "Layer(s) not found (exact TOC name needed): %s; nothing was changed." % ", ".join(missing))}
         grp = _ensure_group(m, req.get("group", ""))
         if req.get("visible") is not None:
             grp.visible = bool(req["visible"])
-        moved, missing = [], []
-        for name in req.get("layers") or []:
-            lyr = _find_layer_exact(m, name)
-            if lyr is None:
-                missing.append(name)
-                continue
-            moved.append(_move_into_group(m, lyr, grp).longName)
-        resp = {"ok": not missing, "group": grp.longName, "moved": moved, "not_found": missing}
-        if missing:
-            resp["error"] = "Layer(s) not found (exact TOC name needed): %s; moved: %s" % (
-                ", ".join(missing), ", ".join(moved) or "none")
-        return resp
+        moved = [_move_into_group(m, lyr, grp).longName for _, lyr in layers]
+        return {"ok": True, "group": grp.longName, "moved": moved, "not_found": []}
 
     if action == "remove_layer":
         lyr = _find_layer(m, req.get("layer", ""))

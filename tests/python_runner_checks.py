@@ -1400,6 +1400,62 @@ def _handler_block(rel, start):
     return textwrap.indent(textwrap.dedent(src[s:e]), "    ")
 
 
+def check_t7_t8_t9_layer_names_and_groups():
+    """T8: layers are found by exact name or group path only; duplicates are refused and a near
+    miss is named, never used (Pro bridge and ArcMap add-in). T7: `add --group` puts the layer on
+    top of the group. T9: `group` with a missing layer changes nothing (Pro bridge)."""
+    import types
+
+    def lyr(long_name, group=False):
+        return types.SimpleNamespace(name=long_name.split("\\")[-1], longName=long_name,
+                                     isGroupLayer=group, visible=True)
+
+    toc = [lyr("Dasar", True), lyr("Dasar\\Jaringan_Jalan"), lyr("Dasar\\Batas"),
+           lyr("Uji", True), lyr("Uji\\Batas"), lyr("Sungai")]
+
+    def load(rel, names):
+        tree = ast.parse(open(os.path.join(ROOT, rel), "r", encoding="utf-8").read())
+        keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        ns = {"re": re}
+        exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+        return ns
+
+    pro = load("scripts/arcgis_pro_live_bridge.py", ("_group_parts", "_long_name", "_find_layer", "_find_layer_exact"))
+    m = types.SimpleNamespace(listLayers=lambda: list(toc))
+    arcmap = load("addin/arcmap/Install/geokit_addin.py", ("_long_name", "_find_layer", "_find_layer_exact"))
+    arcmap["arcpy"] = types.SimpleNamespace(mapping=types.SimpleNamespace(ListLayers=lambda *a: list(toc)))
+    finders = (("Pro", lambda n: pro["_find_layer"](m, n)),
+               ("ArcMap", lambda n: arcmap["_find_layer"](None, None, n)))
+    for app, find in finders:
+        assert find("sungai").longName == "Sungai", app
+        assert find("Uji/Batas").longName == "Uji\\Batas" and find("Dasar\\Batas").longName == "Dasar\\Batas", app
+        for name, want in (("Batas", "Dasar/Batas, Uji/Batas"), ("jalan", "Did you mean: Dasar/Jaringan_Jalan")):
+            try:
+                find(name)
+                raise AssertionError(f"{app} T8: '{name}' was resolved")
+            except ValueError as e:
+                assert want in str(e), f"{app} T8 '{name}': {e}"
+        assert find("Tidak_Ada") is None, app
+
+    # T9 and T7 on the Pro bridge handlers
+    calls = []
+    pro.update({"_ensure_group": lambda m_, path: calls.append(("ensure", path)) or toc[3],
+                "_move_into_group": lambda m_, l, g, pos="BOTTOM": calls.append(("move", l.name, pos)) or l})
+    rel = "scripts/arcgis_pro_live_bridge.py"
+    body = _handler_block(rel, '    if action == "group_layers":') + _handler_block(rel, '    if action == "add_layer":')
+    exec("def handle(action, req, m=None):\n" + body + "\n    return None\n", pro)
+    out = pro["handle"]("group_layers", {"group": "Baru", "layers": ["Sungai", "Tidak_Ada"]}, m)
+    assert not out["ok"] and out["not_found"] == ["Tidak_Ada"] and not calls, f"T9: {out} {calls}"
+    out = pro["handle"]("group_layers", {"group": "Baru", "layers": ["Sungai"]}, m)
+    assert out["ok"] and calls == [("ensure", "Baru"), ("move", "Sungai", "BOTTOM")], f"T9 ok: {calls}"
+    del calls[:]
+    pro["arcpy"] = types.SimpleNamespace()
+    m.addDataFromPath = lambda p: lyr("titik")
+    out = pro["handle"]("add_layer", {"path": "C:/d/titik.shp", "group": "Uji"}, m)
+    assert out["ok"] and calls[-1] == ("move", "titik", "TOP"), f"T7: {calls}"
+    print("[OK] T7/T8/T9 live layers: exact names or group paths, duplicates refused, group all-or-nothing, add on top")
+
+
 def check_t1_t2_pro_style_and_geojson():
     """T1: in single-symbol mode the Pro bridge gives points `marker` and `size`, lines
     `width`, polygons the outline. T2: `add` refuses .geojson with a clear message."""
@@ -2357,6 +2413,7 @@ if __name__ == "__main__":
     check_t6_live_save_copy()
     check_t4_t5_live_checks()
     check_t1_t2_pro_style_and_geojson()
+    check_t7_t8_t9_layer_names_and_groups()
     check_bridge_version_parity()
     check_n2_gp_arg_absolutize_rules()
     check_pro_layer_fields_off_main_thread()
