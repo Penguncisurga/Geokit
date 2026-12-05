@@ -875,11 +875,18 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_model",
-            "description": "Spatial modeling & multi-criteria decision analysis (100% Native Rust): compute AHP (Analytical Hierarchy Process) eigenvector/geometric priority weights, principal eigenvalue lambda_max, CI, Saaty RI, and Consistency Ratio (CR < 0.10), with ready-to-run raster weighted-sum and gp calc-field snippets.",
+            "description": "Spatial modeling & multi-criteria decision analysis (100% Native Rust): compute AHP (Analytical Hierarchy Process) eigenvector/geometric priority weights, principal eigenvalue lambda_max, CI, Saaty RI, and Consistency Ratio (CR < 0.10), with ready-to-run raster weighted-sum and gp calc-field snippets. validate: class map (polygons) against event points: ratio of effectiveness per class (= frequency ratio), cumulative prediction- or success-rate curve and its area (Chung & Fabbri 2003; Lee & Pradhan 2007).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["ahp"] },
+                    "action": { "type": "string", "enum": ["ahp", "validate"] },
+                    "input": { "type": "string", "description": "validate: class map polygons .shp/.geojson in a projected metric CRS" },
+                    "class_field": { "type": "string", "description": "validate: field holding the class name" },
+                    "class_order": { "type": "string", "description": "validate: comma-separated classes from lowest to highest, e.g. 'Rendah,Sedang,Tinggi'" },
+                    "inventory": { "type": "string", "description": "validate: event points .shp/.geojson in the same CRS as input" },
+                    "expect": { "type": "string", "enum": ["high", "low"], "description": "validate: which end of class_order should hold the events" },
+                    "inventory_use": { "type": "string", "enum": ["none", "fitted"], "description": "validate: 'none' = events not used to build the map (prediction-rate), 'fitted' = events used (success-rate)" },
+                    "id_field": { "type": "string", "description": "validate: optional event id field for the outside/overlap lists" },
                     "criteria": { "type": "string", "description": "Comma-separated criterion names e.g. 'Slope,Rainfall,Soil,LandCover'" },
                     "pairs": { "type": "string", "description": "Pairwise comparisons e.g. 'Slope:Rainfall=3,Slope:Soil=5,Rainfall:Soil=2' (supports fractions like 1/3)" },
                     "matrix": { "type": "string", "description": "Optional path to pairwise matrix .csv or .json file" },
@@ -1088,6 +1095,7 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "subbasins",
         "stations",
         "catchment",
+        "inventory",
     ];
     // usle factors: a string that is not a number is a raster or polygon path.
     if tool_name == "geokit_hydro" {
@@ -2725,6 +2733,45 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     }
                     if bool_arg(args, "strict") {
                         cli_args.push("--strict".into());
+                    }
+                }
+                "validate" => {
+                    let (Some(input), Some(class_field), Some(order), Some(inventory)) = (
+                        str_arg(args, "input"),
+                        str_arg(args, "class_field"),
+                        str_arg(args, "class_order"),
+                        str_arg(args, "inventory"),
+                    ) else {
+                        return (
+                            "Missing required arguments for validate: input, class_field, class_order, inventory, expect, inventory_use".into(),
+                            true,
+                        );
+                    };
+                    let (Some(expect), Some(used)) =
+                        (str_arg(args, "expect"), str_arg(args, "inventory_use"))
+                    else {
+                        return (
+                            "Missing required arguments for validate: expect, inventory_use".into(),
+                            true,
+                        );
+                    };
+                    cli_args.extend([
+                        input.into(),
+                        "--class-field".into(),
+                        class_field.into(),
+                        "--class-order".into(),
+                        order.into(),
+                        "--inventory".into(),
+                        inventory.into(),
+                        "--expect".into(),
+                        expect.into(),
+                        "--inventory-use".into(),
+                        used.into(),
+                    ]);
+                    for key in ["id_field", "out"] {
+                        if let Some(v) = str_arg(args, key) {
+                            cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                        }
                     }
                 }
                 _ => return (format!("Unknown model action: {action}"), true),

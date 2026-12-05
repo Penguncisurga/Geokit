@@ -3,7 +3,7 @@
 
 use anyhow::{bail, Result};
 use clap::{Args, ValueEnum};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +13,7 @@ use super::rainfall::{
 };
 use super::water_balance_csv::{parse_num, split_row};
 use crate::gis::shp_projected::MetricCrs;
-use crate::gis::vector_read::{read_points_projected, read_polygon_rings};
+use crate::gis::vector_read::{prop_text, read_points_projected, read_polygon_rings};
 
 /// Rows listed in the Markdown report before it points to the CSV.
 const MD_MAX_ROWS: usize = 200;
@@ -127,18 +127,6 @@ pub fn parse_rain_csv(text: &str, col_date: &str, na: &[String]) -> Result<RainT
         ids: cols.into_iter().map(|(_, h)| h).collect(),
         values,
     })
-}
-
-fn prop_text(props: &Map<String, Value>, field: &str) -> Option<String> {
-    let (_, v) = props.iter().find(|(k, _)| k.eq_ignore_ascii_case(field))?;
-    match v {
-        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        Value::Number(n) => Some(match n.as_f64() {
-            Some(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
-            _ => n.to_string(),
-        }),
-        _ => None,
-    }
 }
 
 /// Stations in CSV column order, after checking IDs, columns and the CRS.
@@ -573,6 +561,7 @@ fn write_outputs(out: &Path, args: &RainfallArgs, p: &Value) -> Result<Vec<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Map;
 
     #[test]
     fn rain_csv_reads_missing_codes_and_both_separators() {
