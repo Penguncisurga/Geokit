@@ -2993,6 +2993,8 @@ fn test_v2171_hardening_mcp_overwrite_bom_confinement_and_eudr_precision() {
     let mut child = geokit_bin()
         .args(["mcp"])
         .env("GEOKIT_WORKSPACE_ROOT", root)
+        // S10: overwrite through MCP needs the operator's switch.
+        .env("GEOKIT_MCP_ALLOW_OVERWRITE", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -4541,4 +4543,110 @@ fn test_mcp_live_run_gp_args_cannot_be_smuggled_past_root_r2_followup() {
         "only the control may reach the bridge: {reqs:?}"
     );
     assert_eq!(reqs[0]["tool"], "Buffer_analysis");
+}
+
+#[test]
+fn test_overwrite_gates_and_pipeline_step_checks_s7_s10() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let gj = root.join("batas.geojson");
+    fs::write(
+        &gj,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[110.2,-7.0]}}]}"#,
+    )
+    .unwrap();
+    let dsn = "PG:host=localhost dbname=gis";
+    let push = |extra: &[&str], mcp: bool, allow: bool| {
+        let mut c = geokit_bin();
+        c.env_remove("GEOKIT_OVERWRITE")
+            .env_remove("GEOKIT_MCP_CHILD")
+            .env_remove("GEOKIT_MCP_ALLOW_OVERWRITE");
+        if mcp {
+            c.env("GEOKIT_MCP_CHILD", "1");
+        }
+        if allow {
+            c.env("GEOKIT_MCP_ALLOW_OVERWRITE", "1");
+        }
+        c.args(extra)
+            .args(["db", "push", gj.to_str().unwrap(), "--dsn", dsn])
+            .args(["--dry-run", "--json"])
+            .output()
+            .unwrap()
+    };
+
+    // S10: --overwrite alone no longer turns `db push` into a table drop.
+    let o = push(&["--overwrite"], false, false);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(j["mode"], "fail", "{j}");
+
+    // S10: under MCP, overwrite and --mode overwrite need the operator's switch.
+    for extra in [&["--overwrite"][..], &[][..]] {
+        let mode_args: &[&str] = if extra.is_empty() {
+            &["--mode", "overwrite"]
+        } else {
+            &[]
+        };
+        let run = |allow| {
+            let mut c = geokit_bin();
+            c.env_remove("GEOKIT_OVERWRITE")
+                .env_remove("GEOKIT_MCP_ALLOW_OVERWRITE")
+                .env("GEOKIT_MCP_CHILD", "1");
+            if allow {
+                c.env("GEOKIT_MCP_ALLOW_OVERWRITE", "1");
+            }
+            c.args(extra)
+                .args(["db", "push", gj.to_str().unwrap(), "--dsn", dsn])
+                .args(mode_args)
+                .args(["--dry-run", "--json"])
+                .output()
+                .unwrap()
+        };
+        let refused = run(false);
+        assert!(!refused.status.success(), "{extra:?} {mode_args:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("GEOKIT_MCP_ALLOW_OVERWRITE=1"));
+        let allowed = run(true);
+        assert!(
+            allowed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&allowed.stderr)
+        );
+    }
+    // No overwrite requested: under MCP nothing is gated.
+    assert!(push(&[], true, false).status.success());
+
+    // S7: forbidden step arguments are refused before anything runs, even on --dry-run.
+    for (args, needle) in [
+        (r#"["update"]"#, "`update` cannot run"),
+        (
+            r#"["--engine", "gdal", "daemon", "start"]"#,
+            "`daemon` cannot run",
+        ),
+        (r#"["pipeline", "run", "x.toml"]"#, "`pipeline` cannot run"),
+        (
+            r#"["--propy=C:/x/propy.bat", "doctor"]"#,
+            "--propy is not allowed",
+        ),
+        (
+            r#"["gp", "run", "--propy", "p.bat"]"#,
+            "--propy is not allowed",
+        ),
+    ] {
+        let pipe = root.join("p.toml");
+        fs::write(&pipe, format!("[[steps]]\nname = \"bad\"\nargs = {args}\n")).unwrap();
+        let o = geokit_bin()
+            .args(["pipeline", "run", pipe.to_str().unwrap(), "--dry-run"])
+            .output()
+            .unwrap();
+        assert!(!o.status.success(), "{args}");
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert!(e.contains(needle), "{args}: {e}");
+    }
+    let pipe = root.join("ok.toml");
+    fs::write(&pipe, "[[steps]]\nname = \"ok\"\nargs = [\"doctor\"]\n").unwrap();
+    let o = geokit_bin()
+        .args(["pipeline", "run", pipe.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }

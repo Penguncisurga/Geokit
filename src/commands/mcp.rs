@@ -1173,6 +1173,27 @@ pub(crate) fn running_under_mcp() -> bool {
     std::env::var(MCP_CHILD_ENV).is_ok_and(|v| v == "1")
 }
 
+/// Set to `1` by the operator on the MCP server to let agents replace outputs (audit S10).
+pub(crate) const MCP_ALLOW_OVERWRITE_ENV: &str = "GEOKIT_MCP_ALLOW_OVERWRITE";
+
+fn mcp_overwrite_refusal(under_mcp: bool, allowed: bool, what: &str) -> Option<String> {
+    (under_mcp && !allowed).then(|| {
+        format!(
+            "{what} was requested through MCP; the operator must set \
+             {MCP_ALLOW_OVERWRITE_ENV}=1 on the MCP server to allow it."
+        )
+    })
+}
+
+/// Audit S10: an agent may replace outputs or drop tables only when the operator allows it.
+pub(crate) fn ensure_mcp_overwrite_allowed(what: &str) -> anyhow::Result<()> {
+    let allowed = std::env::var(MCP_ALLOW_OVERWRITE_ENV).is_ok_and(|v| v == "1");
+    match mcp_overwrite_refusal(running_under_mcp(), allowed, what) {
+        Some(msg) => anyhow::bail!(msg),
+        None => Ok(()),
+    }
+}
+
 /// A plain ArcPy tool name (`Buffer_analysis`). Anything else is refused for agents:
 /// the runners strip whitespace/control chars before `getattr`, so a padded name could
 /// otherwise slip past the deny-list.
@@ -2887,6 +2908,8 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
         .args(&cli_args)
         .env("NO_COLOR", "1")
         .env(MCP_CHILD_ENV, "1")
+        // Audit S10: overwrite comes only from the tool's own argument, behind the gate.
+        .env_remove("GEOKIT_OVERWRITE")
         .output()
     {
         Ok(output) => {
@@ -2936,6 +2959,15 @@ mod tests {
         ] {
             assert!(!is_plain_gp_tool_name(t), "{t:?} must be refused");
         }
+    }
+
+    #[test]
+    fn test_mcp_overwrite_gate_s10() {
+        use super::mcp_overwrite_refusal;
+        let msg = mcp_overwrite_refusal(true, false, "--overwrite").expect("refused");
+        assert!(msg.contains("GEOKIT_MCP_ALLOW_OVERWRITE=1"), "{msg}");
+        assert!(mcp_overwrite_refusal(true, true, "--overwrite").is_none());
+        assert!(mcp_overwrite_refusal(false, false, "--overwrite").is_none());
     }
 
     #[test]

@@ -8,7 +8,7 @@
    - Start with `geokit audit <folder>` and `geokit gp info <folder>` to discover exact datasets and CRS.
    - Inspect categories and numeric/raster ranges with `geokit gp values <dataset>` before writing scoring rules or SQL queries.
 2. **Safe Mode is default (`overwrite = false`).**
-   - GeoKit refuses to overwrite existing outputs unless `--overwrite` (or `GEOKIT_OVERWRITE=1`) is explicitly passed, and **always blocks** writing onto any input dataset.
+   - GeoKit refuses to overwrite existing outputs unless `--overwrite` (or `GEOKIT_OVERWRITE=1`) is explicitly passed, and **always blocks** writing onto any input dataset. Over MCP, `overwrite` works only when the operator set `GEOKIT_MCP_ALLOW_OVERWRITE=1`.
    - Always write outputs into a clean subfolder (e.g. `<folder>\output_geokit\`).
 3. **Always unify CRS before overlay, topology, or hydrology.**
    - Area/length, buffer, topology, raster morphometry, and watershed analyses require a projected metric CRS (e.g. UTM `EPSG:32748`–`32750` or DGN95 TM-3°), **never** geographic WGS84 degrees (`EPSG:4326`).
@@ -143,6 +143,7 @@ geokit db tables --schema studi --json
 
 # 2. Always preview first, then upload. Default --mode fail refuses existing tables;
 #    use --mode append/overwrite only when the user explicitly asks.
+#    --overwrite never drops a table; over MCP, mode overwrite needs GEOKIT_MCP_ALLOW_OVERWRITE=1.
 geokit db push ./output --schema studi --srid 32749 --dry-run
 geokit db push ./output --schema studi --srid 32749
 
