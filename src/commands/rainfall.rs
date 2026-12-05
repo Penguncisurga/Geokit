@@ -103,7 +103,7 @@ pub fn quadrant_estimate(
 }
 
 /// Even-odd test over all rings of one polygon feature (holes drop out).
-fn inside_rings(x: f64, y: f64, rings: &[Vec<Pt>]) -> bool {
+pub(crate) fn inside_rings(x: f64, y: f64, rings: &[Vec<Pt>]) -> bool {
     let mut inside = false;
     for ring in rings {
         let n = ring.len();

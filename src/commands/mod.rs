@@ -23,6 +23,7 @@ pub mod live_manifest;
 pub mod map;
 pub mod mcp;
 pub mod model;
+pub mod model_validate;
 pub mod organize;
 pub mod pipeline;
 pub mod pipeline_export;

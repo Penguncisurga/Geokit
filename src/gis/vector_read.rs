@@ -9,7 +9,7 @@ use std::path::Path;
 use super::shp::read_dbf_records_indexed;
 use super::shp_projected::{
     coords, geojson_features, geojson_metric_crs, read_f64, read_i32, read_i32_be, read_shp_parts,
-    shapefile_metric_crs, MetricCrs, Pt,
+    ring_signed_area, shapefile_metric_crs, MetricCrs, Pt,
 };
 
 /// A point feature's attributes and position in the layer's projected CRS.
@@ -98,15 +98,41 @@ fn read_shp_points(path: &Path) -> Result<Vec<PointFeature>> {
     Ok(out)
 }
 
+/// A polygon feature's attributes, rings and planar area (m2; holes removed).
+#[derive(Debug, Clone)]
+pub struct PolygonFeature {
+    pub props: Map<String, Value>,
+    pub rings: Vec<Vec<Pt>>,
+    pub area_m2: f64,
+}
+
 /// Polygon features of a `.shp` or `.geojson` as rings, in their own projected coordinates.
 /// Each feature's rings are meant for an even-odd inside test, which removes holes.
 pub fn read_polygon_rings(path: &Path) -> Result<(Vec<Vec<Vec<Pt>>>, MetricCrs)> {
+    let (feats, crs) = read_polygons(path)?;
+    Ok((feats.into_iter().map(|f| f.rings).collect(), crs))
+}
+
+/// Polygon features with attributes, rings and area, in their own projected coordinates.
+pub fn read_polygons(path: &Path) -> Result<(Vec<PolygonFeature>, MetricCrs)> {
     match lower_ext(path).as_str() {
         "shp" => {
             let crs = shapefile_metric_crs(path)?;
             let feats =
                 read_shp_parts(path, &[5, 15, 25], "polygon", "The area must be polygons.")?;
-            Ok((feats.into_iter().map(|(_, rings)| rings).collect(), crs))
+            // Shapefile outer rings run clockwise and holes counter-clockwise.
+            let out = feats
+                .into_iter()
+                .map(|(props, rings)| {
+                    let area_m2 = -rings.iter().map(|r| ring_signed_area(r)).sum::<f64>();
+                    PolygonFeature {
+                        props,
+                        rings,
+                        area_m2,
+                    }
+                })
+                .collect();
+            Ok((out, crs))
         }
         "geojson" | "json" => {
             let doc = read_geojson_doc(path)?;
@@ -116,11 +142,11 @@ pub fn read_polygon_rings(path: &Path) -> Result<(Vec<Vec<Vec<Pt>>>, MetricCrs)>
             let mut out = Vec::new();
             for f in geojson_features(path, &doc)? {
                 let g = &f["geometry"];
-                let feat = match g["type"].as_str() {
-                    Some("Polygon") => rings(&g["coordinates"]),
-                    Some("MultiPolygon") => g["coordinates"].as_array().and_then(|polys| {
-                        polys.iter().map(rings).collect::<Option<Vec<_>>>().map(|v| v.concat())
-                    }),
+                let polys: Option<Vec<Vec<Vec<Pt>>>> = match g["type"].as_str() {
+                    Some("Polygon") => rings(&g["coordinates"]).map(|r| vec![r]),
+                    Some("MultiPolygon") => g["coordinates"]
+                        .as_array()
+                        .and_then(|polys| polys.iter().map(rings).collect()),
                     None if g.is_null() => continue,
                     other => bail!(
                         "{}: geometry type {:?} is not a polygon. The area must be Polygon or MultiPolygon.",
@@ -128,10 +154,23 @@ pub fn read_polygon_rings(path: &Path) -> Result<(Vec<Vec<Vec<Pt>>>, MetricCrs)>
                         other.unwrap_or("?")
                     ),
                 };
-                let Some(feat) = feat else {
+                let Some(polys) = polys else {
                     bail!("{}: a polygon has invalid coordinates.", path.display());
                 };
-                out.push(feat);
+                // RFC 7946: first ring outer, the rest holes, whatever their winding.
+                let area_m2 = polys
+                    .iter()
+                    .map(|p| {
+                        let mut it = p.iter().map(|r| ring_signed_area(r).abs());
+                        it.next().unwrap_or(0.0) - it.sum::<f64>()
+                    })
+                    .sum();
+                let props = f["properties"].as_object().cloned().unwrap_or_default();
+                out.push(PolygonFeature {
+                    props,
+                    rings: polys.concat(),
+                    area_m2,
+                });
             }
             Ok((out, crs))
         }
@@ -139,6 +178,19 @@ pub fn read_polygon_rings(path: &Path) -> Result<(Vec<Vec<Vec<Pt>>>, MetricCrs)>
             "Unsupported polygon file {} (use .shp or .geojson).",
             path.display()
         ),
+    }
+}
+
+/// An attribute as text (case-insensitive field name); whole numbers without decimals.
+pub fn prop_text(props: &Map<String, Value>, field: &str) -> Option<String> {
+    let (_, v) = props.iter().find(|(k, _)| k.eq_ignore_ascii_case(field))?;
+    match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Number(n) => Some(match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
+            _ => n.to_string(),
+        }),
+        _ => None,
     }
 }
 

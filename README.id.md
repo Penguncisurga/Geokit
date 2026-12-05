@@ -365,6 +365,7 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
 
   # Pembobotan AHP (Saaty CR < 0,10), GAP/EUDR Perkebunan, Uji Akurasi, Perubahan Lahan, Blok Terbang Drone & Self-Update
   geokit model ahp --criteria "Lereng,Hujan,Tanah" --pairs "Lereng:Hujan=2,Lereng:Tanah=4,Hujan:Tanah=2" --strict
+  geokit model validate ./bahaya.shp --class-field KELAS --class-order Rendah,Sedang,Tinggi --inventory ./longsor.shp --expect high --inventory-use none --out ./validasi
   geokit agri eudr-check ./kebun.shp --exclude ./gambut.shp --peat-depth-field DEPTH_M --out ./eudr_out --strict
   geokit agri population ./kebun.shp --commodity sawit --exclude ./sungai.shp --buffer-preset sungai-besar --reserve-pct 10 --out ./populasi.md
   geokit agri slope-guide ./lereng.shp --slope-field LERENG_PCT --out ./konservasi_lereng.md
