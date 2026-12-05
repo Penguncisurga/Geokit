@@ -142,7 +142,8 @@ args = ["clean", ".", "--dry-run"]
 "#
 }
 
-fn is_arcpy_step(args: &[String]) -> bool {
+/// The step's geokit subcommand: its first argument that is not a global flag or its value.
+fn step_command(args: &[String]) -> Option<&str> {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -154,12 +155,43 @@ fn is_arcpy_step(args: &[String]) -> bool {
             i += 1;
             continue;
         }
-        return matches!(
-            a,
-            "gp" | "raster" | "hydro" | "qa" | "topo" | "layout" | "map"
+        return Some(a);
+    }
+    None
+}
+
+fn is_arcpy_step(args: &[String]) -> bool {
+    matches!(
+        step_command(args),
+        Some("gp" | "raster" | "hydro" | "qa" | "topo" | "layout" | "map")
+    )
+}
+
+/// Subcommands a pipeline step may not run (audit S7): they replace the binary,
+/// start a server, or nest a pipeline.
+const FORBIDDEN_STEP_COMMANDS: [&str; 4] = ["update", "mcp", "daemon", "pipeline"];
+
+/// Audit S7: a step may not pick its own ArcGIS Python or run a forbidden subcommand.
+fn validate_step_args(step: &PipelineStep) -> Result<()> {
+    if step
+        .args
+        .iter()
+        .any(|a| a == "--propy" || a.starts_with("--propy="))
+    {
+        bail!(
+            "Step '{}': --propy is not allowed in a step; pass it to `geokit pipeline run`.",
+            step.name
         );
     }
-    false
+    if let Some(cmd) = step_command(&step.args) {
+        if FORBIDDEN_STEP_COMMANDS.contains(&cmd) {
+            bail!(
+                "Step '{}': `{cmd}` cannot run as a pipeline step.",
+                step.name
+            );
+        }
+    }
+    Ok(())
 }
 
 struct TempDaemonGuard(Option<u16>);
@@ -199,6 +231,9 @@ fn run_pipeline(
     if pipeline.steps.is_empty() {
         println!("{}", "Pipeline has no steps.".yellow());
         return Ok(());
+    }
+    for step in &pipeline.steps {
+        validate_step_args(step)?;
     }
 
     let pipeline_sha256 = crate::commands::update::sha256_bytes(raw.as_bytes());
@@ -361,7 +396,12 @@ fn run_pipeline(
 
         println!("\n{} {}", label.cyan().bold(), step.name.bold());
         let step_started = Instant::now();
-        let status = Command::new(&exe)
+        let mut cmd = Command::new(&exe);
+        if let Some(p) = override_propy {
+            // The step cannot carry --propy (S7); the run's own choice reaches it here.
+            cmd.env("GEOKIT_PROPY", p);
+        }
+        let status = cmd
             .args(&step.args)
             .stdin(Stdio::null())
             .stdout(Stdio::inherit())

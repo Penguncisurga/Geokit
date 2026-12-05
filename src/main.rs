@@ -310,6 +310,9 @@ fn main() -> Result<()> {
 
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
+    if cli.overwrite {
+        commands::mcp::ensure_mcp_overwrite_allowed("--overwrite")?;
+    }
     engine::set_overwrite(cli.overwrite);
     engine::set_verbose(cli.verbose);
     engine::set_quiet(cli.quiet);

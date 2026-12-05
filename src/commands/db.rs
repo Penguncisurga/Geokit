@@ -503,11 +503,11 @@ pub fn run(cmd: DbCommand) -> Result<()> {
                 None => None,
             };
 
-            let effective_mode = if mode == "fail" && crate::engine::overwrite_enabled() {
-                "overwrite"
-            } else {
-                mode.as_str()
-            };
+            // Audit S10: only an explicit --mode overwrite drops a table; --overwrite does not.
+            let effective_mode = mode.as_str();
+            if effective_mode == "overwrite" {
+                crate::commands::mcp::ensure_mcp_overwrite_allowed("db push --mode overwrite")?;
+            }
 
             let gdal = detect_gdal();
             let ogr2ogr = if dry_run {
