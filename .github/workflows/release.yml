@@ -23,6 +23,8 @@ jobs:
             exit 1
           fi
           echo "Tag $GITHUB_REF_NAME matches Cargo.toml version $VERSION"
+      - name: Check CHANGELOG has a section for the tag
+        run: python3 .github/scripts/release_notes.py "${GITHUB_REF_NAME#v}" > /dev/null
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -113,6 +115,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            CHANGELOG.md
+            .github/scripts
+      - name: Release notes from CHANGELOG
+        run: python3 .github/scripts/release_notes.py "${GITHUB_REF_NAME#v}" > release_notes.md
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -129,5 +138,6 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: dist/*
+          body_path: release_notes.md
           generate_release_notes: true
           overwrite_files: true

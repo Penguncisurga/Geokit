@@ -4,6 +4,11 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **GitHub Release Notes from the CHANGELOG**: The Release workflow now uses the tag's `## [x.y.z]` section of `CHANGELOG.md` as the release body, above GitHub's list of merged pull requests; before, the release page showed only that list. A tag whose version has no CHANGELOG section now fails in the pre-release checks, before anything is built (`.github/scripts/release_notes.py`).
+
 ## [3.2.0] - 2026-12-05
 
 ### Added
