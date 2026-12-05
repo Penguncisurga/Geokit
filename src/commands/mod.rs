@@ -27,6 +27,8 @@ pub mod organize;
 pub mod pipeline;
 pub mod pipeline_export;
 pub mod qa;
+pub mod rainfall;
+pub mod rainfall_report;
 pub mod raster;
 pub mod raster_criteria;
 pub mod report;

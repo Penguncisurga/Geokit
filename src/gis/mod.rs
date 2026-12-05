@@ -4,6 +4,7 @@ pub mod scanner;
 pub mod sensors;
 pub mod shp;
 pub mod shp_projected;
+pub mod vector_read;
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;

@@ -180,6 +180,8 @@ pub enum HydroCommand {
     },
     /// USLE soil loss, erosion hazard (TBE) and sediment yield (Permenhut P.32/2009): per land unit natively, or per cell on ArcGIS Pro with --dem or --ls
     Usle(Box<UsleArgs>),
+    /// Areal rainfall of a catchment from station records: Thiessen weights from grid points (NWS), optional flagged NWS quadrant estimate of missing values (native)
+    Rainfall(Box<super::rainfall_report::RainfallArgs>),
 }
 
 /// Flags of `hydro usle` (boxed in `HydroCommand`: the largest variant by far).
@@ -364,12 +366,16 @@ pub fn run(
         HydroCommand::WaterBalance { .. } => return run_water_balance(cmd),
         HydroCommand::Cn { .. } => return run_cn(cmd, override_propy, cfg, backend),
         HydroCommand::Usle(args) => return run_usle(*args, override_propy, cfg, backend),
+        HydroCommand::Rainfall(args) => return super::rainfall_report::run(*args),
         other => other,
     };
     let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
 
     let payload = match cmd {
-        HydroCommand::WaterBalance { .. } | HydroCommand::Cn { .. } | HydroCommand::Usle(_) => {
+        HydroCommand::WaterBalance { .. }
+        | HydroCommand::Cn { .. }
+        | HydroCommand::Usle(_)
+        | HydroCommand::Rainfall(_) => {
             unreachable!("handled above")
         }
         HydroCommand::Delineate {
