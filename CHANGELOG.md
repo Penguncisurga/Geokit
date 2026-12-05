@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+- **PostGIS Password No Longer on the Command Line; `--where` Limited to One Filter (audit S9)**: `geokit db push | pull | tables` passed the database password inside the `PG:` connection string to `ogr2ogr` and `ogrinfo`, where any user of the machine could read it in the process list. The password is now taken out of the connection string and given to GDAL only through the `PGPASSWORD` variable of that child process. User name, password and database name in a `postgresql://` URI are now percent-decoded (`p%40ss` is `p@ss`), and the redacted DSN shown in messages no longer leaks the tail of a password that contains an unencoded `@`. `db pull --where` now refuses `;`, `--` and `/*`, which could start a second SQL statement or comment out the rest; a filter that needs one of them inside a quoted value is refused too.
+
 ### Changed
 - **GitHub Release Notes from the CHANGELOG**: The Release workflow now uses the tag's `## [x.y.z]` section of `CHANGELOG.md` as the release body, above GitHub's list of merged pull requests; before, the release page showed only that list. A tag whose version has no CHANGELOG section now fails in the pre-release checks, before anything is built (`.github/scripts/release_notes.py`).
 

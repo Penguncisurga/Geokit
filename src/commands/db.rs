@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use walkdir::WalkDir;
 
+use crate::commands::db_conn::{percent_decode, validate_where, PgTarget};
 use crate::engine::gdal::{detect_gdal, GdalEnvironment};
 use crate::engine::preflight::check_shapefile_bundle;
 
@@ -175,7 +176,7 @@ pub fn normalize_pg_dsn(raw: &str) -> Result<String> {
     let (authority, db_raw) = main_part.split_once('/').ok_or_else(|| {
         anyhow::anyhow!("PostGIS URI is missing database name (expected .../dbname).")
     })?;
-    let dbname = db_raw.trim();
+    let dbname = percent_decode(db_raw.trim());
     if dbname.is_empty() {
         bail!("PostGIS URI database name cannot be empty.");
     }
@@ -194,7 +195,7 @@ pub fn normalize_pg_dsn(raw: &str) -> Result<String> {
 
     let mut parts = vec![
         format!("host={}", quote_pg_param(host)),
-        format!("dbname={}", quote_pg_param(dbname)),
+        format!("dbname={}", quote_pg_param(&dbname)),
     ];
     if let Some(p) = port {
         parts.push(format!("port={p}"));
@@ -202,13 +203,16 @@ pub fn normalize_pg_dsn(raw: &str) -> Result<String> {
     if let Some(c) = creds {
         if let Some((user, pass)) = c.split_once(':') {
             if !user.is_empty() {
-                parts.push(format!("user={}", quote_pg_param(user)));
+                parts.push(format!("user={}", quote_pg_param(&percent_decode(user))));
             }
             if !pass.is_empty() {
-                parts.push(format!("password={}", quote_pg_param(pass)));
+                parts.push(format!(
+                    "password={}",
+                    quote_pg_param(&percent_decode(pass))
+                ));
             }
         } else if !c.is_empty() {
-            parts.push(format!("user={}", quote_pg_param(c)));
+            parts.push(format!("user={}", quote_pg_param(&percent_decode(c))));
         }
     }
     if let Some(q) = query_part {
@@ -233,7 +237,8 @@ pub fn redact_dsn(dsn: &str) -> String {
     if let Some(scheme_end) = trimmed.find("://") {
         let prefix = &trimmed[..scheme_end + 3];
         let rest = &trimmed[scheme_end + 3..];
-        if let Some((auth, tail)) = rest.split_once('@') {
+        // The last '@' ends the credentials: an unencoded '@' may sit inside the password.
+        if let Some((auth, tail)) = rest.rsplit_once('@') {
             if let Some((user, _)) = auth.split_once(':') {
                 return format!("{prefix}{user}:***@{tail}");
             }
@@ -447,14 +452,19 @@ fn parse_ogrinfo_pg_tables(stdout: &str, schema_filter: &str) -> Vec<String> {
     tables.into_iter().collect()
 }
 
-fn discover_pg_tables(gdal: &GdalEnvironment, pg_dsn: &str, schema: &str) -> Result<Vec<String>> {
+fn discover_pg_tables(
+    gdal: &GdalEnvironment,
+    target: &PgTarget,
+    schema: &str,
+) -> Result<Vec<String>> {
     let ogrinfo = gdal.ogrinfo.as_deref().ok_or_else(|| {
         anyhow::anyhow!("GDAL `ogrinfo` not found. Install QGIS, OSGeo4W, or GDAL on PATH.")
     })?;
     let mut cmd = Command::new(ogrinfo);
     configure_gdal_cmd(&mut cmd, gdal);
+    target.apply(&mut cmd);
     let out = cmd
-        .args(["-ro", "-so", pg_dsn])
+        .args(["-ro", "-so", target.dsn.as_str()])
         .output()
         .context("Failed to execute `ogrinfo`")?;
     if !out.status.success() {
@@ -480,7 +490,8 @@ pub fn run(cmd: DbCommand) -> Result<()> {
         } => {
             let schema_ok = validate_pg_ident(&schema, "--schema")?;
             let geom_ok = validate_pg_ident(&geom_col, "--geom-col")?;
-            let pg_dsn = normalize_pg_dsn(&dsn)?;
+            let target = PgTarget::parse(&dsn)?;
+            let pg_dsn = target.dsn.clone();
             let safe_dsn = redact_dsn(&pg_dsn);
             let files = collect_push_inputs(&input)?;
 
@@ -559,6 +570,7 @@ pub fn run(cmd: DbCommand) -> Result<()> {
                 let bin = ogr2ogr.as_deref().unwrap();
                 let mut c = Command::new(bin);
                 configure_gdal_cmd(&mut c, &gdal);
+                target.apply(&mut c);
                 let out = c
                     .args(&args)
                     .output()
@@ -619,8 +631,12 @@ pub fn run(cmd: DbCommand) -> Result<()> {
             json: json_out,
         } => {
             let schema_ok = validate_pg_ident(&schema, "--schema")?;
-            let pg_dsn = normalize_pg_dsn(&dsn)?;
+            let target = PgTarget::parse(&dsn)?;
+            let pg_dsn = target.dsn.clone();
             let safe_dsn = redact_dsn(&pg_dsn);
+            if let Some(w) = where_clause.as_deref() {
+                validate_where(w)?;
+            }
             let overwrite = crate::engine::overwrite_enabled();
             let gdal = detect_gdal();
 
@@ -637,7 +653,7 @@ pub fn run(cmd: DbCommand) -> Result<()> {
                 if dry_run {
                     bail!("--all requires querying the live database; pass explicit --tables for --dry-run.");
                 }
-                let found = discover_pg_tables(&gdal, &pg_dsn, &schema_ok)?;
+                let found = discover_pg_tables(&gdal, &target, &schema_ok)?;
                 if found.is_empty() {
                     bail!("No spatial tables found in schema '{schema_ok}'.");
                 }
@@ -735,6 +751,7 @@ pub fn run(cmd: DbCommand) -> Result<()> {
                 let bin = ogr2ogr.as_deref().unwrap();
                 let mut c = Command::new(bin);
                 configure_gdal_cmd(&mut c, &gdal);
+                target.apply(&mut c);
                 let out_res = c
                     .args(&args)
                     .output()
@@ -787,10 +804,10 @@ pub fn run(cmd: DbCommand) -> Result<()> {
             json: json_out,
         } => {
             let schema_ok = validate_pg_ident(&schema, "--schema")?;
-            let pg_dsn = normalize_pg_dsn(&dsn)?;
-            let safe_dsn = redact_dsn(&pg_dsn);
+            let target = PgTarget::parse(&dsn)?;
+            let safe_dsn = redact_dsn(&target.dsn);
             let gdal = detect_gdal();
-            let tables = discover_pg_tables(&gdal, &pg_dsn, &schema_ok)?;
+            let tables = discover_pg_tables(&gdal, &target, &schema_ok)?;
 
             let report: Value = json!({
                 "ok": true,
@@ -842,6 +859,11 @@ mod tests {
 
         let red_uri = redact_dsn("postgresql://gis_user:MyPass!@localhost:5432/gis");
         assert_eq!(red_uri, "postgresql://gis_user:***@localhost:5432/gis");
+        // An unencoded '@' in the password must not leak its tail (audit S9).
+        assert_eq!(
+            redact_dsn("postgresql://u:p@ss@host/db"),
+            "postgresql://u:***@host/db"
+        );
 
         let red_quoted = redact_dsn("PG:host=localhost password='my secret pass' dbname=gis");
         assert!(!red_quoted.contains("my secret pass"));

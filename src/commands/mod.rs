@@ -9,6 +9,7 @@ pub mod curve_number_raster;
 pub mod curve_number_report;
 pub mod daemon;
 pub mod db;
+pub mod db_conn;
 pub mod doctor;
 pub mod dsas_stats;
 pub mod fetch;
