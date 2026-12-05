@@ -379,9 +379,11 @@ def _ensure_group(m, path):
 
 
 def _shape_type(lyr):
-    """Geometry type of a feature layer ("Polyline", "Polygon", "Point", ...); "" if unknown."""
+    """Geometry type of a feature layer ("Polyline", "Polygon", "Point", ...); "" if unknown.
+    Described through the data source, as in _layer_fields: requests run on worker threads."""
     try:
-        return str(getattr(arcpy.Describe(lyr), "shapeType", "") or "")
+        src = lyr.dataSource if lyr.supports("DATASOURCE") and lyr.dataSource else lyr
+        return str(getattr(arcpy.Describe(src), "shapeType", "") or "")
     except Exception:
         return ""
 
@@ -403,9 +405,20 @@ def _feature_class_rank(item, order):
     return (1, HAZARD_RANK.get(str(item.label).lower(), 999), str(item.label))
 
 
+# `--marker` -> point symbol of the ArcGIS 2D style (names checked in ArcGIS Pro 3.x)
+PRO_MARKERS = {"circle": "Circle 1", "square": "Square 1", "diamond": "Diamond 1",
+               "cross": "Cross 1", "x": "X Marker"}
+
+
 def _style_class_symbol(symbol, rgb, shape, req):
     """Color one class symbol. On a line symbol `outlineWidth` is the stroke width itself
-    (0 would hide the line), so lines get `width` as their size; points get `size`."""
+    (0 would hide the line), so lines get `width` as their size; points get `marker` and
+    `size`; points and polygons get the outline."""
+    if shape in ("Point", "Multipoint"):
+        marker = (req.get("marker") or "circle").lower()
+        if marker not in PRO_MARKERS:
+            raise ValueError(f"Unknown marker '{marker}': use one of {', '.join(PRO_MARKERS)}.")
+        symbol.applySymbolFromGallery(PRO_MARKERS[marker])  # first: it resets colour and size
     symbol.color = {"RGB": rgb}
     if shape == "Polyline":
         symbol.size = float(req.get("width") or 1.4)
@@ -413,6 +426,8 @@ def _style_class_symbol(symbol, rgb, shape, req):
     if shape in ("Point", "Multipoint"):
         symbol.size = float(req.get("size") or 7.0)
     symbol.outlineWidth = float(req.get("outline_width") or 0.0)
+    if req.get("outline_color"):
+        symbol.outlineColor = {"RGB": _parse_hex(req["outline_color"])}
 
 
 def _load_layout_module(module="geokit_pro_layout"):
@@ -856,6 +871,11 @@ def _handle_request(req):
             return {"ok": False, "error": "Missing 'path'"}
         group_path = (req.get("group") or "").strip()
         grp = _ensure_group(m, group_path) if group_path else None
+        if path.lower().endswith(".geojson"):
+            # audit T2: addDataFromPath fails on GeoJSON with "Possible credentials issue"
+            return {"ok": False, "error": (
+                f"ArcGIS Pro cannot add a GeoJSON file directly: '{path}'. Convert it first to "
+                ".shp, .gpkg or a file geodatabase (for example with 'geokit gp convert').")}
         if path.lower().endswith(".lyrx"):
             lyr = m.addLayer(arcpy.mp.LayerFile(path), "TOP")[0]
         else:
@@ -1054,11 +1074,8 @@ def _handle_request(req):
                 sym.renderer.symbol.outlineColor = {"RGB": _parse_hex(req.get("outline_color") or "#263238")}
                 sym.renderer.symbol.outlineWidth = float(req.get("outline_width") or 1.5)
             else:
-                sym.renderer.symbol.color = {"RGB": rgb}
-                if req.get("width"):
-                    sym.renderer.symbol.size = float(req["width"])
-                elif req.get("size"):
-                    sym.renderer.symbol.size = float(req["size"])
+                # audit T1: width for lines, marker and size for points, outline otherwise
+                _style_class_symbol(sym.renderer.symbol, rgb, _shape_type(lyr), req)
             lyr.symbology = sym
         elif lyr.isRasterLayer:
             if mode != "unique":
