@@ -1400,6 +1400,58 @@ def _handler_block(rel, start):
     return textwrap.indent(textwrap.dedent(src[s:e]), "    ")
 
 
+def check_t1_t2_pro_style_and_geojson():
+    """T1: in single-symbol mode the Pro bridge gives points `marker` and `size`, lines
+    `width`, polygons the outline. T2: `add` refuses .geojson with a clear message."""
+    import types
+
+    rel = "scripts/arcgis_pro_live_bridge.py"
+    tree = ast.parse(open(os.path.join(ROOT, rel), "r", encoding="utf-8").read())
+    keep = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in (
+        "_parse_hex", "_style_class_symbol")) or (isinstance(n, ast.Assign) and any(
+        getattr(t, "id", "") == "PRO_MARKERS" for t in n.targets))]
+    ns = {}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+
+    class Symbol:
+        def __init__(self):
+            self.size, self.outlineWidth, self.gallery = 99.0, 0.7, None
+
+        def applySymbolFromGallery(self, name):
+            self.gallery, self.size, self.color = name, 4.0, None
+
+    def style(shape, req):
+        sym = types.SimpleNamespace(renderer=types.SimpleNamespace(symbol=Symbol()),
+                                    updateRenderer=lambda name: None)
+        lyr = types.SimpleNamespace(name="L", isFeatureLayer=True, isRasterLayer=False, symbology=sym)
+        ns.update({"_find_layer": lambda *a: lyr, "_shape_type": lambda l: shape})
+        base = {"layer": "L", "width": 1.4, "size": 7.0, "outline_width": 0.0, "marker": "circle"}
+        base.update(req)
+        out = ns["handle"]("style_layer", base)
+        return out, sym.renderer.symbol
+
+    body = _handler_block(rel, '    if action == "style_layer":') + _handler_block(
+        rel, '    if action == "add_layer":')
+    exec("def handle(action, req, m=None):\n" + body + "\n    return None\n", ns)
+
+    out, s = style("Point", {"size": 12.0, "marker": "square", "color": "#ff0000"})
+    assert out["ok"] and s.size == 12.0 and s.gallery == "Square 1", f"T1 point: {vars(s)}"
+    assert s.color == {"RGB": [255, 0, 0, 100]}, f"T1 point colour after gallery: {s.color}"
+    _, s = style("Polyline", {"width": 2.5})
+    assert s.size == 2.5 and s.gallery is None, f"T1 line: {vars(s)}"
+    _, s = style("Polygon", {"outline_width": 1.2, "outline_color": "#000000"})
+    assert s.outlineWidth == 1.2 and s.outlineColor == {"RGB": [0, 0, 0, 100]}, f"T1 polygon: {vars(s)}"
+    try:
+        style("Point", {"marker": "star"})
+        raise AssertionError("T1: unknown marker accepted")
+    except ValueError as e:
+        assert "star" in str(e), e
+
+    out = ns["handle"]("add_layer", {"path": "C:/data/titik.GeoJSON"})
+    assert not out["ok"] and "GeoJSON" in out["error"] and "gp convert" in out["error"], f"T2: {out}"
+    print("[OK] T1/T2 Pro bridge: point marker/size, line width, polygon outline; .geojson refused")
+
+
 def check_t4_t5_live_checks():
     """T4: a definition query is tried before it reaches the layer; a bad one is refused and
     the layer keeps its query. T5: tool-usage refuses a tool ArcPy does not list."""
@@ -1625,7 +1677,7 @@ def check_pro_unique_style_line_width_and_class_order():
         renderer = types.SimpleNamespace(groups=[types.SimpleNamespace(items=items)], classBreaks=brks)
         sym = types.SimpleNamespace(renderer=renderer, updateRenderer=lambda _r: None)
         lyr = types.SimpleNamespace(name=name, longName=name, isFeatureLayer=True, isRasterLayer=False,
-                                    symbology=sym, shape=shape)
+                                    symbology=sym, shape=shape, supports=lambda _p: False)
         return lyr, items, brks
 
     line, line_items, line_brks = _layer("transek", "Polyline", ["Abrasi", "Akresi", "Stabil"])
@@ -2304,6 +2356,7 @@ if __name__ == "__main__":
     check_s8_exclusive_bind()
     check_t6_live_save_copy()
     check_t4_t5_live_checks()
+    check_t1_t2_pro_style_and_geojson()
     check_bridge_version_parity()
     check_n2_gp_arg_absolutize_rules()
     check_pro_layer_fields_off_main_thread()
