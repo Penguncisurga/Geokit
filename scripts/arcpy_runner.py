@@ -4478,6 +4478,228 @@ def cmd_hydro_flood_inundation(payload):
     return 0
 
 
+def _exposure_text(val):
+    return str(val)
+
+
+def _exposure_ratio_check(hazard, haz_field, ratios):
+    """With --damage-ratios every hazard class needs a ratio: none is assumed (audit T3).
+    Raises before any output is written; returns the ratio keys that match no class."""
+    classes = set()
+    empty = 0
+    with arcpy.da.SearchCursor(hazard, [haz_field]) as cur:
+        for row in cur:
+            text = _exposure_text(row[0]).strip() if row[0] is not None else u""
+            if text:
+                classes.add(text)
+            else:
+                empty += 1
+    if empty:
+        raise RuntimeError(
+            u"%d hazard feature(s) have an empty '%s'. With --damage-ratios every feature needs a "
+            u"class: fill or remove them first." % (empty, haz_field))
+    missing = sorted(c for c in classes if c.lower() not in ratios)
+    if missing:
+        example = u",".join(u"%s=<0..1>" % c for c in sorted(classes))
+        raise RuntimeError(
+            u"--damage-ratios gives no ratio for hazard class(es) %s of '%s'. GeoKit does not assume "
+            u"one: list every class, e.g. \"%s\"." % (u", ".join(missing), haz_field, example))
+    present = set(c.lower() for c in classes)
+    return sorted(k for k in ratios if k not in present)
+
+
+def _exposure_quantity(geom, qty_unit):
+    """Hectares (polygons), kilometres (lines) or 1 (points) of one exposed piece."""
+    if qty_unit == "ha":
+        return _safe_geodesic_ha(geom, is_geo=True)
+    if qty_unit == "km":
+        try:
+            return float(geom.getLength("GEODESIC", "KILOMETERS")) if geom else 0.0
+        except Exception:
+            return (float(geom.length) / 1000.0) if geom else 0.0
+    return 1.0
+
+
+def _exposure_add(table, key, base, qty, exp_val, loss):
+    row = table.setdefault(key, dict(base, features=0, qty=0.0, exp_value=None, est_loss=None))
+    row["features"] += 1
+    row["qty"] += qty
+    if exp_val is not None:
+        row["exp_value"] = (row["exp_value"] or 0.0) + exp_val
+    if loss is not None:
+        row["est_loss"] = (row["est_loss"] or 0.0) + loss
+
+
+def _exposure_fields(has_value, ratios):
+    """Output fields: EXP_VALUE only with a value; DMG_RATIO and EST_LOSS only with
+    --damage-ratios (a shapefile cannot store an empty number, it would read as 0)."""
+    names = [("HAZ_CLASS", "TEXT", 64), ("ASSET_CAT", "TEXT", 64), ("EXP_QTY", "DOUBLE", None)]
+    if has_value:
+        names.append(("EXP_VALUE", "DOUBLE", None))
+    if ratios:
+        names.append(("DMG_RATIO", "DOUBLE", None))
+    if ratios and has_value:
+        names.append(("EST_LOSS", "DOUBLE", None))
+    return names
+
+
+def _exposure_update(out_path, names, src, ratios, unit_val, qty_unit):
+    """Fill the output fields row by row. `src` = (hazard, asset, value) field names in the
+    intersected layer; asset and value may be None. Returns (by_hazard, by_pair)."""
+    haz_f, asset_f, val_f = src
+    cols = ["SHAPE@"] + list(names) + [haz_f] + [f for f in (asset_f, val_f) if f]
+    first = 1 + len(names)
+    by_hazard, by_pair = {}, {}
+    with arcpy.da.UpdateCursor(out_path, cols) as cur:
+        for row in cur:
+            h_val = _exposure_text(row[first]).strip() if row[first] is not None else u"Unknown"
+            k = first + 1
+            a_val = u"All Assets"
+            if asset_f:
+                a_val = _exposure_text(row[k]).strip() if row[k] is not None else u"Other"
+                k += 1
+            qty = _exposure_quantity(row[0], qty_unit)
+            exp_val = None
+            if val_f:
+                try:
+                    exp_val = float(row[k]) if row[k] is not None else 0.0
+                except Exception:
+                    exp_val = 0.0
+            elif unit_val is not None:
+                exp_val = qty * float(unit_val)
+            dmg = ratios[h_val.lower()] if ratios else None
+            loss = exp_val * dmg if (exp_val is not None and dmg is not None) else None
+            values = {"HAZ_CLASS": h_val[:64], "ASSET_CAT": a_val[:64], "EXP_QTY": round(qty, 4),
+                      "EXP_VALUE": None if exp_val is None else round(exp_val, 2),
+                      "DMG_RATIO": None if dmg is None else round(dmg, 4),
+                      "EST_LOSS": None if loss is None else round(loss, 2)}
+            for i, name in enumerate(names):
+                row[1 + i] = values[name]
+            cur.updateRow(row)
+            _exposure_add(by_hazard, h_val, {"hazard": h_val}, qty, exp_val, loss)
+            _exposure_add(by_pair, (h_val, a_val), {"hazard": h_val, "asset": a_val}, qty, exp_val, loss)
+    return by_hazard, by_pair
+
+
+def _exposure_total(rows, key):
+    vals = [r[key] for r in rows if r[key] is not None]
+    return round(sum(vals), 2) if vals else None
+
+
+def _exposure_notes(has_value, ratios, unused):
+    notes = []
+    if has_value and not ratios:
+        notes.append(u"No --damage-ratios given: EXP_VALUE is the value of the exposed assets. No "
+                     u"damage is applied and no loss is estimated (DMG_RATIO and EST_LOSS are not written).")
+    if ratios and not has_value:
+        notes.append(u"--damage-ratios given without --value-field or --unit-value: DMG_RATIO is "
+                     u"written, but there is no value to estimate a loss from.")
+    if unused:
+        notes.append(u"Ratios for classes not in the hazard layer (not used): %s." % u", ".join(unused))
+    return notes
+
+
+def _exposure_report(base, by_hazard, by_pair, ratios, unused, has_value):
+    def order(r):
+        return (-(r["est_loss"] or 0.0), -(r["exp_value"] or 0.0), -r["qty"], r["hazard"], r.get("asset", u""))
+
+    haz_rows = sorted(by_hazard.values(), key=order)
+    pair_rows = sorted(by_pair.values(), key=order)
+    report = dict(base)
+    report.update({
+        "total_features": sum(r["features"] for r in haz_rows),
+        "total_qty": round(sum(r["qty"] for r in haz_rows), 4),
+        "total_exp_value": _exposure_total(haz_rows, "exp_value"),
+        "total_est_loss": _exposure_total(haz_rows, "est_loss"),
+        "damage_ratios": dict(ratios) if ratios else None,
+        "notes": _exposure_notes(has_value, ratios, unused),
+    })
+    for r in haz_rows + pair_rows:
+        r["qty"] = round(r["qty"], 4)
+        for key in ("exp_value", "est_loss"):
+            if r[key] is not None:
+                r[key] = round(r[key], 2)
+    report["by_hazard"] = haz_rows
+    report["breakdown"] = pair_rows
+    return report
+
+
+def _exposure_num(v):
+    return u"-" if v is None else u"{:,.2f}".format(v)
+
+
+def _exposure_table_lines(report, ext):
+    """Report text for a .csv, .html or Markdown (.md / other) summary table."""
+    unit = report["qty_unit"]
+    rows = report["breakdown"]
+    if ext == ".csv":
+        lines = [u"hazard,asset,features,qty_%s,exp_value,est_loss" % unit]
+        for r in rows:
+            lines.append(u'"%s","%s",%d,%s,%s,%s' % (
+                r["hazard"].replace(u'"', u'""'), r["asset"].replace(u'"', u'""'), r["features"], r["qty"],
+                u"" if r["exp_value"] is None else r["exp_value"],
+                u"" if r["est_loss"] is None else r["est_loss"]))
+        return lines
+    head = u"Total exposed features: %d | Total (%s): %s | Exposed value: %s | Estimated loss: %s" % (
+        report["total_features"], unit, _exposure_num(report["total_qty"]),
+        _exposure_num(report["total_exp_value"]), _exposure_num(report["total_est_loss"]))
+    if ext == ".html":
+        body = u"".join(
+            u"<tr><td>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
+                _esc_html(r["hazard"]), _esc_html(r["asset"]), r["features"], _exposure_num(r["qty"]),
+                _exposure_num(r["exp_value"]), _exposure_num(r["est_loss"]))
+            for r in rows)
+        notes = u"".join(u"<p><i>%s</i></p>" % _esc_html(n) for n in report["notes"])
+        return [
+            u"<!doctype html><html><head><meta charset='utf-8'><title>Hazard Exposure Report</title>"
+            u"<style>body{font-family:Segoe UI,sans-serif;margin:24px}table{border-collapse:collapse;width:100%}"
+            u"th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:right}th:first-child,td:first-child,"
+            u"th:nth-child(2),td:nth-child(2){text-align:left}th{background:#f1f5f9}</style>"
+            u"</head><body><h2>Hazard Exposure &amp; Economic Loss Report</h2><p>" + _esc_html(head) + u"</p>"
+            + notes + u"<table><thead><tr><th>Hazard Class</th><th>Asset Category</th><th>Features</th>"
+            u"<th>Exposed (" + unit + u")</th><th>Exposed Value</th><th>Est. Loss</th></tr></thead>"
+            u"<tbody>" + body + u"</tbody></table></body></html>"]
+    lines = [u"# Hazard Exposure & Economic Loss Summary", u"", u"- " + head, u""]
+    lines += [u"> " + n for n in report["notes"]] + ([u""] if report["notes"] else [])
+    lines += [u"| Hazard Class | Asset Category | Features | Exposed (%s) | Exposed Value | Est. Loss |" % unit,
+              u"| :--- | :--- | ---: | ---: | ---: | ---: |"]
+    for r in rows:
+        lines.append(u"| %s | %s | %d | %s | %s | %s |" % (
+            r["hazard"], r["asset"], r["features"], _exposure_num(r["qty"]),
+            _exposure_num(r["exp_value"]), _exposure_num(r["est_loss"])))
+    return lines
+
+
+def _exposure_write_table(report, table_out):
+    t_parent = os.path.dirname(table_out)
+    if t_parent and not os.path.exists(t_parent):
+        os.makedirs(t_parent)
+    ext = os.path.splitext(table_out)[1].lower()
+    if ext == ".json":
+        text = json.dumps(report, indent=2)
+    else:
+        text = u"\n".join(_exposure_table_lines(report, ext)) + u"\n"
+    if not isinstance(text, type(u"")):
+        text = text.decode("utf-8")
+    with open(table_out, "wb") as fh:
+        fh.write(text.encode("utf-8"))
+
+
+def _exposure_print(report, table_out):
+    unit = report["qty_unit"]
+    print("OK Hazard exposure -> %s" % report["out"])
+    print("   Exposed features: %d | Total (%s): %.2f | Exposed value: %s | Est. loss: %s" % (
+        report["total_features"], unit, report["total_qty"],
+        _exposure_num(report["total_exp_value"]), _exposure_num(report["total_est_loss"])))
+    for r in report["by_hazard"][:12]:
+        print("   - %s: %d features, %.2f %s, value %s, loss %s" % (
+            r["hazard"], r["features"], r["qty"], unit, _exposure_num(r["exp_value"]), _exposure_num(r["est_loss"])))
+    for n in report["notes"]:
+        print("   Note: %s" % n)
+    if table_out:
+        print("   Report -> %s" % table_out)
+
+
 def cmd_exposure(payload):
     """Overlay hazard zones with assets (polygons/polylines/points) to quantify exposure & economic loss."""
     hazard = payload["input"]
@@ -4518,6 +4740,7 @@ def cmd_exposure(payload):
     shape_type = (getattr(arcpy.Describe(assets), "shapeType", "Polygon") or "Polygon").lower()
     qty_unit = "ha" if "poly" in shape_type and "line" not in shape_type else ("km" if "line" in shape_type else "count")
 
+    unused = _exposure_ratio_check(hazard, haz_field, ratios) if ratios else []
     arcpy.Intersect_analysis([assets, hazard], out_path, "ALL")
     out_fields = {f.name.lower(): f.name for f in arcpy.ListFields(out_path)}
 
@@ -4528,159 +4751,25 @@ def cmd_exposure(payload):
     actual_asset = out_fields.get(asset_field.lower()) if asset_field else None
     actual_val = out_fields.get(val_field.lower()) if val_field else None
 
-    for fname, ftype, flen in [
-        ("HAZ_CLASS", "TEXT", 64),
-        ("ASSET_CAT", "TEXT", 64),
-        ("EXP_QTY", "DOUBLE", None),
-        ("DMG_RATIO", "DOUBLE", None),
-        ("EST_LOSS", "DOUBLE", None),
-    ]:
+    has_value = bool(actual_val) or unit_val is not None
+    fields = _exposure_fields(has_value, ratios)
+    for fname, ftype, flen in fields:
         if fname.lower() not in out_fields:
             if flen:
                 arcpy.AddField_management(out_path, fname, ftype, field_length=flen)
             else:
                 arcpy.AddField_management(out_path, fname, ftype)
-
-    read_cols = ["SHAPE@", "HAZ_CLASS", "ASSET_CAT", "EXP_QTY", "DMG_RATIO", "EST_LOSS", actual_haz]
-    if actual_asset:
-        read_cols.append(actual_asset)
-    if actual_val:
-        read_cols.append(actual_val)
-
-    by_hazard = {}
-    by_pair = {}
-    total_count = 0
-    total_qty = 0.0
-    total_loss = 0.0
-
-    with arcpy.da.UpdateCursor(out_path, read_cols) as cur:
-        for row in cur:
-            geom = row[0]
-            h_val = str(row[6]).strip() if row[6] is not None else "Unknown"
-            idx_cur = 7
-            a_val = "All Assets"
-            if actual_asset:
-                a_val = str(row[idx_cur]).strip() if row[idx_cur] is not None else "Other"
-                idx_cur += 1
-            v_num = None
-            if actual_val:
-                try:
-                    v_num = float(row[idx_cur]) if row[idx_cur] is not None else 0.0
-                except Exception:
-                    v_num = 0.0
-
-            if qty_unit == "ha":
-                qty = _safe_geodesic_ha(geom, is_geo=True)
-            elif qty_unit == "km":
-                try:
-                    qty = float(geom.getLength("GEODESIC", "KILOMETERS")) if geom else 0.0
-                except Exception:
-                    qty = (float(geom.length) / 1000.0) if geom else 0.0
-            else:
-                qty = 1.0
-
-            dmg = ratios.get(h_val.lower(), 1.0)
-            if v_num is not None:
-                loss = v_num * dmg
-            elif unit_val is not None:
-                loss = qty * float(unit_val) * dmg
-            else:
-                loss = 0.0
-
-            row[1] = h_val[:64]
-            row[2] = a_val[:64]
-            row[3] = round(qty, 4)
-            row[4] = round(dmg, 4)
-            row[5] = round(loss, 2)
-            cur.updateRow(row)
-
-            total_count += 1
-            total_qty += qty
-            total_loss += loss
-            bh = by_hazard.setdefault(h_val, {"hazard": h_val, "features": 0, "qty": 0.0, "est_loss": 0.0})
-            bh["features"] += 1
-            bh["qty"] += qty
-            bh["est_loss"] += loss
-            bp = by_pair.setdefault((h_val, a_val), {"hazard": h_val, "asset": a_val, "features": 0, "qty": 0.0, "est_loss": 0.0})
-            bp["features"] += 1
-            bp["qty"] += qty
-            bp["est_loss"] += loss
-
-    haz_rows = sorted(by_hazard.values(), key=lambda r: (-r["est_loss"], -r["qty"], r["hazard"]))
-    pair_rows = sorted(by_pair.values(), key=lambda r: (-r["est_loss"], -r["qty"], r["hazard"], r["asset"]))
-    for r in haz_rows + pair_rows:
-        r["qty"] = round(r["qty"], 4)
-        r["est_loss"] = round(r["est_loss"], 2)
-
-    report = {
-        "ok": True,
-        "action": "exposure",
-        "hazard": hazard,
-        "assets": assets,
-        "out": out_path,
-        "qty_unit": qty_unit,
-        "total_features": total_count,
-        "total_qty": round(total_qty, 4),
-        "total_est_loss": round(total_loss, 2),
-        "by_hazard": haz_rows,
-        "breakdown": pair_rows,
-    }
-
+    by_hazard, by_pair = _exposure_update(
+        out_path, [f[0] for f in fields], (actual_haz, actual_asset, actual_val), ratios, unit_val, qty_unit)
+    base = {"ok": True, "action": "exposure", "hazard": hazard, "assets": assets, "out": out_path,
+            "qty_unit": qty_unit}
+    report = _exposure_report(base, by_hazard, by_pair, ratios, unused, has_value)
     if table_out:
-        t_parent = os.path.dirname(table_out)
-        if t_parent and not os.path.exists(t_parent):
-            os.makedirs(t_parent)
-        ext = os.path.splitext(table_out)[1].lower()
-        if ext == ".json":
-            with open(table_out, "w", encoding="utf-8") as fh:
-                json.dump(report, fh, indent=2)
-        elif ext == ".csv":
-            lines = [f"hazard,asset,features,qty_{qty_unit},est_loss"]
-            for r in pair_rows:
-                lines.append(f"\"{r['hazard'].replace(chr(34), chr(34)*2)}\",\"{r['asset'].replace(chr(34), chr(34)*2)}\",{r['features']},{r['qty']},{r['est_loss']}")
-            with open(table_out, "w", encoding="utf-8") as fh:
-                fh.write("\n".join(lines) + "\n")
-        elif ext == ".html":
-            rows_html = "".join(
-                f"<tr><td>{_esc_html(r['hazard'])}</td><td>{_esc_html(r['asset'])}</td><td>{r['features']}</td><td>{r['qty']:.2f}</td><td>{r['est_loss']:,.2f}</td></tr>"
-                for r in pair_rows
-            )
-            html = (
-                "<!doctype html><html><head><meta charset='utf-8'><title>Hazard Exposure Report</title>"
-                "<style>body{font-family:Segoe UI,sans-serif;margin:24px}table{border-collapse:collapse;width:100%}"
-                "th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:right}th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}th{background:#f1f5f9}</style>"
-                f"</head><body><h2>Hazard Exposure & Economic Loss Report</h2>"
-                f"<p>Total exposed features: <b>{total_count}</b> | Total ({qty_unit}): <b>{total_qty:,.2f}</b> | Estimated loss: <b>{total_loss:,.2f}</b></p>"
-                f"<table><thead><tr><th>Hazard Class</th><th>Asset Category</th><th>Features</th><th>Exposed ({qty_unit})</th><th>Est. Loss</th></tr></thead>"
-                f"<tbody>{rows_html}</tbody></table></body></html>"
-            )
-            with open(table_out, "w", encoding="utf-8") as fh:
-                fh.write(html)
-        else:
-            lines = [
-                "# Hazard Exposure & Economic Loss Summary",
-                "",
-                f"- **Total Exposed Features**: {total_count}",
-                f"- **Total Exposed ({qty_unit})**: {total_qty:,.2f}",
-                f"- **Total Estimated Loss**: {total_loss:,.2f}",
-                "",
-                f"| Hazard Class | Asset Category | Features | Exposed ({qty_unit}) | Est. Loss |",
-                "| :--- | :--- | ---: | ---: | ---: |",
-            ]
-            for r in pair_rows:
-                lines.append(f"| {r['hazard']} | {r['asset']} | {r['features']} | {r['qty']:.2f} | {r['est_loss']:,.2f} |")
-            with open(table_out, "w", encoding="utf-8") as fh:
-                fh.write("\n".join(lines) + "\n")
-
+        _exposure_write_table(report, table_out)
     if as_json:
         print(json.dumps(report, indent=2))
     else:
-        print(f"OK Hazard exposure -> {out_path}")
-        print(f"   Exposed features: {total_count} | Total ({qty_unit}): {total_qty:.2f} | Est. loss: {total_loss:,.2f}")
-        for r in haz_rows[:12]:
-            print(f"   - {r['hazard']}: {r['features']} features, {r['qty']:.2f} {qty_unit}, loss {r['est_loss']:,.2f}")
-        if table_out:
-            print(f"   Report -> {table_out}")
+        _exposure_print(report, table_out)
     return 0
 
 

@@ -298,7 +298,7 @@ fn tool_definitions() -> Value {
                     "asset_field": { "type": "string", "description": "Optional asset category field name in assets layer (for exposure)" },
                     "value_field": { "type": "string", "description": "Optional numeric economic value field on assets layer (for exposure)" },
                     "unit_value": { "type": "number", "description": "Optional flat economic value per unit (feature/km/ha, for exposure)" },
-                    "damage_ratios": { "type": "string", "description": "Optional damage ratio per hazard class e.g. 'Rendah=0.1,Sedang=0.4,Tinggi=0.8' (for exposure)" },
+                    "damage_ratios": { "type": "string", "description": "Optional damage ratio per hazard class e.g. 'Rendah=0.1,Sedang=0.4,Tinggi=0.8' (for exposure). Every class in the hazard layer must be listed; without it no loss is estimated, only the exposed value" },
                     "out": { "type": "string", "description": "Output file, folder, or .gdb (when required)" },
                     "engine": { "type": "string", "enum": ["auto", "arcgis", "arcmap", "gdal"], "description": "Backend engine" },
                     "epsg": { "type": "integer", "description": "Target EPSG code (for project or xy2shp)" },

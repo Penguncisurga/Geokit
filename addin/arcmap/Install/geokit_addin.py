@@ -350,6 +350,13 @@ def _handle_command_on_ui_thread(req):
             return {"ok": False, "error": "Layer not found: %s" % name}
         if not lyr.supports("DEFINITIONQUERY"):
             return {"ok": False, "error": "Layer does not support definition queries: %s" % lyr.name}
+        if where:
+            try:  # audit T4: a bad clause must not reach the layer
+                src = lyr.dataSource if lyr.supports("DATASOURCE") and lyr.dataSource else lyr
+                with arcpy.da.SearchCursor(src, ["OID@"], where) as cur:
+                    next(iter(cur), None)
+            except Exception as e:
+                return {"ok": False, "error": "Invalid definition query for '%s': %s" % (lyr.name, e)}
         lyr.definitionQuery = where
         _force_refresh()
         return {"ok": True, "layer": lyr.name, "definition_query": where}
@@ -1209,10 +1216,14 @@ def _handle_command_on_ui_thread(req):
     if action == "save_mxd":
         out_path = req.get("out")
         if out_path:
+            if os.path.splitext(out_path)[1].lower() != ".mxd":
+                return {"ok": False, "error": "ArcMap saves a map document copy as .mxd only, not '%s'." % out_path}
             parent = os.path.dirname(out_path)
             if parent and not os.path.exists(parent):
                 os.makedirs(parent)
             mxd.saveACopy(out_path)
+            if not os.path.isfile(out_path):
+                return {"ok": False, "error": "ArcMap reported no error, but '%s' was not written." % out_path}
             return {"ok": True, "saved": out_path}
         if not mxd.filePath:
             return {"ok": False, "error": "Current map has never been saved. Pass --out <file.mxd>."}
@@ -1230,6 +1241,9 @@ def _handle_command_on_ui_thread(req):
         tool = req.get("tool", "")
         if not tool:
             return {"ok": False, "error": "Missing 'tool' name"}
+        # audit T5: arcpy.Usage answers an unknown tool with text, not an error
+        if tool.lower() not in [t.lower() for t in (arcpy.ListTools(tool) or [])]:
+            return {"ok": False, "error": "Unknown ArcPy tool: %s" % tool}
         usage = arcpy.Usage(tool)
         return {"ok": True, "tool": tool, "usage": usage}
 

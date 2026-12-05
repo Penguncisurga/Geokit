@@ -492,10 +492,10 @@ pub enum GpCommand {
         /// Optional flat economic value per unit (per feature for points, per km for lines, per ha for polygons)
         #[arg(long)]
         unit_value: Option<f64>,
-        /// Optional damage ratio per hazard class e.g. "Rendah=0.1,Sedang=0.4,Tinggi=0.8" (values 0..1; default 1.0)
+        /// Optional damage ratio per hazard class e.g. "Rendah=0.1,Sedang=0.4,Tinggi=0.8" (values 0..1). Every class in the hazard layer must be listed; without it no loss is estimated, only the exposed value
         #[arg(long)]
         damage_ratios: Option<String>,
-        /// Output intersected exposed-assets layer (.shp or .gdb) with HAZ_CLASS, ASSET_CAT, EXP_QTY, DMG_RATIO, EST_LOSS
+        /// Output intersected exposed-assets layer (.shp or .gdb) with HAZ_CLASS, ASSET_CAT, EXP_QTY, plus EXP_VALUE (with a value) and DMG_RATIO, EST_LOSS (with --damage-ratios)
         #[arg(short, long)]
         out: PathBuf,
         /// Optional summary report output (.md, .csv, .html, or .json)
