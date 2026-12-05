@@ -1324,6 +1324,50 @@ def check_s3_fail_closed_local_token():
     print("[OK] S3 fail-closed local token auth (ArcMap add-in, Pro bridge, arcpy + arcmap daemons)")
 
 
+def check_s8_exclusive_bind():
+    """S8: every listener binds its port exclusively, so no other process can take it."""
+    import socket
+
+    rels = (
+        "addin/arcmap/Install/geokit_addin.py",
+        "scripts/arcgis_pro_live_bridge.py",
+        "scripts/arcpy_runner.py",
+        "scripts/arcmap_runner.py",
+    )
+    for rel in rels:
+        src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+        assert "socket.SO_REUSEADDR" not in src, f"{rel}: SO_REUSEADDR lets another process bind the port"
+        bind_at = src.index(".bind((")
+        assert "_exclusive_addr(srv)" in src[src.rindex("\n\n", 0, bind_at) : bind_at], (
+            f"{rel}: _exclusive_addr(srv) must come right before bind()"
+        )
+        s = src.index("def _exclusive_addr(")
+        ns = {}
+        exec(src[s : src.index("def _ensure_local_token(", s)], ns)
+        if not hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            continue  # Windows-only option; the behaviour check needs Windows
+        first = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        ns["_exclusive_addr"](first)
+        first.bind(("127.0.0.1", 0))
+        first.listen(1)
+        port = first.getsockname()[1]
+        rival = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        rival.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            rival.bind(("127.0.0.1", port))
+            raise AssertionError(f"{rel}: another socket bound the exclusive port {port}")
+        except OSError:
+            pass
+        finally:
+            rival.close()
+        first.close()
+        again = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        ns["_exclusive_addr"](again)
+        again.bind(("127.0.0.1", port))  # a restart can bind the port again at once
+        again.close()
+    print("[OK] S8 exclusive bind on the add-in, Pro bridge and both daemons")
+
+
 def check_n2_gp_arg_absolutize_rules():
     """N2: real files with spaces/()/+ are absolutized; expressions, dates and keywords are not."""
     import tempfile
@@ -2141,6 +2185,7 @@ if __name__ == "__main__":
     check_p1_data_safety_runners()
     check_m2_batch_continues_after_safe_mode_conflict()
     check_s3_fail_closed_local_token()
+    check_s8_exclusive_bind()
     check_bridge_version_parity()
     check_n2_gp_arg_absolutize_rules()
     check_pro_layer_fields_off_main_thread()

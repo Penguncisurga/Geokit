@@ -1433,6 +1433,17 @@ def _handle_request(req):
     return {"ok": False, "error": f"Unsupported action in ArcGIS Pro Live Bridge: {action}"}
 
 
+def _exclusive_addr(srv):
+    """Audit S8: no other process may bind this listener's port.
+
+    SO_REUSEADDR on Windows let a second process bind the same port and receive
+    the clients' requests; SO_EXCLUSIVEADDRUSE refuses that. Call before bind().
+    """
+    import socket
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+
+
 def _ensure_local_token():
     """Return the local auth token, creating ~/.geokit/token if it is missing (audit S3).
 
@@ -1577,7 +1588,7 @@ def start_bridge(port=PORT):
     _APRX = arcpy.mp.ArcGISProject("CURRENT")  # must run on Pro's main thread
     _ensure_local_token()  # S3: token exists before the first client connects
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    _exclusive_addr(srv)
     srv.bind((HOST, port))
     srv.listen(8)
     _SERVER = srv
