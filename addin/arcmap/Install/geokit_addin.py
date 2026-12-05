@@ -909,7 +909,13 @@ def _handle_command_on_ui_thread(req):
     if action == "clear_selection":
         name = req.get("layer")
         cleared = []
-        targets = [_find_layer(mxd, df, name)] if name else arcpy.mapping.ListLayers(mxd, "", df)
+        if name:
+            lyr = _find_layer(mxd, df, name)
+            if not lyr:
+                return {"ok": False, "error": "Layer not found: %s" % name}
+            targets = [lyr]
+        else:
+            targets = arcpy.mapping.ListLayers(mxd, "", df)
         for lyr in targets:
             if lyr and lyr.isFeatureLayer:
                 try:
