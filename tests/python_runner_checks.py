@@ -2066,6 +2066,34 @@ def check_bridge_fingerprint():
     print("[OK] Bridge fingerprint: same FNV-1a vectors as Rust; .esriaddin carries the repo add-in source")
 
 
+def check_release_notes_from_changelog():
+    """release.yml takes the GitHub Release body from the tag's CHANGELOG section: the section
+    is found without its heading, stops at the next version, and a missing version fails."""
+    import importlib.util
+    import subprocess
+
+    path = os.path.join(ROOT, ".github", "scripts", "release_notes.py")
+    spec = importlib.util.spec_from_file_location("gk_release_notes", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    text = ("# Changelog\n\n## [Unreleased]\n\n## [1.2.0] - 2026-01-02\n\n### Added\n- New\n\n"
+            "## [1.1.0] - 2026-01-01\n\n### Fixed\n- Old\n")
+    assert mod.section(text, "1.2.0") == "### Added\n- New", repr(mod.section(text, "1.2.0"))
+    assert mod.section(text, "1.1.0") == "### Fixed\n- Old", repr(mod.section(text, "1.1.0"))
+    assert mod.section(text, "1.3.0") == "", "a missing version must give no notes"
+    assert mod.section(text.replace("1.2.0", "1x2x0"), "1.2.0") == "", "the version dots must match literally"
+
+    with open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as fh:
+        real = fh.read()
+    notes = mod.section(real, "3.2.0")
+    assert notes.startswith("### Added") and "## [" not in notes, notes[:200]
+
+    r = subprocess.run([sys.executable, path, "0.0.0-missing"], cwd=ROOT, capture_output=True, text=True)
+    assert r.returncode != 0 and "no [0.0.0-missing] section" in r.stderr, (r.returncode, r.stderr)
+    print("[OK] Release notes: CHANGELOG section per tag, missing version fails")
+
+
 def check_usle_ls_flow_golden():
     """hydro usle LS from flow accumulation: catalog golden cases and the Rust parity values of
     src/commands/usle_ls_dem.rs. Needs numpy (ArcGIS Pro Python); skipped without it."""
@@ -2124,5 +2152,6 @@ if __name__ == "__main__":
     check_pro_sni_layout_specs()
     check_gp_model_param_matching()
     check_bridge_fingerprint()
+    check_release_notes_from_changelog()
     check_usle_ls_flow_golden()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")
