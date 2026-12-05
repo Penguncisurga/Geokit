@@ -379,8 +379,30 @@ def check_pyflakes_and_runner_stubs():
                 return _FakeRaster(0.5)
             def __rsub__(self, other):
                 return _FakeRaster(0.5)
+            def __eq__(self, other):
+                return _FakeRaster(1.0)
+            def __and__(self, other):
+                return _FakeRaster(1.0)
             def save(self, path):
                 open(path, "wb").write(b"TIF")
+
+        class _FakeArray:
+            """Just enough of a numpy array for the flood statistics (CI has no numpy)."""
+            def __init__(self, vals):
+                self.vals = list(vals)
+                self.size = len(self.vals)
+            def __gt__(self, x):
+                return [v > x for v in self.vals]
+            def __ge__(self, x):
+                return _FakeArray(v >= x for v in self.vals)
+            def __getitem__(self, mask):
+                return _FakeArray(v for v, keep in zip(self.vals, mask) if keep)
+            def sum(self):
+                return sum(self.vals)
+            def mean(self):
+                return sum(self.vals) / len(self.vals)
+            def max(self):
+                return max(self.vals)
 
         class _FakeCursor:
             def __init__(self, rows):
@@ -406,6 +428,9 @@ def check_pyflakes_and_runner_stubs():
         stub_sa.Float = lambda x: _FakeRaster(float(x))
         stub_sa.Int = lambda x: _FakeRaster(1)
         stub_sa.ExtractByMask = lambda r, _m: r
+        stub_sa.IsNull = lambda r: _FakeRaster(0.0)
+        stub_sa.RegionGroup = lambda r, *_a: _FakeRaster(1.0)
+        stub_sa.ZonalStatistics = lambda *_a: _FakeRaster(1.0)
 
         def _make_stub_row(fields):
             row = []
@@ -450,10 +475,12 @@ def check_pyflakes_and_runner_stubs():
         stub_arcpy.CheckOutExtension = lambda _e: "CheckedOut"
         stub_arcpy.Describe = lambda _p: types.SimpleNamespace(
             spatialReference=types.SimpleNamespace(type="Projected", name="UTM", factoryCode=32749),
-            shapeType="Polygon",
+            shapeType="Polygon", OIDFieldName="FID",
         )
         stub_arcpy.GetRasterProperties_management = lambda _p, prop: _Res("10.0" if "CELL" in prop else "0.5")
         stub_arcpy.RasterToPolygon_conversion = lambda _r, out, *_a: None
+        stub_arcpy.FeatureToRaster_conversion = lambda _f, _fld, out, *_a: open(out, "wb").write(b"TIF")
+        stub_arcpy.RasterToNumPyArray = lambda _p, nodata_to_value=None: _FakeArray([0.5, 0.25])
         stub_arcpy.GetCount_management = lambda _p: _Res("1")
         stub_arcpy.Dissolve_management = lambda _i, out: open(out, "wb").write(b"SHP")
         stub_arcpy.AddField_management = lambda *_a, **_kw: None
@@ -498,7 +525,8 @@ def check_pyflakes_and_runner_stubs():
             src_shp = os.path.join(tmp, "in.shp")
             haz_shp = os.path.join(tmp, "haz.shp")
             dem_tif = os.path.join(tmp, "dem.tif")
-            for p in (src_shp, haz_shp, dem_tif):
+            sea_shp = os.path.join(tmp, "laut.shp")
+            for p in (src_shp, haz_shp, dem_tif, sea_shp):
                 open(p, "wb").write(b"dummy")
 
             # 1. cmd_flatten_2d
@@ -508,14 +536,19 @@ def check_pyflakes_and_runner_stubs():
 
             # 2. cmd_hydro_flood_inundation
             flood_dir = os.path.join(tmp, "flood")
-            rc = mod.cmd_hydro_flood_inundation({
+            # T10: without --sea nothing is computed or written
+            rc_nosea = mod.cmd_hydro_flood_inundation({
                 "dem": dem_tif, "out": flood_dir, "levels": [0.5], "polygons": True, "overwrite": False
             })
+            assert rc_nosea != 0 and not os.path.exists(flood_dir), f"{rel} flood ran without --sea"
+            flood = {"dem": dem_tif, "sea": sea_shp, "out": flood_dir, "levels": [0.5], "polygons": True,
+                     "overwrite": False}
+            rc = mod.cmd_hydro_flood_inundation(dict(flood))
             assert rc == 0 and os.path.exists(os.path.join(flood_dir, "depth_0_5m.tif")), f"{rel} flood failed"
+            summary = open(os.path.join(flood_dir, "inundation_summary.md"), encoding="utf-8").read()
+            assert "connected to --sea" in summary and "| 0.50 | 0.02 | 0.38 | 0.50 |" in summary, summary
             # Safe Mode check: second run without overwrite must return non-zero
-            rc_dup = mod.cmd_hydro_flood_inundation({
-                "dem": dem_tif, "out": flood_dir, "levels": [0.5], "polygons": True, "overwrite": False
-            })
+            rc_dup = mod.cmd_hydro_flood_inundation(dict(flood))
             assert rc_dup != 0, f"{rel} flood Safe Mode did not block overwrite"
 
             # 3. cmd_exposure (including .html table export!)

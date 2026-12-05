@@ -2543,20 +2543,40 @@ fn test_hydro_flood_inundation_and_gp_exposure_preflight() {
     // 1. flood-inundation rejects bad --levels cleanly before spawning Python
     let fake_dem = root.join("dem.tif");
     fs::write(&fake_dem, b"II*\0dummy").unwrap();
-    let bad_lv = geokit_bin()
-        .args([
-            "hydro",
-            "flood-inundation",
-            fake_dem.to_str().unwrap(),
-            "--levels",
-            "0.5,not_a_number",
-            "--out",
-            root.join("flood_out").to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
+    let sea = root.join("laut.shp");
+    fs::write(&sea, b"dummy").unwrap();
+    let flood = |sea_arg: &str, levels: &str| {
+        geokit_bin()
+            .args([
+                "hydro",
+                "flood-inundation",
+                fake_dem.to_str().unwrap(),
+                "--sea",
+                sea_arg,
+                "--levels",
+                levels,
+                "--out",
+                root.join("flood_out").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    };
+    let bad_lv = flood(sea.to_str().unwrap(), "0.5,not_a_number");
     assert!(!bad_lv.status.success());
     assert!(String::from_utf8_lossy(&bad_lv.stderr).contains("Invalid water level"));
+
+    // T10: the sea is required and must exist; nothing reaches Python otherwise
+    let no_sea = geokit_bin()
+        .args(["hydro", "flood-inundation", fake_dem.to_str().unwrap()])
+        .args(["--out", root.join("flood_out").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!no_sea.status.success());
+    assert!(String::from_utf8_lossy(&no_sea.stderr).contains("--sea"));
+    let missing = flood(root.join("tidak_ada.shp").to_str().unwrap(), "0.5");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Sea file does not exist"));
+    assert!(!root.join("flood_out").exists());
 
     // 2. gp exposure preflight rejects missing hazard field & out-of-range damage ratios
     let aoi = root.join("aoi.geojson");

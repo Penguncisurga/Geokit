@@ -462,7 +462,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out), or areal rainfall of a catchment from station records (rainfall: Thiessen weights from grid points, NWS II.6-CALB-MAP; optional NWS quadrant estimate of missing values, each one flagged; native). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; rainfall needs input (CSV: date column + one column per station ID), stations, id_field, catchment and cell; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length, dem+ls_method (moore-burch|desmet-govers, LS from flow accumulation) or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob bathtub flood inundation in which only water joined to the sea floods the land (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out), or areal rainfall of a catchment from station records (rainfall: Thiessen weights from grid points, NWS II.6-CALB-MAP; optional NWS quadrant estimate of missing values, each one flagged; native). delineate/basin need dem and out; flood-inundation needs dem, out and sea; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; rainfall needs input (CSV: date column + one column per station ID), stations, id_field, catchment and cell; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length, dem+ls_method (moore-burch|desmet-govers, LS from flow accumulation) or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -539,6 +539,7 @@ fn tool_definitions() -> Value {
                     "pour_point": { "type": "string", "description": "Optional outlet point shapefile (for delineate)" },
                     "levels": { "type": "string", "description": "Comma-separated water-level scenarios in meters e.g. '0.5,1.0,1.5' (for flood-inundation)" },
                     "aoi": { "type": "string", "description": "Optional AOI polygon to mask inundation extent (for flood-inundation); raster usle: compute only inside these polygons" },
+                    "sea": { "type": "string", "description": "Sea polygon, shoreline or water points (required for flood-inundation): only land joined to it (8 neighbours) floods" },
                     "polygons": { "type": "boolean", "description": "Export dissolved flood polygons with AREA_HA (default: true, for flood-inundation)" },
                     "table": { "type": "string", "description": "Optional summary report path (.md/.csv/.json, for flood-inundation)" },
                     "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
@@ -1058,6 +1059,7 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "out",
         "output",
         "aoi",
+        "sea",
         "file",
         "dem",
         "mask",
@@ -2037,6 +2039,9 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(aoi) = str_arg(args, "aoi") {
                 cli_args.extend(["--aoi".into(), aoi.into()]);
+            }
+            if let Some(sea) = str_arg(args, "sea") {
+                cli_args.extend(["--sea".into(), sea.into()]);
             }
             if let Some(p) = args.get("polygons").and_then(|v| v.as_bool()) {
                 cli_args.extend(["--polygons".into(), p.to_string()]);
