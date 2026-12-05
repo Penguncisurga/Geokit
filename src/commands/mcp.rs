@@ -462,11 +462,11 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length, dem+ls_method (moore-burch|desmet-govers, LS from flow accumulation) or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob Bathtub flood inundation simulation (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out), or areal rainfall of a catchment from station records (rainfall: Thiessen weights from grid points, NWS II.6-CALB-MAP; optional NWS quadrant estimate of missing values, each one flagged; native). delineate/basin/flood-inundation need dem and out; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; rainfall needs input (CSV: date column + one column per station ID), stations, id_field, catchment and cell; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length, dem+ls_method (moore-burch|desmet-govers, LS from flow accumulation) or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle"] },
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle", "rainfall"] },
                     "dem": { "type": "string", "description": "Input DEM raster path (required for delineate, basin, flood-inundation)" },
                     "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance and cn: optional .csv/.md/.json report or folder" },
                     "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance). For cn: polygon .shp/.geojson in a projected metric CRS, .csv with an area column in hectares, or an integer land-cover raster .tif/.img (ArcGIS Pro, needs hsg_layer)" },
@@ -514,6 +514,13 @@ fn tool_definitions() -> Value {
                     "sdr": { "type": "string", "enum": ["vanoni", "boyce", "usda"], "description": "Sediment delivery ratio formula; no sediment yield without it (for usle)" },
                     "bulk_density": { "type": "number", "description": "Soil bulk density g/cm3 for soil loss in mm/yr (default 1.2, for usle with sdr)" },
                     "method": { "type": "string", "enum": ["mock", "thornthwaite"], "description": "Water-balance method (for water-balance)" },
+                    "stations": { "type": "string", "description": "Rain gauge points .shp/.geojson in the catchment's projected metric CRS (for rainfall)" },
+                    "catchment": { "type": "string", "description": "Catchment polygon .shp/.geojson in a projected metric CRS (for rainfall)" },
+                    "cell": { "type": "number", "description": "Grid spacing in m for the Thiessen grid-point weights; no default (for rainfall)" },
+                    "fill": { "type": "string", "enum": ["nws-quadrant"], "description": "Estimate missing station values, each flagged in the report; without it a row with a missing station has no areal value (for rainfall)" },
+                    "characteristic_field": { "type": "string", "description": "Station characteristic attribute; scales each estimate by N_target/N_i (for rainfall with fill)" },
+                    "na": { "type": "string", "description": "Comma-separated cell values that mean missing, besides empty cells (for rainfall)" },
+                    "col_date": { "type": "string", "description": "Date column of the CSV (default DATE, for rainfall)" },
                     "area_km2": { "type": "number", "description": "Catchment area in km2 (required for water-balance method mock)" },
                     "m_pct": { "type": "number", "description": "Mock exposed surface m in percent 0-100 (default 30; calibrate)" },
                     "smc": { "type": "number", "description": "Mock soil moisture capacity SMC in mm (default 200; calibrate)" },
@@ -1007,7 +1014,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_hydro" => {
             matches!(
                 str_arg(args, "action"),
-                Some("water-balance" | "cn" | "usle")
+                Some("water-balance" | "cn" | "usle" | "rainfall")
             ) && str_arg(args, "out").is_none()
                 && str_arg(args, "raster_out").is_none()
         }
@@ -1079,6 +1086,8 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "raster_out",
         "r_csv",
         "subbasins",
+        "stations",
+        "catchment",
     ];
     // usle factors: a string that is not a number is a raster or polygon path.
     if tool_name == "geokit_hydro" {
@@ -1816,6 +1825,39 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(out) = str_arg(args, "out") {
                 cli_args.extend(["--out".into(), out.into()]);
+            }
+        }
+        "geokit_hydro" if str_arg(args, "action") == Some("rainfall") => {
+            let (Some(input), Some(stations), Some(id_field), Some(catchment), Some(cell)) = (
+                str_arg(args, "input"),
+                str_arg(args, "stations"),
+                str_arg(args, "id_field"),
+                str_arg(args, "catchment"),
+                args.get("cell").and_then(|v| v.as_f64()),
+            ) else {
+                return (
+                    "Missing required arguments for rainfall: input, stations, id_field, catchment, cell".into(),
+                    true,
+                );
+            };
+            cli_args.extend([
+                "hydro".into(),
+                "rainfall".into(),
+                input.into(),
+                "--stations".into(),
+                stations.into(),
+                "--id-field".into(),
+                id_field.into(),
+                "--catchment".into(),
+                catchment.into(),
+                "--cell".into(),
+                cell.to_string(),
+                "--json".into(),
+            ]);
+            for key in ["fill", "characteristic_field", "na", "col_date", "out"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
             }
         }
         "geokit_hydro" if str_arg(args, "action") == Some("cn") => {

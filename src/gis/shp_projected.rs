@@ -105,7 +105,7 @@ pub fn shapefile_metric_crs(shp: &Path) -> Result<MetricCrs> {
 }
 
 /// CRS of a GeoJSON from its `crs` member (EPSG code of a UTM or Indonesia TM-3 zone).
-fn geojson_metric_crs(path: &Path, doc: &Value) -> Result<MetricCrs> {
+pub(super) fn geojson_metric_crs(path: &Path, doc: &Value) -> Result<MetricCrs> {
     let name = doc["crs"]["properties"]["name"].as_str().unwrap_or("");
     let upper = name.to_ascii_uppercase();
     let code: Option<u32> = upper.find("EPSG").and_then(|i| {
@@ -131,15 +131,15 @@ fn geojson_metric_crs(path: &Path, doc: &Value) -> Result<MetricCrs> {
     }
 }
 
-fn read_f64(buf: &[u8], off: usize) -> f64 {
+pub(super) fn read_f64(buf: &[u8], off: usize) -> f64 {
     f64::from_le_bytes(buf[off..off + 8].try_into().unwrap_or([0; 8]))
 }
 
-fn read_i32(buf: &[u8], off: usize) -> i32 {
+pub(super) fn read_i32(buf: &[u8], off: usize) -> i32 {
     i32::from_le_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]))
 }
 
-fn read_i32_be(buf: &[u8], off: usize) -> i32 {
+pub(super) fn read_i32_be(buf: &[u8], off: usize) -> i32 {
     i32::from_be_bytes(buf[off..off + 4].try_into().unwrap_or([0; 4]))
 }
 
@@ -176,11 +176,16 @@ fn read_shp_lines(path: &Path) -> Result<(Vec<LineFeature>, MetricCrs)> {
 }
 
 /// One `.shp` record: attributes + parts.
-type ShpRecord = (Map<String, Value>, Vec<Vec<Pt>>);
+pub(super) type ShpRecord = (Map<String, Value>, Vec<Vec<Pt>>);
 
 /// Records of a polyline or polygon `.shp` (`types` = accepted shape types) as attribute map +
 /// parts, in the file's own coordinates. Deleted records (dBASE `*`) are skipped.
-fn read_shp_parts(path: &Path, types: &[i32], kind: &str, hint: &str) -> Result<Vec<ShpRecord>> {
+pub(super) fn read_shp_parts(
+    path: &Path,
+    types: &[i32],
+    kind: &str,
+    hint: &str,
+) -> Result<Vec<ShpRecord>> {
     let shp = fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
     if shp.len() < 100 {
         bail!("Invalid shapefile: {}", path.display());
@@ -338,7 +343,7 @@ fn read_geojson_polygon_areas(path: &Path) -> Result<(Vec<PolygonArea>, MetricCr
     Ok((out, crs))
 }
 
-fn geojson_features<'a>(path: &Path, doc: &'a Value) -> Result<Vec<&'a Value>> {
+pub(super) fn geojson_features<'a>(path: &Path, doc: &'a Value) -> Result<Vec<&'a Value>> {
     match doc["type"].as_str() {
         Some("FeatureCollection") => Ok(doc["features"]
             .as_array()
@@ -352,7 +357,7 @@ fn geojson_features<'a>(path: &Path, doc: &'a Value) -> Result<Vec<&'a Value>> {
     }
 }
 
-fn coords(v: &Value) -> Option<Vec<Pt>> {
+pub(super) fn coords(v: &Value) -> Option<Vec<Pt>> {
     v.as_array()?
         .iter()
         .map(|p| Some([p.get(0)?.as_f64()?, p.get(1)?.as_f64()?]))
