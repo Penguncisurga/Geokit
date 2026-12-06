@@ -5379,6 +5379,229 @@ def cmd_model_validate_tabulate(payload):
     return 0
 
 
+OV_NODATA = -3.4028235e38
+OV_DECIMALS = 9
+
+
+def _ov_ranges(np, vals, rules):
+    """Score per cell from range rules [lo, hi, hi_inclusive, score] (lo <= v < hi, or <= hi when
+    hi_inclusive); NaN where the cell has no value or no rule matches. Same rule as Rust."""
+    out = np.full(vals.shape, np.nan)
+    have = ~np.isnan(vals)
+    for lo, hi, hi_inc, score in rules:
+        m = have & np.isnan(out)
+        if lo is not None:
+            m &= vals >= lo
+        if hi is not None:
+            m &= (vals <= hi) if hi_inc else (vals < hi)
+        out[m] = score
+    return out
+
+
+def _ov_values(np, vals, rules):
+    """Score per cell from value rules [value, score] (exact match); NaN elsewhere."""
+    out = np.full(vals.shape, np.nan)
+    for value, score in rules:
+        out[vals == value] = score
+    return out
+
+
+def _ov_total(np, scores, weights):
+    """Weighted sum rounded to OV_DECIMALS (removes binary rounding error before classing); NaN
+    where any criterion has no score."""
+    total = np.zeros(scores[0].shape)
+    for s, w in zip(scores, weights):
+        total = total + s * w
+    return np.round(total, OV_DECIMALS)
+
+
+def _ov_classify(np, total, classes):
+    """Class code per cell from [lo, hi, hi_inclusive, code] (lo <= s < hi, the top class may
+    include hi); 0 where no class matches, -1 where the total is NaN."""
+    out = np.where(np.isnan(total), -1, 0).astype(np.int32)
+    have = ~np.isnan(total)
+    for lo, hi, hi_inc, code in classes:
+        m = have & (out == 0) & (total >= lo)
+        if hi is not None:
+            m &= (total <= hi) if hi_inc else (total < hi)
+        out[m] = code
+    return out
+
+
+def _ov_count_values(np, vals, mask, limit=20):
+    """[[value text, cells]] of `vals` under `mask`, most cells first, at most `limit`."""
+    if not mask.any():
+        return []
+    uniq, counts = np.unique(vals[mask], return_counts=True)
+    pairs = sorted(zip(uniq.tolist(), counts.tolist()), key=lambda p: -p[1])
+    return [[_mv_text(v), int(c)] for v, c in pairs[:limit]]
+
+
+def _ov_feature_raster(fc, g, work, name):
+    """OID of the polygon holding each cell centre (-1 outside). Polygons that overlap on a cell
+    centre are refused, because the cell would silently take one of them."""
+    shape = getattr(arcpy.Describe(fc), "shapeType", "")
+    if shape != "Polygon":
+        raise ValueError(f"{fc} must be a polygon layer (got {shape or 'no geometry'}).")
+    over = os.path.join(arcpy.env.scratchGDB, f"gk_ov_{name}_overlap")
+    if arcpy.Exists(over):
+        arcpy.management.Delete(over)
+    arcpy.analysis.CountOverlappingFeatures(fc, over, 2)
+    if int(arcpy.management.GetCount(over).getOutput(0)) > 0:
+        cells = int(_mv_mask(over, g, work, f"{name}_overlap").sum())
+        if cells > 0:
+            raise ValueError(f"Polygons of {fc} overlap on {cells} cell centres; dissolve or fix them first.")
+    tif = os.path.join(work, name + "_oid.tif")
+    oid = arcpy.Describe(fc).OIDFieldName
+    with arcpy.EnvManager(snapRaster=g["raster"], extent=g["raster"], cellSize=g["raster"]):
+        arcpy.conversion.PolygonToRaster(fc, oid, tif, "CELL_CENTER", "", g["raster"])
+    return _mv_array(tif, g, -1)
+
+
+def _ov_feature_values(fc, field):
+    """{OID: value} of `field`, and whether it is a text field."""
+    f = [x for x in arcpy.ListFields(fc) if x.name.lower() == str(field).lower()]
+    if not f:
+        raise ValueError(f"Field '{field}' not found in {fc}.")
+    text = f[0].type in ("String", "GUID")
+    with arcpy.da.SearchCursor(fc, ["OID@", f[0].name]) as cur:
+        return {int(o): v for o, v in cur}, text
+
+
+def _ov_feature_scores(np, c, values, text):
+    """{OID: score or None} of a polygon criterion."""
+    rules = c["rules"]
+    if c["kind"] == "value":
+        if any(isinstance(v, str) != text for v, _ in rules):
+            kind = "text" if text else "numeric"
+            raise ValueError(
+                f"Criterion '{c['name']}': field '{c['field']}' is {kind}; write the score values as {kind}."
+            )
+        table = {v: s for v, s in rules}
+        key = _mv_text if text else float
+        return {o: (None if v is None else table.get(key(v))) for o, v in values.items()}
+    if text:
+        raise ValueError(f"Criterion '{c['name']}': range scores need a numeric field; '{c['field']}' is text.")
+    oids = list(values.keys())
+    arr = np.array([np.nan if values[o] is None else float(values[o]) for o in oids])
+    sc = _ov_ranges(np, arr, rules)
+    return {o: (None if math.isnan(s) else float(s)) for o, s in zip(oids, sc.tolist())}
+
+
+def _ov_polygon_scores(np, c, g, work, i, inside):
+    """Score per cell of a polygon criterion, the cells it covers, and the values without a score
+    on grid cells (cells where the grid raster has NoData are not looked at)."""
+    oids = _ov_feature_raster(c["polygon"], g, work, f"c{i}")
+    oids = np.where(inside, oids, -1)
+    values, text = _ov_feature_values(c["polygon"], c["field"])
+    per = _ov_feature_scores(np, c, values, text)
+    score = np.full(oids.shape, np.nan)
+    unmatched = {}
+    for o in np.unique(oids[oids >= 0]).tolist():
+        cells = oids == o
+        s = per.get(int(o))
+        if s is None:
+            v = values.get(int(o))
+            label = "(empty)" if v is None else _mv_text(v)
+            unmatched[label] = unmatched.get(label, 0) + int(cells.sum())
+        else:
+            score[cells] = s
+    pairs = sorted(unmatched.items(), key=lambda p: -p[1])[:20]
+    return score, oids >= 0, [[k, n] for k, n in pairs]
+
+
+def _ov_raster_scores(np, c, g, work, i, inside):
+    """Score per cell of a raster criterion (nearest cell on the grid), the cells with a value,
+    and the values without a score on grid cells."""
+    from arcpy.sa import Float, Raster
+    tif = os.path.join(work, f"c{i}_values.tif")
+    with arcpy.EnvManager(snapRaster=g["raster"], extent=g["raster"], cellSize=g["raster"]):
+        Float(Raster(c["raster"])).save(tif)
+    vals = _mv_array(tif, g, np.nan).astype(np.float64)
+    fn = _ov_values if c["kind"] == "value" else _ov_ranges
+    score = fn(np, vals, c["rules"])
+    have = ~np.isnan(vals)
+    return score, have, _ov_count_values(np, vals, inside & have & np.isnan(score))
+
+
+def _ov_zones(np, p, g, work):
+    """Zone text per cell ('' outside every zone)."""
+    oids = _ov_feature_raster(p["zones"], g, work, "zones")
+    values, _ = _ov_feature_values(p["zones"], p["zone_field"])
+    out = np.full(oids.shape, "", dtype=object)
+    for o in np.unique(oids[oids >= 0]).tolist():
+        out[oids == o] = _mv_text(values.get(int(o))) or "(empty)"
+    return out
+
+
+def _ov_zone_rows(np, zone, inside, valid, cls):
+    rows = {}
+    for z in sorted(set(zone[inside].tolist())):
+        zc = inside & (zone == z)
+        k, n = np.unique(cls[zc & valid], return_counts=True)
+        rows[z] = {"class_cells": {str(int(a)): int(b) for a, b in zip(k, n)},
+                   "nodata_cells": int((zc & ~valid).sum())}
+    return rows
+
+
+def _ov_write(np, arr, g, nodata, path, sr):
+    arcpy.NumPyArrayToRaster(arr, g["ll"], g["cw"], g["ch"], nodata).save(path)
+    arcpy.management.DefineProjection(path, sr)
+
+
+def _ov_compute(p):
+    import numpy as np
+    grid, work = p["grid"], p["work_dir"]
+    sr, _, _ = _criteria_grid(grid)
+    g = _mv_grid(grid)
+    inside = _mv_valid(grid, g, work, "grid_valid")
+    scores, crit = [], []
+    for i, c in enumerate(p["criteria"]):
+        fn = _ov_polygon_scores if c.get("polygon") else _ov_raster_scores
+        score, have, unmatched = fn(np, c, g, work, i, inside)
+        scores.append(score)
+        crit.append({"name": c["name"], "nodata_cells": int((inside & ~have).sum()), "unmatched": unmatched})
+    epsg = getattr(sr, "factoryCode", 0) or 0
+    result = {"crs_label": f"{sr.name} (EPSG:{epsg})" if epsg else sr.name,
+              "cell_w": g["cw"], "cell_h": g["ch"], "grid_cells": int(inside.sum()), "criteria": crit}
+    if any(c["unmatched"] for c in crit):
+        return result
+    total = _ov_total(np, scores, [c["weight"] for c in p["criteria"]])
+    total[~inside] = np.nan
+    cls = _ov_classify(np, total, p["classes"])
+    valid = ~np.isnan(total)
+    result["nodata_cells"] = int((inside & ~valid).sum())
+    result["out_of_class"] = _ov_count_values(np, total, cls == 0)
+    if result["out_of_class"]:
+        return result
+    if valid.any():
+        result["score"] = [float(np.min(total[valid])), float(np.mean(total[valid])), float(np.max(total[valid]))]
+    codes, counts = np.unique(cls[valid], return_counts=True)
+    result["class_cells"] = {str(int(k)): int(n) for k, n in zip(codes, counts)}
+    if p.get("zones"):
+        result["zones"] = _ov_zone_rows(np, _ov_zones(np, p, g, work), inside, valid, cls)
+    work_out = {"score": os.path.join(work, "overlay_score.tif"), "class": os.path.join(work, "overlay_class.tif")}
+    _ov_write(np, np.where(valid, total, OV_NODATA), g, OV_NODATA, work_out["score"], sr)
+    _ov_write(np, np.where(valid, cls, 0).astype(np.int32), g, 0, work_out["class"], sr)
+    result["work"] = work_out
+    return result
+
+
+def cmd_model_overlay_compute(payload):
+    """model overlay on ArcGIS Pro, step 1: criterion scores, weighted sum and classes on the grid
+    raster, in the work folder, with the counts GeoKit checks before anything is written."""
+    checkout_spatial_analyst()
+    try:
+        result = _ov_compute(payload)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    with open(payload["result_json"], "w", encoding="utf-8") as fh:
+        json.dump(result, fh)
+    print(f"OK Overlay of {len(result['criteria'])} criteria on {result['grid_cells']} cells")
+    return 0
+
+
 HANDLERS = {
     "info": cmd_info,
     "project": cmd_project,
@@ -5455,6 +5678,7 @@ HANDLERS = {
     "hydro_cn_tabulate": cmd_hydro_cn_tabulate,
     "hydro_cn_write": cmd_hydro_cn_write,
     "model_validate_tabulate": cmd_model_validate_tabulate,
+    "model_overlay_compute": cmd_model_overlay_compute,
     "hydro_usle_compute": cmd_hydro_usle_compute,
     "hydro_usle_write": cmd_hydro_usle_write,
 }

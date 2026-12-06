@@ -24,6 +24,8 @@ pub mod live_manifest;
 pub mod map;
 pub mod mcp;
 pub mod model;
+pub mod model_overlay;
+pub mod model_overlay_report;
 pub mod model_validate;
 pub mod model_validate_pro;
 pub mod model_validate_report;
