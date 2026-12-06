@@ -55,10 +55,13 @@ pub enum HydroCommand {
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// Coastal / rob flood inundation simulation (Bathtub Model) from DEM across water-level scenarios
+    /// Coastal / rob flood inundation (bathtub) from a DEM across water levels; only water joined to --sea floods the land
     FloodInundation {
         /// Input DEM raster (elevation in meters; projected CRS recommended)
         dem: PathBuf,
+        /// Sea polygon, shoreline or water points (.shp/.gpkg/.gdb); land below the level floods only where it is joined to these (8 neighbours)
+        #[arg(long)]
+        sea: PathBuf,
         /// Comma-separated water-level scenarios in meters (e.g. "0.5,1.0,1.5,2.0")
         #[arg(long, default_value = "0.5,1.0,1.5")]
         levels: String,
@@ -324,6 +327,8 @@ struct HydroPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     aoi: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    sea: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     polygons: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     table: Option<String>,
@@ -402,6 +407,7 @@ pub fn run(
                 snap_dist: Some(snap_dist),
                 levels: None,
                 aoi: None,
+                sea: None,
                 polygons: None,
                 table: None,
                 json: None,
@@ -420,6 +426,7 @@ pub fn run(
                 snap_dist: None,
                 levels: None,
                 aoi: None,
+                sea: None,
                 polygons: None,
                 table: None,
                 json: None,
@@ -427,6 +434,7 @@ pub fn run(
         }
         HydroCommand::FloodInundation {
             dem,
+            sea,
             levels,
             out,
             aoi,
@@ -442,6 +450,9 @@ pub fn run(
                     bail!("AOI file does not exist: {}", a.display());
                 }
             }
+            if !sea.exists() {
+                bail!("Sea file does not exist: {}", sea.display());
+            }
             let parsed_levels = parse_flood_levels(&levels)?;
             HydroPayload {
                 action: "hydro_flood_inundation".into(),
@@ -452,6 +463,7 @@ pub fn run(
                 snap_dist: None,
                 levels: Some(parsed_levels),
                 aoi: aoi.as_deref().map(abs_string),
+                sea: Some(abs_string(&sea)),
                 polygons: Some(polygons),
                 table: table.as_deref().map(abs_string),
                 json: Some(json),

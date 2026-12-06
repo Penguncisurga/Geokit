@@ -74,6 +74,7 @@ fn enrich_payload<T: Serialize>(payload: &T) -> Result<Value> {
                 "out",
                 "out_dir",
                 "aoi",
+                "sea",
                 "overlay",
                 "mask",
                 "dem",

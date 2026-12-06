@@ -3402,146 +3402,197 @@ def _format_level_tag(level_m):
     return s.replace("-", "neg").replace(".", "_") + "m"
 
 
-def cmd_hydro_flood_inundation(payload):
-    """Coastal/rob flood inundation simulation (Bathtub Model) from DEM across water-level scenarios."""
-    dem_path = payload["dem"]
+FLOOD_METHOD = u"Bathtub, only water connected to --sea (8 neighbours)"
+NODATA_DEPTH = -9999.0
+
+
+def _flood_text(value):
+    """Text in both Python 2 (ArcMap) and 3 (ArcGIS Pro)."""
+    if value is None:
+        return u""
+    return value if isinstance(value, type(u"")) else str(value).decode("utf-8")
+
+
+def _flood_sea_seed(sea, dem_path, work_dir):
+    """--sea on the DEM grid: 1 on sea cells, NoData elsewhere (audit T10). Polygons, lines or
+    points; a sea cell counts even where the DEM itself has NoData, as SRTM often has offshore."""
+    from arcpy.sa import Raster
+    seed_tif = os.path.join(work_dir, "sea_seed.tif")
+    oid = arcpy.Describe(sea).OIDFieldName
+    arcpy.FeatureToRaster_conversion(sea, oid, seed_tif, dem_path)
+    # object IDs start at 0 in a shapefile, so NoData is read as -1
+    cells = int((arcpy.RasterToNumPyArray(seed_tif, nodata_to_value=-1) >= 0).sum())
+    if cells == 0:
+        raise RuntimeError(
+            "--sea '%s' does not overlap the DEM: draw the sea, the shoreline or a water point "
+            "inside the DEM extent." % sea)
+    return Raster(seed_tif)
+
+
+def _flood_depth(dem_r, seed, level):
+    """Depth (level - DEM) on cells at or below `level` that are joined to the sea, 8 neighbours."""
+    from arcpy.sa import Con, Float, IsNull, RegionGroup, ZonalStatistics
+    water = Con(IsNull(seed), Con(dem_r <= level, 1), 1)
+    regions = RegionGroup(water, "EIGHT", "WITHIN", "NO_LINK")
+    touches_sea = ZonalStatistics(regions, "VALUE", Con(IsNull(seed), 0, 1), "MAXIMUM", "DATA")
+    return Con((touches_sea == 1) & (dem_r <= level), Float(level) - dem_r)
+
+
+def _flood_stats(depth_tif):
+    """(flooded cells, mean depth, max depth) of a saved depth raster."""
+    arr = arcpy.RasterToNumPyArray(depth_tif, nodata_to_value=NODATA_DEPTH)
+    wet = arr[arr > NODATA_DEPTH + 1.0]
+    if wet.size == 0:
+        return 0, 0.0, 0.0
+    return int(wet.size), float(wet.mean()), float(wet.max())
+
+
+def _flood_polygon(depth_r, tag, poly_shp, level, is_projected):
+    """Dissolved flood polygon with LEVEL_M and AREA_HA; returns the summed area in ha."""
+    from arcpy.sa import Con, Int, IsNull
+    raw_poly = os.path.join("in_memory", "gk_flood_%s" % tag)
+    area_ha = 0.0
+    try:
+        arcpy.RasterToPolygon_conversion(Int(Con(IsNull(depth_r) == 0, 1)), raw_poly, "SIMPLIFY", "VALUE")
+        arcpy.Dissolve_management(raw_poly, poly_shp)
+        arcpy.AddField_management(poly_shp, "LEVEL_M", "DOUBLE")
+        arcpy.AddField_management(poly_shp, "AREA_HA", "DOUBLE")
+        with arcpy.da.UpdateCursor(poly_shp, ["SHAPE@", "LEVEL_M", "AREA_HA"]) as cur:
+            for row in cur:
+                ha = _safe_geodesic_ha(row[0], not is_projected)
+                area_ha += ha
+                row[1] = level
+                row[2] = round(ha, 4)
+                cur.updateRow(row)
+    finally:
+        if arcpy.Exists(raw_poly):
+            arcpy.Delete_management(raw_poly)
+    return area_ha
+
+
+def _flood_scenario(ctx, level):
+    """One water level: depth raster, optional polygon, area and depth statistics."""
+    tag = _format_level_tag(level)
+    depth_tif = os.path.join(ctx["out_dir"], "depth_%s.tif" % tag)
+    poly_shp = os.path.join(ctx["out_dir"], "flood_%s.shp" % tag)
+    depth_r = _flood_depth(ctx["dem_r"], ctx["seed"], level)
+    depth_r.save(depth_tif)
+    cells, mean_d, max_d = _flood_stats(depth_tif)
+    poly_written, poly_ha = None, None
+    if ctx["polygons"] and cells:
+        poly_ha = _flood_polygon(depth_r, tag, poly_shp, level, ctx["is_projected"])
+        poly_written = poly_shp
+    area_ha = cells * ctx["cell_ha"] if ctx["cell_ha"] else poly_ha
+    note = None if cells else u"No cell at or below +%.2f m is connected to the sea." % level
+    return {"level_m": level, "depth_raster": depth_tif, "polygon": poly_written,
+            "flooded_cells": cells, "area_ha": None if area_ha is None else round(area_ha, 4),
+            "mean_depth_m": round(mean_d, 3), "max_depth_m": round(max_d, 3), "note": note}
+
+
+def _flood_num(value):
+    return u"-" if value is None else u"%.2f" % value
+
+
+def _flood_summary_text(ext, dem_path, sea, scenarios):
+    if ext == ".json":
+        return _flood_text(json.dumps({"dem": dem_path, "sea": sea, "method": FLOOD_METHOD,
+                                       "scenarios": scenarios}, indent=2))
+    if ext == ".csv":
+        lines = [u"level_m,area_ha,mean_depth_m,max_depth_m,flooded_cells,depth_raster,polygon"]
+        for s in scenarios:
+            lines.append(u"%s,%s,%s,%s,%s,%s,%s" % (
+                s["level_m"], u"" if s["area_ha"] is None else s["area_ha"], s["mean_depth_m"],
+                s["max_depth_m"], s["flooded_cells"], _flood_text(s["depth_raster"]),
+                _flood_text(s["polygon"])))
+        return u"\n".join(lines) + u"\n"
+    lines = [u"# Coastal / Rob Flood Inundation Summary", u"",
+             u"- Method: %s" % FLOOD_METHOD, u"- Sea: %s" % _flood_text(sea), u"",
+             u"| Water Level (m) | Inundated Area (ha) | Mean Depth (m) | Max Depth (m) |",
+             u"| ---: | ---: | ---: | ---: |"]
+    for s in scenarios:
+        lines.append(u"| %.2f | %s | %.2f | %.2f |" % (
+            s["level_m"], _flood_num(s["area_ha"]), s["mean_depth_m"], s["max_depth_m"]))
+    notes = [s["note"] for s in scenarios if s["note"]]
+    if notes:
+        lines += [u""] + [u"> " + n for n in notes]
+    return u"\n".join(lines) + u"\n"
+
+
+def _flood_print(report):
+    if report["json"]:
+        print(json.dumps(dict((k, v) for k, v in report.items() if k != "json"), indent=2))
+        return
+    print("OK Flood inundation (%d scenario(s)) -> %s" % (len(report["scenarios"]), report["out_dir"]))
+    print("   Method: %s" % FLOOD_METHOD)
+    for s in report["scenarios"]:
+        print("   - +%.2f m: %s ha (mean %.2f m, max %.2f m)" % (
+            s["level_m"], _flood_num(s["area_ha"]), s["mean_depth_m"], s["max_depth_m"]))
+        if s["note"]:
+            print("     Note: %s" % s["note"])
+    print("   Summary -> %s" % report["summary"])
+
+
+def _flood_outputs(payload, levels):
+    """Every output path of the run, checked against Safe Mode before anything is written."""
     out_dir = payload["out"]
-    levels = payload.get("levels") or [0.5, 1.0, 1.5]
-    aoi = payload.get("aoi")
-    make_polys = bool(payload.get("polygons", True))
-    table_out = payload.get("table")
-    as_json = bool(payload.get("json"))
-
-    if not os.path.exists(out_dir):
-        os.makedirs(out_dir)
-
-    overwrite = _is_overwrite(payload)
-    checkout_spatial_analyst()
-    from arcpy.sa import Con, ExtractByMask, Float, Int, Raster
-
-    dem_r = Raster(dem_path)
-    if aoi:
-        dem_r = ExtractByMask(dem_r, aoi)
-
-    desc = arcpy.Describe(dem_path)
-    sr = getattr(desc, "spatialReference", None)
-    is_projected = bool(sr and getattr(sr, "type", "") == "Projected")
-    cell_x = float(arcpy.GetRasterProperties_management(dem_path, "CELLSIZEX").getOutput(0))
-    cell_y = float(arcpy.GetRasterProperties_management(dem_path, "CELLSIZEY").getOutput(0))
-    cell_ha = (cell_x * cell_y) / 10000.0 if is_projected else None
-
-    scenarios = []
+    paths = []
     for lv in levels:
-        lv_f = float(lv)
-        tag = _format_level_tag(lv_f)
-        depth_tif = os.path.join(out_dir, "depth_%s.tif" % tag)
-        poly_shp = os.path.join(out_dir, "flood_%s.shp" % tag)
-        err = _check_safe_output(depth_tif, [dem_path, aoi], overwrite)
+        tag = _format_level_tag(float(lv))
+        paths.append(os.path.join(out_dir, "depth_%s.tif" % tag))
+        if bool(payload.get("polygons", True)):
+            paths.append(os.path.join(out_dir, "flood_%s.shp" % tag))
+    paths.append(payload.get("table") or os.path.join(out_dir, "inundation_summary.md"))
+    return paths
+
+
+def cmd_hydro_flood_inundation(payload):
+    """Coastal/rob flood inundation (bathtub) across water levels, counting only water joined to
+    the sea given with --sea (audit T10: inland hollows below the level are no longer flooded)."""
+    import shutil
+    import tempfile
+    dem_path, out_dir, sea, aoi = payload["dem"], payload["out"], payload.get("sea"), payload.get("aoi")
+    levels = payload.get("levels") or [0.5, 1.0, 1.5]
+    if not sea:
+        sys.stderr.write("ERROR: --sea is required: a polygon of the sea, the shoreline or a water "
+                         "point, so that only water joined to it floods the land.\n")
+        return 1
+    overwrite = _is_overwrite(payload)
+    for path in _flood_outputs(payload, levels):
+        err = _check_safe_output(path, [dem_path, aoi, sea], overwrite)
         if err:
             sys.stderr.write(err + "\n")
             return 1
-        if make_polys:
-            err = _check_safe_output(poly_shp, [dem_path, aoi], overwrite)
-            if err:
-                sys.stderr.write(err + "\n")
-                return 1
-
-        depth_r = Con(dem_r <= lv_f, Float(lv_f) - dem_r)
-        depth_r.save(depth_tif)
-
-        mean_d = 0.0
-        max_d = 0.0
-        try:
-            mean_d = float(arcpy.GetRasterProperties_management(depth_tif, "MEAN").getOutput(0))
-            max_d = float(arcpy.GetRasterProperties_management(depth_tif, "MAXIMUM").getOutput(0))
-        except Exception:
-            pass
-
-        area_ha = 0.0
-        poly_written = None
-        if make_polys:
-            raw_poly = os.path.join("in_memory", "gk_flood_%s" % tag)
-            try:
-                mask_r = Int(Con(dem_r <= lv_f, 1))
-                arcpy.RasterToPolygon_conversion(mask_r, raw_poly, "SIMPLIFY", "VALUE")
-                cnt = int(arcpy.GetCount_management(raw_poly).getOutput(0))
-                if cnt > 0:
-                    arcpy.Dissolve_management(raw_poly, poly_shp)
-                    arcpy.AddField_management(poly_shp, "LEVEL_M", "DOUBLE")
-                    arcpy.AddField_management(poly_shp, "AREA_HA", "DOUBLE")
-                    with arcpy.da.UpdateCursor(poly_shp, ["SHAPE@", "LEVEL_M", "AREA_HA"]) as cur:
-                        for row in cur:
-                            ha = _safe_geodesic_ha(row[0], not is_projected)
-                            area_ha += ha
-                            row[1] = lv_f
-                            row[2] = round(ha, 4)
-                            cur.updateRow(row)
-                    poly_written = poly_shp
-            except Exception:
-                pass
-            finally:
-                if arcpy.Exists(raw_poly):
-                    arcpy.Delete_management(raw_poly)
-
-        if area_ha == 0.0 and cell_ha:
-            try:
-                arr = arcpy.RasterToNumPyArray(depth_tif, nodata_to_value=-9999.0)
-                flooded_cells = int((arr > -9998.0).sum())
-                area_ha = flooded_cells * cell_ha
-            except Exception:
-                pass
-
-        scenarios.append({
-            "level_m": lv_f,
-            "depth_raster": depth_tif,
-            "polygon": poly_written,
-            "area_ha": round(area_ha, 4),
-            "mean_depth_m": round(mean_d, 3),
-            "max_depth_m": round(max_d, 3),
-        })
-
-    summary_path = table_out or os.path.join(out_dir, "inundation_summary.md")
-    err = _check_safe_output(summary_path, [dem_path, aoi], overwrite)
-    if err:
-        sys.stderr.write(err + "\n")
-        return 1
-    ext = os.path.splitext(summary_path)[1].lower()
-    if ext == ".json":
-        with open(summary_path, "wb") as fh:
-            fh.write(json.dumps({"dem": dem_path, "scenarios": scenarios}, indent=2).encode("utf-8"))
-    elif ext == ".csv":
-        lines = [u"level_m,area_ha,mean_depth_m,max_depth_m,depth_raster,polygon"]
-        for s in scenarios:
-            lines.append(u"%s,%s,%s,%s,%s,%s" % (s["level_m"], s["area_ha"], s["mean_depth_m"], s["max_depth_m"], _safe_u(s["depth_raster"]), _safe_u(s["polygon"] or "")))
-        with open(summary_path, "wb") as fh:
-            fh.write((u"\n".join(lines) + u"\n").encode("utf-8"))
-    else:
-        lines = [
-            u"# Coastal / Rob Flood Inundation Summary (Bathtub Model)",
-            u"",
-            u"| Water Level (m) | Inundated Area (ha) | Mean Depth (m) | Max Depth (m) |",
-            u"| ---: | ---: | ---: | ---: |",
-        ]
-        for s in scenarios:
-            lines.append(u"| %.2f | %.2f | %.2f | %.2f |" % (s["level_m"], s["area_ha"], s["mean_depth_m"], s["max_depth_m"]))
-        with open(summary_path, "wb") as fh:
-            fh.write((u"\n".join(lines) + u"\n").encode("utf-8"))
-
-    report = {
-        "ok": True,
-        "action": "hydro_flood_inundation",
-        "dem": dem_path,
-        "out_dir": out_dir,
-        "summary": summary_path,
-        "scenarios": scenarios,
-    }
-    if as_json:
-        print(json.dumps(report, indent=2))
-    else:
-        print("OK Flood inundation (%d scenario(s)) -> %s" % (len(scenarios), out_dir))
-        for s in scenarios:
-            print("   - +%.2f m: %.2f ha (mean %.2f m, max %.2f m)" % (s["level_m"], s["area_ha"], s["mean_depth_m"], s["max_depth_m"]))
-        print("   Summary -> %s" % summary_path)
+    if not os.path.exists(out_dir):
+        os.makedirs(out_dir)
+    checkout_spatial_analyst()
+    from arcpy.sa import ExtractByMask, Raster
+    sr = getattr(arcpy.Describe(dem_path), "spatialReference", None)
+    is_projected = bool(sr and getattr(sr, "type", "") == "Projected")
+    cell_x = float(arcpy.GetRasterProperties_management(dem_path, "CELLSIZEX").getOutput(0))
+    cell_y = float(arcpy.GetRasterProperties_management(dem_path, "CELLSIZEY").getOutput(0))
+    env_keys = ("snapRaster", "extent", "outputCoordinateSystem")
+    saved_env = [getattr(arcpy.env, k, None) for k in env_keys]
+    work_dir = tempfile.mkdtemp(prefix="gk_flood_")
+    try:
+        # the sea is rasterised on the DEM's grid and coordinate system
+        arcpy.env.snapRaster, arcpy.env.extent, arcpy.env.outputCoordinateSystem = dem_path, dem_path, sr
+        dem_r = Raster(dem_path)
+        ctx = {"out_dir": out_dir, "dem_r": ExtractByMask(dem_r, aoi) if aoi else dem_r,
+               "seed": _flood_sea_seed(sea, dem_path, work_dir), "is_projected": is_projected,
+               "polygons": bool(payload.get("polygons", True)),
+               "cell_ha": (cell_x * cell_y) / 10000.0 if is_projected else None}
+        scenarios = [_flood_scenario(ctx, float(lv)) for lv in levels]
+    finally:
+        for key, value in zip(env_keys, saved_env):
+            setattr(arcpy.env, key, value)
+        shutil.rmtree(work_dir, ignore_errors=True)
+    summary_path = payload.get("table") or os.path.join(out_dir, "inundation_summary.md")
+    text = _flood_summary_text(os.path.splitext(summary_path)[1].lower(), dem_path, sea, scenarios)
+    with open(summary_path, "wb") as fh:
+        fh.write(text.encode("utf-8"))
+    _flood_print({"ok": True, "action": "hydro_flood_inundation", "dem": dem_path, "sea": sea,
+                  "method": FLOOD_METHOD, "out_dir": out_dir, "summary": summary_path,
+                  "scenarios": scenarios, "json": bool(payload.get("json"))})
     return 0
 
 
