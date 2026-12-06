@@ -130,15 +130,22 @@ def _auto_checkout_extension(tool_name):
             return
 
 
+def _long_name(lyr):
+    """Group path of a layer (Group, Sub and name joined by backslashes); its name where there is none."""
+    return getattr(lyr, "longName", None) or lyr.name
+
+
 def _find_layer(mxd, df, name):
-    target = name.lower()
-    for lyr in arcpy.mapping.ListLayers(mxd, "", df):
-        if lyr.name.lower() == target or lyr.longName.lower() == target:
-            return lyr
-    for lyr in arcpy.mapping.ListLayers(mxd, "", df):
-        if target in lyr.name.lower():
-            return lyr
-    return None
+    """Exact match only; a near miss is never used but named in the error (audit T8)."""
+    lyr = _find_layer_exact(mxd, df, name)
+    if lyr is None and (name or "").strip():
+        want = name.strip().lower()
+        near = [_long_name(l).replace("\\", "/") for l in arcpy.mapping.ListLayers(mxd, "", df)
+                if want in l.name.lower()][:5]
+        if near:
+            raise ValueError("Layer not found: '%s' (exact name needed). Did you mean: %s?" % (
+                name, ", ".join(near)))
+    return lyr
 
 
 _NO_GROUP_HINT = (
@@ -157,11 +164,17 @@ def _find_group_layer(mxd, df, path):
 
 
 def _find_layer_exact(mxd, df, name):
-    target = (name or "").strip().lower()
-    for lyr in arcpy.mapping.ListLayers(mxd, "", df):
-        if lyr.name.lower() == target or lyr.longName.lower() == target:
-            return lyr
-    return None
+    """The one layer named `name` (case ignored) or at group path 'Group/Sub/layer' (/ or \\).
+    Two layers that both match are refused rather than the first one used (audit T8)."""
+    target = "\\".join(p.strip() for p in re.split(r"[\\/]", name or "") if p.strip()).lower()
+    if not target:
+        return None
+    hits = [l for l in arcpy.mapping.ListLayers(mxd, "", df)
+            if _long_name(l).lower() == target or l.name.lower() == target]
+    if len(hits) > 1:
+        raise ValueError("%d layers are named '%s': give the group path, one of: %s" % (
+            len(hits), name, ", ".join(_long_name(l).replace("\\", "/") for l in hits)))
+    return hits[0] if hits else None
 
 
 def _move_into_group(df, lyr, grp):
@@ -292,7 +305,8 @@ def _handle_command_on_ui_thread(req):
             grp = _find_group_layer(mxd, df, group_path)
             if grp is None:
                 return {"ok": False, "error": _NO_GROUP_HINT % group_path}
-            gpos = "TOP" if (req.get("position") or "").lower() == "top" else "BOTTOM"
+            # audit T7: on top of the group, as add-manifest does
+            gpos = "BOTTOM" if (req.get("position") or "").lower() == "bottom" else "TOP"
             arcpy.mapping.AddLayerToGroup(df, grp, lyr, gpos)
             _force_refresh()
             return {"ok": True, "added": lyr.name, "group": grp.longName, "path": path}
@@ -306,21 +320,17 @@ def _handle_command_on_ui_thread(req):
         grp = _find_group_layer(mxd, df, group_path)
         if grp is None:
             return {"ok": False, "error": _NO_GROUP_HINT % group_path}
+        # audit T9: every name is resolved before anything changes
+        layers = [(n, _find_layer_exact(mxd, df, n)) for n in req.get("layers") or []]
+        missing = [n for n, lyr in layers if lyr is None]
+        if missing:
+            return {"ok": False, "moved": [], "not_found": missing, "error": (
+                "Layer(s) not found (exact TOC name needed): %s; nothing was changed." % ", ".join(missing))}
         if req.get("visible") is not None:
             grp.visible = bool(req["visible"])
-        moved, missing = [], []
-        for name in req.get("layers") or []:
-            lyr = _find_layer_exact(mxd, df, name)
-            if lyr is None:
-                missing.append(name)
-                continue
-            moved.append(_move_into_group(df, lyr, grp))
+        moved = [_move_into_group(df, lyr, grp) for _, lyr in layers]
         _force_refresh()
-        resp = {"ok": not missing, "group": grp.longName, "moved": moved, "not_found": missing}
-        if missing:
-            resp["error"] = "Layer(s) not found (exact TOC name needed): %s; moved: %s" % (
-                ", ".join(missing), ", ".join(moved) or "none")
-        return resp
+        return {"ok": True, "group": grp.longName, "moved": moved, "not_found": []}
 
     if action == "remove_layer":
         name = req.get("layer", "")
