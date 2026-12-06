@@ -2338,6 +2338,35 @@ def check_usle_ls_flow_golden():
     print("[OK] USLE LS flow (Moore & Burch, Desmet & Govers) golden and Rust parity values passed")
 
 
+def check_model_validate_runner_helpers():
+    """PR 1b: pure helpers of model_validate_tabulate (class text, cell lookup, raster keys)."""
+    rel = "scripts/arcpy_runner.py"
+    tree = ast.parse(open(os.path.join(ROOT, rel), "r", encoding="utf-8").read())
+    names = ("_mv_text", "_mv_cell", "_mv_raster_key")
+    keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    assert len(keep) == len(names), [n.name for n in keep]
+    ns = {"math": __import__("math")}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+    assert ns["_mv_text"](3.0) == "3" and ns["_mv_text"](" Tinggi ") == "Tinggi"
+    assert ns["_mv_text"](2.5) == "2.5" and ns["_mv_text"](None) == ""
+    g = {"xmin": 0.0, "ymax": 100.0, "cw": 10.0, "ch": 10.0, "nrows": 10, "ncols": 10}
+    assert ns["_mv_cell"](g, 5.0, 95.0) == (0, 0)
+    assert ns["_mv_cell"](g, 99.9, 0.1) == (9, 9)
+    assert ns["_mv_cell"](g, 100.0, 50.0) is None and ns["_mv_cell"](g, -0.1, 50.0) is None
+    assert ns["_mv_raster_key"](None)(3) == "3"
+    key = ns["_mv_raster_key"]({1: "Rendah", 2: ""})
+    assert key(1) == "Rendah"
+    try:
+        key(2)
+        raise AssertionError("a cell value without class text must be refused")
+    except ValueError as exc:
+        assert "no text" in str(exc)
+    src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+    assert '"model_validate_tabulate": cmd_model_validate_tabulate' in src
+    assert '"hsg", "inventory")' in src, "GeoJSON inventory must be staged"
+    print("[OK] model validate runner helpers (class text, cell lookup, raster keys, staging)")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -2370,4 +2399,5 @@ if __name__ == "__main__":
     check_bridge_fingerprint()
     check_release_notes_from_changelog()
     check_usle_ls_flow_golden()
+    check_model_validate_runner_helpers()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

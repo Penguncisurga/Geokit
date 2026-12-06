@@ -24,6 +24,8 @@ pub mod map;
 pub mod mcp;
 pub mod model;
 pub mod model_validate;
+pub mod model_validate_pro;
+pub mod model_validate_report;
 pub mod organize;
 pub mod pipeline;
 pub mod pipeline_export;

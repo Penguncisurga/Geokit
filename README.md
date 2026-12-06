@@ -414,6 +414,7 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   # Native Rust AHP weighting (Saaty CR < 0.10), Scientific Accuracy, GAP/EUDR, Change Detection & Drone Survey
   geokit model ahp --criteria "Slope,Rainfall,Soil" --pairs "Slope:Rainfall=2,Slope:Soil=4,Rainfall:Soil=2" --strict
   geokit model validate ./bahaya.shp --class-field KELAS --class-order Low,Medium,High --inventory ./landslides.shp --expect high --inventory-use none --out ./validation
+  geokit model validate ./hazard_class.tif --class-order 1,2,3 --inventory ./landslide_polygons.shp --inventory-where "ZONE = 'source'" --aoi ./aoi.shp --score ./susceptibility.tif --expect high --inventory-use none --out ./validation   # ArcGIS Pro
   geokit agri eudr-check ./kebun.shp --exclude ./gambut.shp --peat-depth-field DEPTH_M --out ./eudr_out --strict
   geokit agri population ./kebun.shp --commodity sawit --exclude ./sungai.shp --buffer-preset sungai-besar --reserve-pct 10 --out ./populasi.md
   geokit agri slope-guide ./lereng.shp --slope-field LERENG_PCT --out ./konservasi_lereng.md

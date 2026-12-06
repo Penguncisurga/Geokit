@@ -363,7 +363,7 @@ fn real_main() -> Result<()> {
             commands::pipeline::run(command, effective_propy, &cfg, effective_engine)
         }
         Commands::Accuracy { command } => commands::accuracy::run(command),
-        Commands::Model { command } => commands::model::run(command),
+        Commands::Model { command } => commands::model::run(command, effective_propy),
         Commands::Update {
             check,
             version,

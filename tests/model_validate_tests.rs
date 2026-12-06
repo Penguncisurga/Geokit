@@ -219,6 +219,54 @@ fn validate_counts_overlaps_apart_and_refuses_bad_input() {
     assert!(!o.status.success(), "--inventory-use is required");
 }
 
+/// Checks of the ArcGIS Pro path that run before ArcGIS starts (safe on CI).
+#[test]
+fn validate_pro_path_checks_before_arcgis() {
+    let dir = tempdir().unwrap();
+    write_inputs(dir.path());
+    let err = |o: std::process::Output| {
+        assert!(!o.status.success());
+        String::from_utf8_lossy(&o.stderr).to_string()
+    };
+    let base = ["--expect", "high", "--inventory-use", "none"];
+
+    let mut args = base.to_vec();
+    args.extend(["--inventory-mode", "area"]);
+    let e = err(run(dir.path(), &args));
+    assert!(
+        e.contains("--inventory-mode is for a polygon inventory"),
+        "{e}"
+    );
+
+    let e = err(geokit_bin()
+        .current_dir(dir.path())
+        .args(["model", "validate", "kelas.geojson"])
+        .args(["--class-order", "Rendah,Sedang,Tinggi"])
+        .args(["--inventory", "longsor.geojson"])
+        .args(base)
+        .output()
+        .unwrap());
+    assert!(e.contains("--class-field is required"), "{e}");
+
+    let mut args = base.to_vec();
+    args.extend(["--score", "tidak_ada.tif"]);
+    let e = err(run(dir.path(), &args));
+    assert!(e.contains("Input does not exist"), "{e}");
+
+    // A raster class map with an existing report: Safe Mode refuses before ArcGIS runs.
+    fs::write(dir.path().join("kelas.tif"), b"not read before the checks").unwrap();
+    fs::write(dir.path().join("hasil.md"), "old").unwrap();
+    let e = err(geokit_bin()
+        .current_dir(dir.path())
+        .args(["model", "validate", "kelas.tif"])
+        .args(["--class-order", "1,2,3", "--inventory", "longsor.geojson"])
+        .args(base)
+        .args(["--out", "hasil.md"])
+        .output()
+        .unwrap());
+    assert!(e.contains("already exists"), "{e}");
+}
+
 #[test]
 fn validate_over_mcp() {
     let dir = tempdir().unwrap();
@@ -256,4 +304,60 @@ fn validate_over_mcp() {
         4.0,
         "MCP Tinggi",
     );
+}
+
+fn mcp_call(dir: &Path, root: Option<&Path>, arguments: Value) -> Value {
+    let mut cmd = geokit_bin();
+    if let Some(r) = root {
+        cmd.env("GEOKIT_WORKSPACE_ROOT", r);
+    }
+    let mut child = cmd
+        .current_dir(dir)
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let req = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "geokit_model", "arguments": arguments } });
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{req}").unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    serde_json::from_str(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn validate_over_mcp_pro_keys() {
+    let dir = tempdir().unwrap();
+    write_inputs(dir.path());
+    let base = serde_json::json!({ "action": "validate", "input": "kelas.geojson",
+        "class_field": "KELAS", "class_order": "Rendah,Sedang,Tinggi",
+        "inventory": "longsor.geojson", "expect": "high", "inventory_use": "none" });
+
+    // inventory_mode reaches the CLI, which refuses it for points.
+    let mut a = base.clone();
+    a["inventory_mode"] = "area".into();
+    let line = mcp_call(dir.path(), None, a);
+    assert_eq!(line["result"]["isError"], true, "{line}");
+    assert!(
+        line.to_string()
+            .contains("--inventory-mode is for a polygon inventory"),
+        "{line}"
+    );
+
+    // score is a path for geokit_model and stays inside GEOKIT_WORKSPACE_ROOT.
+    let root = dir.path().join("kerja");
+    fs::create_dir_all(&root).unwrap();
+    let mut a = base.clone();
+    a["score"] = dir.path().join("skor.tif").display().to_string().into();
+    let line = mcp_call(dir.path(), Some(&root), a);
+    assert_eq!(line["result"]["isError"], true, "{line}");
+    assert!(line.to_string().contains("GEOKIT_WORKSPACE_ROOT"), "{line}");
 }
