@@ -876,15 +876,19 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_model",
-            "description": "Spatial modeling & multi-criteria decision analysis (100% Native Rust): compute AHP (Analytical Hierarchy Process) eigenvector/geometric priority weights, principal eigenvalue lambda_max, CI, Saaty RI, and Consistency Ratio (CR < 0.10), with ready-to-run raster weighted-sum and gp calc-field snippets. validate: class map (polygons) against event points: ratio of effectiveness per class (= frequency ratio), cumulative prediction- or success-rate curve and its area (Chung & Fabbri 2003; Lee & Pradhan 2007).",
+            "description": "Spatial modeling & multi-criteria decision analysis (100% Native Rust): compute AHP (Analytical Hierarchy Process) eigenvector/geometric priority weights, principal eigenvalue lambda_max, CI, Saaty RI, and Consistency Ratio (CR < 0.10), with ready-to-run raster weighted-sum and gp calc-field snippets. validate: class map against an event inventory: ratio of effectiveness per class (= frequency ratio), cumulative prediction- or success-rate curve and its area (Chung & Fabbri 2003; Lee & Pradhan 2007). Polygon class map + event points run natively; a raster class map, polygon inventory, aoi, score or inventory_where needs ArcGIS Pro. Read-only unless out is given.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["ahp", "validate"] },
-                    "input": { "type": "string", "description": "validate: class map polygons .shp/.geojson in a projected metric CRS" },
-                    "class_field": { "type": "string", "description": "validate: field holding the class name" },
+                    "input": { "type": "string", "description": "validate: class map: polygons .shp/.geojson, or an integer class raster (ArcGIS Pro), in a projected metric CRS" },
+                    "class_field": { "type": "string", "description": "validate: field holding the class name (required for polygons; for a raster, a text field of its attribute table, otherwise the cell value is the class)" },
                     "class_order": { "type": "string", "description": "validate: comma-separated classes from lowest to highest, e.g. 'Rendah,Sedang,Tinggi'" },
-                    "inventory": { "type": "string", "description": "validate: event points .shp/.geojson in the same CRS as input" },
+                    "inventory": { "type": "string", "description": "validate: events: points or polygons .shp/.geojson in the same CRS as input" },
+                    "inventory_where": { "type": "string", "description": "validate: optional SQL filter on the inventory, e.g. the source zone of landslide polygons (ArcGIS Pro)" },
+                    "inventory_mode": { "type": "string", "enum": ["area", "centroid"], "description": "validate: polygon inventory: event area per class (default) or one event per centroid" },
+                    "score": { "type": "string", "description": "validate: optional continuous score raster; adds a curve ranking every cell by score (ArcGIS Pro)" },
+                    "aoi": { "type": "string", "description": "validate: optional study-area polygon; areas and events are counted inside it only (ArcGIS Pro)" },
                     "expect": { "type": "string", "enum": ["high", "low"], "description": "validate: which end of class_order should hold the events" },
                     "inventory_use": { "type": "string", "enum": ["none", "fitted"], "description": "validate: 'none' = events not used to build the map (prediction-rate), 'fitted' = events used (success-rate)" },
                     "id_field": { "type": "string", "description": "validate: optional event id field for the outside/overlap lists" },
@@ -1099,6 +1103,13 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "catchment",
         "inventory",
     ];
+    // model validate: "score" is a raster path here (elsewhere it is a field name).
+    if tool_name == "geokit_model" {
+        if let Some(p) = str_arg(args, "score") {
+            crate::gis::validate_within_workspace_root(std::path::Path::new(p))
+                .map_err(|e| e.to_string())?;
+        }
+    }
     // usle factors: a string that is not a number is a raster or polygon path.
     if tool_name == "geokit_hydro" {
         for k in USLE_FACTOR_KEYS.iter().copied().chain(["ls"]) {
@@ -2741,14 +2752,13 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     }
                 }
                 "validate" => {
-                    let (Some(input), Some(class_field), Some(order), Some(inventory)) = (
+                    let (Some(input), Some(order), Some(inventory)) = (
                         str_arg(args, "input"),
-                        str_arg(args, "class_field"),
                         str_arg(args, "class_order"),
                         str_arg(args, "inventory"),
                     ) else {
                         return (
-                            "Missing required arguments for validate: input, class_field, class_order, inventory, expect, inventory_use".into(),
+                            "Missing required arguments for validate: input, class_order, inventory, expect, inventory_use".into(),
                             true,
                         );
                     };
@@ -2762,8 +2772,6 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     };
                     cli_args.extend([
                         input.into(),
-                        "--class-field".into(),
-                        class_field.into(),
                         "--class-order".into(),
                         order.into(),
                         "--inventory".into(),
@@ -2773,7 +2781,15 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                         "--inventory-use".into(),
                         used.into(),
                     ]);
-                    for key in ["id_field", "out"] {
+                    for key in [
+                        "class_field",
+                        "id_field",
+                        "out",
+                        "inventory_where",
+                        "inventory_mode",
+                        "aoi",
+                        "score",
+                    ] {
                         if let Some(v) = str_arg(args, key) {
                             cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
                         }

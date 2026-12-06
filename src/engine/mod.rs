@@ -85,6 +85,8 @@ fn enrich_payload<T: Serialize>(payload: &T) -> Result<Value> {
                 "points",
                 "raster",
                 "reference",
+                "inventory",
+                "score",
                 "band_a",
                 "band_b",
                 "gcp",

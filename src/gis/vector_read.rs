@@ -58,6 +58,22 @@ pub fn read_points_projected(path: &Path) -> Result<(Vec<PointFeature>, MetricCr
     }
 }
 
+/// True when a `.shp` / `.geojson` holds points (shape type 1, 11, 21 or GeoJSON Point), false
+/// for any other geometry; the first non-null GeoJSON geometry decides.
+pub fn is_point_layer(path: &Path) -> Result<bool> {
+    if lower_ext(path) == "shp" {
+        let shp = fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+        if shp.len() < 100 {
+            bail!("Invalid shapefile: {}", path.display());
+        }
+        return Ok([1, 11, 21].contains(&read_i32(&shp, 32)));
+    }
+    let doc = read_geojson_doc(path)?;
+    let feats = geojson_features(path, &doc)?;
+    let first = feats.iter().find_map(|f| f["geometry"]["type"].as_str());
+    Ok(first == Some("Point"))
+}
+
 /// Point records (shape types 1, 11, 21) of a `.shp`; deleted dBASE records are skipped.
 fn read_shp_points(path: &Path) -> Result<Vec<PointFeature>> {
     let shp = fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;

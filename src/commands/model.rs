@@ -60,7 +60,7 @@ pub enum ModelCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Validate a class map (polygons) against event points: ratio of effectiveness per class (= frequency ratio), cumulative prediction- or success-rate curve and its area (Chung & Fabbri 2003; Lee & Pradhan 2007). Native, no ArcGIS
+    /// Validate a class map against an event inventory: ratio of effectiveness per class (= frequency ratio), cumulative prediction- or success-rate curve and its area (Chung & Fabbri 2003; Lee & Pradhan 2007). Polygon class map + event points run natively; raster class maps, polygon inventories, --aoi, --score and --inventory-where need ArcGIS Pro
     Validate(Box<super::model_validate::ValidateArgs>),
 }
 
@@ -656,9 +656,9 @@ fn render_csv(res: &AhpResult) -> String {
     csv
 }
 
-pub fn run(cmd: ModelCommand) -> Result<()> {
+pub fn run(cmd: ModelCommand, propy: Option<&std::path::Path>) -> Result<()> {
     match cmd {
-        ModelCommand::Validate(args) => super::model_validate::run(*args),
+        ModelCommand::Validate(args) => super::model_validate::run(*args, propy),
         ModelCommand::Ahp {
             criteria,
             pairs,
