@@ -4,6 +4,11 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **MUSLE Sediment Yield per Storm (`geokit hydro musle`)**: Sediment yield of a catchment for each storm event by MUSLE (Williams 1975, USDA ARS-S-40, Eq. 4), natively. The SI form Y [t] = 11.8 x (V [m3] x qp [m3/s])^0.56 x K x LS x C x P, with V = 10 x Q [mm] x A [ha], is Williams' 95 (US units) converted and matches SWAT (Neitsch et al. 2011, Eq. 4:1.1.1) and the SWAT+ code; the report notes that the SWAT 2009 text leaves out the factor 10 (which would make the result 3.63 times too small). The coefficient holds for K in US customary units only, so `--k-unit us|si` is required (si is divided by 0.1317). Events come from a CSV (`--col-id`, `--col-q`, `--col-qp`; ',' or ';') or from `--q-mm` and `--qp` for one event; Q can come from `geokit hydro cn`, qp is given by the user (GeoKit does not estimate it in this command). `--area-ha`, `--ls`, `--c` and `--p` describe the catchment; C and P must be in (0, 1]. An event with runoff but no peak, or the other way round, is refused. A catchment outside the size of Williams' calibration data (about 1.2-1773 ha) is reported with a warning. Reports: `--out` folder (`musle.csv`, `.md`, `.json`) or one file, under Safe Mode. MCP: `geokit_hydro` action `musle`.
+
 ## [3.3.0] - 2026-12-07
 
 ### Added
