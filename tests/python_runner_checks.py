@@ -2482,8 +2482,13 @@ def check_insar_runner_helpers():
 
 def check_model_overlay_runner_helpers():
     """PR 2a: numpy rules of model_overlay_compute, pinned to the same golden values as the Rust
-    tests in src/commands/model_overlay.rs (ranges, top range inclusive, rounding, classes)."""
-    import numpy as np
+    tests in src/commands/model_overlay.rs (ranges, top range inclusive, rounding, classes).
+    Needs numpy (ArcGIS Pro Python); skipped without it."""
+    try:
+        import numpy as np
+    except ImportError:
+        print("[SKIP] model overlay runner rules: numpy not installed")
+        return
     rel = "scripts/arcpy_runner.py"
     src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
     tree = ast.parse(src)
