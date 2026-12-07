@@ -593,7 +593,15 @@ pub fn run(args: OverlayArgs, propy: Option<&Path>) -> Result<()> {
         .with_context(|| format!("Cannot read config {}", args.config.display()))?;
     let base = args.config.parent().unwrap_or(Path::new("."));
     let plan = parse_plan(&text, base)?;
-    let inputs = check_inputs(&plan, &args)?;
+    let payload = run_plan(&plan, &args, propy)?;
+    let targets = super::model_overlay_report::targets(&args.out);
+    super::model_overlay_report::print(&payload, &targets, args.json)
+}
+
+/// Runs a checked plan on ArcGIS Pro and writes its rasters and reports to `args.out`; returns
+/// the report payload. `geokit hazard landslide` runs one plan per aspect through it.
+pub fn run_plan(plan: &Plan, args: &OverlayArgs, propy: Option<&Path>) -> Result<Value> {
+    let inputs = check_inputs(plan, args)?;
     let input_refs: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
     let overwrite = crate::engine::overwrite_enabled();
     let targets = super::model_overlay_report::targets(&args.out);
@@ -610,10 +618,10 @@ pub fn run(args: OverlayArgs, propy: Option<&Path>) -> Result<()> {
     }
     crate::engine::run_arcpy_job(
         propy,
-        &compute_payload(&plan, &args, work.path(), &result_json),
+        &compute_payload(plan, args, work.path(), &result_json),
     )?;
     let res = super::model_overlay_report::read_result(&result_json)?;
-    super::model_overlay_report::check_result(&plan, &res)?;
+    super::model_overlay_report::check_result(plan, &res)?;
     let labels: Vec<Value> = plan
         .classes
         .iter()
@@ -635,9 +643,9 @@ pub fn run(args: OverlayArgs, propy: Option<&Path>) -> Result<()> {
             "inputs": inputs.iter().map(|p| crate::engine::abs_string(p)).collect::<Vec<_>>(),
         }),
     )?;
-    let payload = super::model_overlay_report::build_payload(&plan, &args, &res, &targets);
+    let payload = super::model_overlay_report::build_payload(plan, args, &res, &targets);
     super::model_overlay_report::write(&targets, &payload)?;
-    super::model_overlay_report::print(&payload, &targets, args.json)
+    Ok(payload)
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ pub mod dsas_stats;
 pub mod fetch;
 pub mod fetch_stac;
 pub mod gp;
+pub mod hazard;
 pub mod hydro;
 pub mod init;
 pub mod insar;
