@@ -10,6 +10,8 @@ pub mod curve_number_report;
 pub mod daemon;
 pub mod db;
 pub mod db_conn;
+pub mod design_storm;
+pub mod design_storm_cli;
 pub mod doctor;
 pub mod dsas_stats;
 pub mod fetch;
