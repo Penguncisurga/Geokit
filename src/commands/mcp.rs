@@ -398,6 +398,8 @@ fn tool_definitions() -> Value {
                     "engine": { "type": "string", "enum": ["auto", "arcgis", "arcmap", "gdal"] },
                     "zones": { "type": "string", "description": "Zone polygon path (for zonal-stats)" },
                     "zone_field": { "type": "string", "description": "Zone field name (for zonal-stats)" },
+                    "coverage": { "type": "boolean", "description": "Add ZONE_CELLS and COVER_PCT, the share of each zone's cells holding a value (for zonal-stats, ArcGIS Pro)" },
+                    "percentiles": { "type": "string", "description": "Comma-separated percentiles 0-100 added as PCT<n> columns, e.g. '5,50,95' (for zonal-stats, ArcGIS Pro)" },
                     "rules": { "type": "string", "description": "Reclassify remap string e.g. '<=8:1;8-15:2;>15:3' (for reclass)" },
                     "smooth": { "type": "boolean", "description": "Apply MajorityFilter smoothing (for reclass or weighted-sum)" },
                     "classes": { "type": "integer", "description": "Optional number of classes (for weighted-sum or index)" },
@@ -434,6 +436,29 @@ fn tool_definitions() -> Value {
                     "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
                 },
                 "required": ["action", "out"]
+            }
+        },
+        {
+            "name": "geokit_insar",
+            "description": "InSAR post-processing on ArcGIS Pro. los-to-vertical: vertical = sign x scale x LOS / cos(incidence), positive up, on the LOS grid; los_positive (toward|away) is required because products differ; incidence from a degree raster, one angle (incidence_deg) or a HyP3 lv_theta raster (radians from horizontal); assumes vertical-only motion. validate-points: median of a window of cells around each reference point (GNSS, levelling, published rates) beside its reference value -> CSV, with bias, MAE, RMSE and Pearson r of raster - reference.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["los-to-vertical", "validate-points"] },
+                    "input": { "type": "string", "description": "LOS raster (los-to-vertical) or raster to check (validate-points)" },
+                    "out": { "type": "string", "description": "Output .tif (los-to-vertical) or .csv (validate-points)" },
+                    "los_positive": { "type": "string", "enum": ["toward", "away"], "description": "los-to-vertical: input sign convention, toward = motion toward the satellite is positive (MintPy, HyP3 los_disp)" },
+                    "incidence": { "type": "string", "description": "los-to-vertical: incidence angle raster in degrees" },
+                    "incidence_deg": { "type": "number", "description": "los-to-vertical: one incidence angle in degrees for the scene" },
+                    "lv_theta": { "type": "string", "description": "los-to-vertical: HyP3 lv_theta raster (radians from horizontal)" },
+                    "scale": { "type": "number", "description": "los-to-vertical: multiply the result, e.g. 1000 for m to mm (default 1)" },
+                    "points": { "type": "string", "description": "validate-points: reference points .shp or feature class" },
+                    "ref_field": { "type": "string", "description": "validate-points: numeric field with the reference value in the raster's unit and sign" },
+                    "id_field": { "type": "string", "description": "validate-points: optional point name field" },
+                    "window": { "type": "integer", "description": "validate-points: odd window size in cells (default 3)" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
+                },
+                "required": ["action", "input", "out"]
             }
         },
         {
@@ -1102,6 +1127,8 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "stations",
         "catchment",
         "inventory",
+        "incidence",
+        "lv_theta",
     ];
     // model validate: "score" is a raster path here (elsewhere it is a field name).
     if tool_name == "geokit_model" {
@@ -1682,6 +1709,40 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 cli_args.extend(["--out".into(), out.into()]);
             }
         }
+        "geokit_insar" => {
+            let (Some(action), Some(input), Some(out)) = (
+                str_arg(args, "action"),
+                str_arg(args, "input"),
+                str_arg(args, "out"),
+            ) else {
+                return (
+                    "Missing required arguments: action, input, out".into(),
+                    true,
+                );
+            };
+            cli_args.extend(["insar".into(), action.into(), input.into(), "--json".into()]);
+            cli_args.extend(["--out".into(), out.into()]);
+            for (key, flag) in [
+                ("los_positive", "--los-positive"),
+                ("incidence", "--incidence"),
+                ("lv_theta", "--lv-theta"),
+                ("points", "--points"),
+                ("ref_field", "--ref-field"),
+                ("id_field", "--id-field"),
+            ] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([flag.into(), v.into()]);
+                }
+            }
+            for (key, flag) in [("incidence_deg", "--incidence-deg"), ("scale", "--scale")] {
+                if let Some(v) = args.get(key).and_then(|v| v.as_f64()) {
+                    cli_args.extend([flag.into(), v.to_string()]);
+                }
+            }
+            if let Some(w) = args.get("window").and_then(|v| v.as_u64()) {
+                cli_args.extend(["--window".into(), w.to_string()]);
+            }
+        }
         "geokit_raster" => {
             let (Some(action), Some(out)) = (str_arg(args, "action"), str_arg(args, "out")) else {
                 return ("Missing required arguments: action, out".into(), true);
@@ -1704,6 +1765,12 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(zf) = str_arg(args, "zone_field") {
                 cli_args.extend(["--zone-field".into(), zf.into()]);
+            }
+            if bool_arg(args, "coverage") {
+                cli_args.push("--coverage".into());
+            }
+            if let Some(p) = str_arg(args, "percentiles") {
+                cli_args.extend(["--percentiles".into(), p.into()]);
             }
             if let Some(r) = str_arg(args, "rules") {
                 cli_args.extend(["--rules".into(), r.into()]);

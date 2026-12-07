@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import statistics
 import sys
 
 try:
@@ -851,16 +852,50 @@ def cmd_raster_zonal_stats(payload):
     out_path = payload["out"]
     parent = os.path.dirname(out_path) or "."
     os.makedirs(parent, exist_ok=True)
+    percentiles = payload.get("percentiles") or []
+    coverage = bool(payload.get("coverage"))
+    extra = {"percentile_values": [float(p) for p in percentiles]} if percentiles else {}
 
-    if out_path.lower().endswith(".csv"):
+    if out_path.lower().endswith(".csv") or coverage:
         tmp_tbl = os.path.join(arcpy.env.scratchGDB, "geokit_zonal_tmp")
-        sa.ZonalStatisticsAsTable(zones, zone_field, raster, tmp_tbl, "DATA", "ALL")
+        sa.ZonalStatisticsAsTable(zones, zone_field, raster, tmp_tbl, "DATA", "ALL", **extra)
+        if coverage:
+            _add_zone_coverage(tmp_tbl, zones, zone_field, raster)
         arcpy.conversion.TableToTable(tmp_tbl, parent, os.path.basename(out_path))
         arcpy.management.Delete(tmp_tbl)
     else:
-        sa.ZonalStatisticsAsTable(zones, zone_field, raster, out_path, "DATA", "ALL")
+        sa.ZonalStatisticsAsTable(zones, zone_field, raster, out_path, "DATA", "ALL", **extra)
     print(f"OK Zonal statistics saved -> {out_path}")
     return 0
+
+
+def _coverage_pct(valid, total):
+    """Share of a zone's cells that hold a value, in percent (None for a zone with no cell)."""
+    if not total:
+        return None
+    return 100.0 * float(valid) / float(total)
+
+
+def _add_zone_coverage(table, zones, zone_field, raster):
+    """Adds ZONE_CELLS (cells of the zone on the value raster's grid, NoData or not) and
+    COVER_PCT (COUNT / ZONE_CELLS x 100) to a ZonalStatisticsAsTable table."""
+    from arcpy import sa
+
+    sr = arcpy.Describe(raster).spatialReference
+    cell = float(arcpy.Describe(raster).meanCellWidth)
+    totals_tbl = os.path.join(arcpy.env.scratchGDB, "geokit_zonal_cells")
+    with arcpy.EnvManager(snapRaster=raster, cellSize=raster, extent=zones, outputCoordinateSystem=sr):
+        ones = sa.CreateConstantRaster(1, "INTEGER", cell)
+        sa.ZonalStatisticsAsTable(zones, zone_field, ones, totals_tbl, "DATA", "SUM")
+    with arcpy.da.SearchCursor(totals_tbl, [zone_field, "SUM"]) as cur:
+        totals = {z: int(s) for z, s in cur}
+    arcpy.management.Delete(totals_tbl)
+    arcpy.management.AddField(table, "ZONE_CELLS", "LONG")
+    arcpy.management.AddField(table, "COVER_PCT", "DOUBLE")
+    with arcpy.da.UpdateCursor(table, [zone_field, "COUNT", "ZONE_CELLS", "COVER_PCT"]) as cur:
+        for z, count, _, _ in cur:
+            total = totals.get(z)
+            cur.updateRow([z, count, total, _coverage_pct(count, total)])
 
 
 def cmd_hydro_delineate(payload):
@@ -4296,6 +4331,138 @@ def cmd_raster_rasterize(payload):
     return _criteria_cmd("rasterize", payload)
 
 
+def _same_crs(a, b):
+    sa_, sb = arcpy.Describe(a).spatialReference, arcpy.Describe(b).spatialReference
+    if sa_.factoryCode and sb.factoryCode:
+        return sa_.factoryCode == sb.factoryCode
+    return sa_.name == sb.name
+
+
+def _incidence_cos(spec, los):
+    """cos(incidence) as a Raster or a float, and the incidence range in degrees.
+    spec: {"deg": f} | {"raster": path} (degrees) | {"lv_theta": path} (HyP3, radians from horizontal)."""
+    from arcpy.sa import Cos, Raster, Sin
+
+    if "deg" in spec:
+        deg = float(spec["deg"])
+        return math.cos(math.radians(deg)), deg, deg
+    path = spec.get("raster") or spec.get("lv_theta")
+    if not _same_crs(path, los):
+        raise ValueError(f"{path} must be in the same CRS as {los}.")
+    arcpy.management.CalculateStatistics(path)
+    lo, hi = _props_float(path, "MINIMUM"), _props_float(path, "MAXIMUM")
+    if "raster" in spec:
+        if not (0.0 < lo and hi < 90.0):
+            raise ValueError(f"Incidence raster {path} must hold degrees between 0 and 90 (got {lo} to {hi}).")
+        return Cos(Raster(path) * (math.pi / 180.0)), lo, hi
+    if not (0.0 < lo and hi < math.pi / 2):
+        raise ValueError(
+            f"lv_theta raster {path} must hold radians between 0 and pi/2 (got {lo} to {hi}); "
+            "is it in degrees?"
+        )
+    # HyP3 lv_theta is the look-vector elevation from the horizontal: incidence = 90 deg - lv_theta.
+    return Sin(Raster(path)), 90.0 - math.degrees(hi), 90.0 - math.degrees(lo)
+
+
+def cmd_insar_los_to_vertical(payload):
+    """Vertical displacement or velocity = sign x scale x LOS / cos(incidence), on the LOS grid,
+    positive up. Assumes the motion is vertical only."""
+    checkout_spatial_analyst()
+    from arcpy.sa import Float, IsNull, Raster
+
+    los, out, work = payload["input"], payload["out"], payload["work_dir"]
+    factor = float(payload["sign"]) * float(payload["scale"])
+    try:
+        with arcpy.EnvManager(snapRaster=los, extent=los, cellSize=los,
+                              outputCoordinateSystem=arcpy.Describe(los).spatialReference):
+            cos_inc, inc_lo, inc_hi = _incidence_cos(payload["incidence"], los)
+            vert = Float(Raster(los)) * factor / cos_inc
+            tmp = os.path.join(work, "vertical.tif")
+            vert.save(tmp)
+            null_path = os.path.join(work, "null.tif")
+            IsNull(Raster(tmp)).save(null_path)
+            cells = _value_counts(null_path).get("0", 0)
+            if cells == 0:
+                raise ValueError(f"No cell of {los} got a value: check that the incidence covers it.")
+            arcpy.management.CalculateStatistics(tmp)
+            stats = {k: _props_float(tmp, p) for k, p in (("min", "MINIMUM"), ("mean", "MEAN"), ("max", "MAXIMUM"))}
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    parent = os.path.dirname(out)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    if _is_overwrite(payload) and arcpy.Exists(out):
+        arcpy.management.Delete(out)
+    with arcpy.EnvManager(compression="LZW"):
+        arcpy.management.CopyRaster(tmp, out)
+    desc = arcpy.Describe(los)
+    result = {"cells": cells, "cell_w": float(desc.meanCellWidth), "cell_h": float(desc.meanCellHeight),
+              "incidence_min_deg": inc_lo, "incidence_max_deg": inc_hi, **stats}
+    with open(payload["result_json"], "w", encoding="utf-8") as fh:
+        json.dump(result, fh)
+    print(f"OK Vertical -> {out}")
+    return 0
+
+
+def _window_stats(values, nodata):
+    """Median and count of the valid cells of a window (plain lists: NaN and nodata are invalid)."""
+    valid = [float(v) for v in values if v == v and (nodata is None or v != nodata)]
+    if not valid:
+        return None, 0
+    return statistics.median(valid), len(valid)
+
+
+def _window_bounds(row, col, half, rows, cols):
+    """Clipped [r0, r1) x [c0, c1) window around (row, col); None when the centre is off the raster."""
+    if not (0 <= row < rows and 0 <= col < cols):
+        return None
+    return max(row - half, 0), min(row + half + 1, rows), max(col - half, 0), min(col + half + 1, cols)
+
+
+def cmd_insar_validate_points(payload):
+    """Median of a window x window block of the raster around each point, beside the point's
+    reference value; result_json gets one row per point (metrics are computed by GeoKit)."""
+    raster, points = payload["input"], payload["points"]
+    ref_field, id_field, window = payload["ref_field"], payload.get("id_field"), int(payload["window"])
+    desc = arcpy.Describe(raster)
+    sr = desc.spatialReference
+    ext, cw, ch = desc.extent, float(desc.meanCellWidth), float(desc.meanCellHeight)
+    rows, cols = int(desc.height), int(desc.width)
+    is_float = str(arcpy.Raster(raster).pixelType).startswith("F")
+    nodata = None if is_float else getattr(arcpy.Raster(raster), "noDataValue", None)
+    try:
+        fields = ["SHAPE@", _numeric_field(points, ref_field, "the reference value")]
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if id_field:
+        fields.append(id_field)
+    half, out_rows = window // 2, []
+    with arcpy.da.SearchCursor(points, fields) as cur:
+        for i, rec in enumerate(cur, start=1):
+            shape, ref = rec[0], rec[1]
+            if shape is None:
+                continue
+            pt = shape.projectAs(sr).firstPoint
+            row, col = int((ext.YMax - pt.Y) // ch), int((pt.X - ext.XMin) // cw)
+            bounds = _window_bounds(row, col, half, rows, cols)
+            value, n = None, 0
+            if bounds:
+                r0, r1, c0, c1 = bounds
+                corner = arcpy.Point(ext.XMin + c0 * cw, ext.YMax - r1 * ch)
+                kw = {"nodata_to_value": float("nan")} if is_float else {}
+                block = arcpy.RasterToNumPyArray(raster, corner, c1 - c0, r1 - r0, **kw).tolist()
+                value, n = _window_stats([v for line in block for v in line], nodata)
+            out_rows.append({"id": str(rec[2]) if id_field else str(i), "x": pt.X, "y": pt.Y,
+                             "reference": None if ref is None else float(ref), "raster": value,
+                             "valid_cells": n})
+    with open(payload["result_json"], "w", encoding="utf-8") as fh:
+        json.dump({"crs_label": sr.name, "window_cells": window * window, "rows": out_rows}, fh)
+    print(f"OK {len(out_rows)} points sampled")
+    return 0
+
+
 def cmd_hydro_usle_write(payload):
     """hydro usle raster mode, step 2: copy the checked work rasters to their targets (LZW)."""
     pairs = payload["rasters"]
@@ -5276,6 +5443,8 @@ HANDLERS = {
     "raster_distance": cmd_raster_distance,
     "raster_density": cmd_raster_density,
     "raster_rasterize": cmd_raster_rasterize,
+    "insar_los_to_vertical": cmd_insar_los_to_vertical,
+    "insar_validate_points": cmd_insar_validate_points,
     "raster_align": cmd_raster_align,
     "raster_extract_points": cmd_raster_extract_points,
     "raster_morphometry": cmd_raster_morphometry,
@@ -5308,6 +5477,7 @@ PROVENANCE_ACTIONS = {
     "raster_distance",
     "raster_density",
     "raster_rasterize",
+    "insar_los_to_vertical",
     "raster_align",
     "raster_morphometry",
     "raster_georef",

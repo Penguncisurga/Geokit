@@ -15,6 +15,7 @@ use commands::db::DbCommand;
 use commands::fetch::FetchCommand;
 use commands::gp::GpCommand;
 use commands::hydro::HydroCommand;
+use commands::insar::InsarCommand;
 use commands::layout::LayoutCommand;
 use commands::live::LiveCommand;
 use commands::map::MapCommand;
@@ -139,6 +140,11 @@ enum Commands {
     Raster {
         #[command(subcommand)]
         command: RasterCommand,
+    },
+    /// InSAR post-processing on ArcGIS Pro: LOS to vertical, validation against reference points
+    Insar {
+        #[command(subcommand)]
+        command: InsarCommand,
     },
     /// Automated hydrology & watershed (DAS) delineation pipelines from DEM (ArcGIS Spatial Analyst)
     Hydro {
@@ -353,6 +359,9 @@ fn real_main() -> Result<()> {
         }
         Commands::Raster { command } => {
             commands::raster::run(command, effective_propy, &cfg, effective_engine)
+        }
+        Commands::Insar { command } => {
+            commands::insar::run(command, effective_propy, &cfg, effective_engine)
         }
         Commands::Hydro { command } => {
             commands::hydro::run(command, effective_propy, &cfg, effective_engine)

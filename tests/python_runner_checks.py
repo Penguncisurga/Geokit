@@ -2456,6 +2456,30 @@ def check_model_validate_runner_helpers():
     print("[OK] model validate runner helpers (class text, cell lookup, raster keys, staging)")
 
 
+def check_insar_runner_helpers():
+    """insar validate-points window helpers and the zonal-stats coverage share."""
+    rel = "scripts/arcpy_runner.py"
+    src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+    tree = ast.parse(src)
+    names = ("_window_stats", "_window_bounds", "_coverage_pct")
+    keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    assert len(keep) == len(names), [n.name for n in keep]
+    ns = {"statistics": __import__("statistics")}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+    nan = float("nan")
+    assert ns["_window_stats"]([1.0, nan, 3.0, 10.0], None) == (3.0, 3)
+    assert ns["_window_stats"]([-9999, 4, 6], -9999) == (5.0, 2)
+    assert ns["_window_stats"]([nan, nan], None) == (None, 0)
+    assert ns["_window_bounds"](0, 0, 1, 10, 10) == (0, 2, 0, 2)
+    assert ns["_window_bounds"](5, 9, 1, 10, 10) == (4, 7, 8, 10)
+    assert ns["_window_bounds"](-1, 3, 1, 10, 10) is None
+    assert ns["_window_bounds"](3, 10, 1, 10, 10) is None
+    assert ns["_coverage_pct"](45, 100) == 45.0 and ns["_coverage_pct"](0, None) is None
+    assert '"insar_los_to_vertical": cmd_insar_los_to_vertical' in src
+    assert '"insar_validate_points": cmd_insar_validate_points' in src
+    print("[OK] insar runner helpers (window median, window bounds, coverage share)")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -2490,4 +2514,5 @@ if __name__ == "__main__":
     check_release_notes_from_changelog()
     check_usle_ls_flow_golden()
     check_model_validate_runner_helpers()
+    check_insar_runner_helpers()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")
