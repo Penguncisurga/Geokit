@@ -165,15 +165,34 @@ def _find_group_layer(mxd, df, path):
 
 def _find_layer_exact(mxd, df, name):
     """The one layer named `name` (case ignored) or at group path 'Group/Sub/layer' (/ or \\).
-    Two layers that both match are refused rather than the first one used (audit T8)."""
-    target = "\\".join(p.strip() for p in re.split(r"[\\/]", name or "") if p.strip()).lower()
-    if not target:
+    Matches full layer name first before splitting on '/' as a group separator (audit T13),
+    and refuses when multiple layers or both interpretations match different layers (audit T8)."""
+    raw = (name or "").strip().lower()
+    if not raw:
         return None
-    hits = [l for l in arcpy.mapping.ListLayers(mxd, "", df)
-            if _long_name(l).lower() == target or l.name.lower() == target]
+    all_layers = arcpy.mapping.ListLayers(mxd, "", df)
+    direct_hits = [
+        l for l in all_layers
+        if (l.name or "").strip().lower() == raw or _long_name(l).strip().lower() == raw
+    ]
+    target = "\\".join(p.strip() for p in re.split(r"[\\/]", name or "") if p.strip()).lower()
+    group_hits = [
+        l for l in all_layers
+        if (target and _long_name(l).lower() == target)
+        or _long_name(l).replace("\\", "/").lower() == raw
+    ]
+    seen = set()
+    hits = []
+    for lyr in direct_hits + group_hits:
+        if id(lyr) not in seen:
+            seen.add(id(lyr))
+            hits.append(lyr)
     if len(hits) > 1:
-        raise ValueError("%d layers are named '%s': give the group path, one of: %s" % (
-            len(hits), name, ", ".join(_long_name(l).replace("\\", "/") for l in hits)))
+        labels = [_long_name(l).replace("\\", "/") for l in hits]
+        if len(set(labels)) < len(hits):
+            labels = [_long_name(l) for l in hits]
+        raise ValueError("%d layers match '%s': give the group path, one of: %s" % (
+            len(hits), name, ", ".join(labels)))
     return hits[0] if hits else None
 
 
@@ -282,6 +301,10 @@ def _handle_command_on_ui_thread(req):
 
     if action == "add_layer":
         path = req.get("path", "")
+        if re.match(r"^.*\.gpkg(?:[\\/].+)?$", (path or "").strip(), re.IGNORECASE):
+            return {"ok": False, "error": (
+                "ArcMap cannot add a GeoPackage (.gpkg) layer directly: '%s'. Convert it first to "
+                ".shp or a file geodatabase (for example with 'geokit gp convert'), or open in ArcGIS Pro." % path)}
         if not path or not os.path.exists(path):
             return {"ok": False, "error": "Dataset path not found: %s" % path}
         ext = os.path.splitext(path)[1].lower()
@@ -417,6 +440,14 @@ def _handle_command_on_ui_thread(req):
             return {"ok": False, "error": "COM layer not found in FocusMap: %s" % lyr.name}
 
         try:
+            if mode == "stretch" or any(req.get(k) is not None for k in ("min", "max", "midpoint")):
+                return {
+                    "ok": False,
+                    "error": (
+                        "Continuous stretch bounds (--mode stretch / --min / --max / --midpoint) are "
+                        "supported on ArcGIS Pro only; ArcMap supports '--mode raster' without custom bounds."
+                    ),
+                }
             # 1. Raster styling via IRasterStretchColorRampRenderer + MultiPartColorRamp
             if lyr.isRasterLayer or mode == "raster":
                 raster_preset = preset if preset not in ("stream", "road", "boundary", "point") else "terrain"
