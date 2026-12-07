@@ -1317,11 +1317,16 @@ fn resolve_live_add_targets_unchecked(raw: &Path) -> Result<Vec<PathBuf>> {
     Ok(vec![path])
 }
 
-pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Result<()> {
+/// Map and layout that later live requests of this process target (None = the active one).
+pub(crate) fn set_target(map: Option<String>, layout: Option<String>) {
     let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     if let Ok(mut t) = TARGET.lock() {
         *t = (clean(map), clean(layout));
     }
+}
+
+pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Result<()> {
+    set_target(map, layout);
     // S5: also enforced here so a `pipeline run` step started by MCP cannot bypass it.
     if crate::commands::mcp::running_under_mcp() {
         match &cmd {

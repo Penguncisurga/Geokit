@@ -105,6 +105,8 @@ fn physical_only_runs_one_plan_and_warns() {
         zones: None,
         zone_field: None,
         json: true,
+        inventory: InventoryFlags::default(),
+        live: LiveFlags::default(),
     };
     let s = summary(&l, &a, &[("fisik_alami", json!({ "classes": [] }))]);
     assert!(s["warning"].as_str().unwrap().contains("hal. 36"));

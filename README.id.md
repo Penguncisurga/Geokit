@@ -371,7 +371,9 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit model validate ./bahaya.shp --class-field KELAS --class-order Rendah,Sedang,Tinggi --inventory ./longsor.shp --expect high --inventory-use none --out ./validasi
   geokit model validate ./kelas_bahaya.tif --class-order 1,2,3 --inventory ./poligon_longsor.shp --inventory-where "ZONA = 'sumber'" --aoi ./aoi.shp --score ./indeks_kerentanan.tif --expect high --inventory-use none --out ./validasi   # ArcGIS Pro
   geokit hazard landslide --config ./longsor.toml --out ./longsor [--physical-only]   # ArcGIS Pro: bobot & kelas preset Permen PU 22/2007, tabel skor dari pengguna (1/2/3)
+  geokit hazard landslide --config ./longsor.toml --out ./longsor --inventory ./kejadian.shp --inventory-use none --live   # + validasi terhadap kejadian, hasil langsung masuk peta Pro yang terbuka
   geokit model overlay --config ./overlay_longsor.toml --out ./overlay --zones ./desa.shp --zone-field NAMA   # ArcGIS Pro: overlay berbobot, setiap bobot & skor wajib bersumber
+  geokit model overlay --config ./overlay_longsor.toml --out ./overlay --inventory ./kejadian.shp --inventory-use fitted --expect high --live   # + validasi & peta live
   geokit agri eudr-check ./kebun.shp --exclude ./gambut.shp --peat-depth-field DEPTH_M --out ./eudr_out --strict
   geokit agri population ./kebun.shp --commodity sawit --exclude ./sungai.shp --buffer-preset sungai-besar --reserve-pct 10 --out ./populasi.md
   geokit agri slope-guide ./lereng.shp --slope-field LERENG_PCT --out ./konservasi_lereng.md

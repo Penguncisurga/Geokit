@@ -11,6 +11,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::model_overlay::{parse_plan, run_plan, OverlayArgs, Plan};
+use super::model_validate::Expect;
+use super::overlay_extras::{self as extras, InventoryFlags, LiveFlags};
+
+/// Map group of `--live`.
+const LIVE_GROUP: &str = "Longsor Permen PU 22-2007";
+/// Score range of every aspect and of the combination (scores 1-3, weights summing to 1).
+const SCORE_RANGE: (f64, f64) = (1.0, 3.0);
 
 #[derive(Debug, Subcommand)]
 pub enum HazardCommand {
@@ -38,6 +45,10 @@ pub struct LandslideArgs {
     /// Print the summary as JSON
     #[arg(long)]
     pub json: bool,
+    #[command(flatten)]
+    pub inventory: InventoryFlags,
+    #[command(flatten)]
+    pub live: LiveFlags,
 }
 
 pub fn run(cmd: HazardCommand, propy: Option<&Path>) -> Result<()> {
@@ -337,6 +348,10 @@ fn overlay_args(a: &LandslideArgs, key: &str) -> OverlayArgs {
         zones: a.zones.clone(),
         zone_field: a.zone_field.clone(),
         json: a.json,
+        // validation and --live act once, on the final plan, in run_landslide
+        expect: None,
+        inventory: InventoryFlags::default(),
+        live: LiveFlags::default(),
     }
 }
 
@@ -382,6 +397,13 @@ fn render_markdown(s: &Value) -> String {
     if let Some(w) = s["warning"].as_str() {
         md.push_str(&format!("> **WARNING:** {w}\n\n"));
     }
+    if !s["validation"].is_null() {
+        md.push_str(&format!(
+            "{} (on `{}`)\n\n",
+            extras::validation_line(&s["validation"]),
+            s["validated_aspect"].as_str().unwrap_or("")
+        ));
+    }
     for a in s["aspects"].as_array().into_iter().flatten() {
         md.push_str(&format!(
             "## {}\n\nClasses: {} — details in `{}`\n\n| Class | Area (ha) | % |\n|---|---|---|\n",
@@ -425,6 +447,49 @@ fn print(s: &Value, json: bool) -> Result<()> {
             );
         }
     }
+    if !s["validation"].is_null() {
+        println!("{}", extras::validation_line(&s["validation"]));
+    }
+    Ok(())
+}
+
+/// Validation and `--live` on the final plan: the combination, or the physical aspect alone.
+fn finish(
+    a: &LandslideArgs,
+    l: &Landslide,
+    v: Option<&extras::Validation>,
+    s: &mut Value,
+    propy: Option<&Path>,
+) -> Result<()> {
+    let Some(last) = l.plans.last() else {
+        return Ok(());
+    };
+    let t = super::model_overlay_report::targets(&a.out.join(last.key));
+    let names: Vec<String> = last.plan.classes.iter().map(|c| c.name.clone()).collect();
+    if let Some(v) = v {
+        let va = extras::validate_args(v, &t.class, &t.score, names.clone(), &a.out);
+        s["validated_aspect"] = json!(last.key);
+        s["validation"] = extras::run_validation(&va, propy)?;
+    }
+    if a.live.live {
+        let label = if last.key == "gabungan" {
+            "Gabungan"
+        } else {
+            "Fisik alami"
+        };
+        s["live"] = extras::live_show(
+            &a.live,
+            &extras::LiveLayers {
+                group: LIVE_GROUP,
+                label,
+                class_raster: &t.class,
+                class_names: &names,
+                score_raster: &t.score,
+                score_range: SCORE_RANGE,
+                preset: "hazard-pastel",
+            },
+        )?;
+    }
     Ok(())
 }
 
@@ -442,13 +507,18 @@ fn run_landslide(a: LandslideArgs, propy: Option<&Path>) -> Result<()> {
         .map(|p| p.plan.input_paths())
         .unwrap_or_default();
     let overwrite = crate::engine::overwrite_enabled();
+    let validation = extras::check_inventory(&a.inventory, Some(Expect::High))?;
     let mut targets: Vec<PathBuf> = summary_targets(&a.out).to_vec();
+    if validation.is_some() {
+        targets.extend(extras::validation_targets(&a.out));
+    }
     for p in &l.plans {
         targets.extend(super::model_overlay_report::targets(&a.out.join(p.key)).all());
     }
     for t in &targets {
         crate::gis::check_safe_output_path(t, &inputs, overwrite)?;
     }
+    extras::live_preflight(&a.live)?;
     if a.json {
         crate::engine::set_quiet(true);
     }
@@ -458,7 +528,8 @@ fn run_landslide(a: LandslideArgs, propy: Option<&Path>) -> Result<()> {
             .with_context(|| format!("Aspect {}", p.key))?;
         results.push((p.key, payload));
     }
-    let s = summary(&l, &a, &results);
+    let mut s = summary(&l, &a, &results);
+    finish(&a, &l, validation.as_ref(), &mut s, propy)?;
     let [md, js] = summary_targets(&a.out);
     fs::write(&md, render_markdown(&s))
         .with_context(|| format!("Cannot write {}", md.display()))?;

@@ -267,6 +267,21 @@ fn needs_pro(args: &ValidateArgs) -> Result<bool> {
 }
 
 pub fn run(args: ValidateArgs, propy: Option<&Path>) -> Result<()> {
+    let (payload, written) = compute(&args, propy)?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        print!("{}", render_markdown(&payload));
+        for f in &written {
+            println!("Wrote {}", f.display());
+        }
+    }
+    Ok(())
+}
+
+/// Validates and writes the reports of --out; returns the payload and the files written.
+/// `model overlay --inventory` and `hazard landslide --inventory` call this on their class raster.
+pub(crate) fn compute(args: &ValidateArgs, propy: Option<&Path>) -> Result<(Value, Vec<PathBuf>)> {
     for p in args.input_paths() {
         crate::gis::validate_within_workspace_root(p)?;
         if !p.is_file() {
@@ -274,17 +289,17 @@ pub fn run(args: ValidateArgs, propy: Option<&Path>) -> Result<()> {
         }
     }
     let order = class_order(&args.class_order)?;
-    check_outputs(&args)?;
-    let tally = if needs_pro(&args)? {
+    check_outputs(args)?;
+    let tally = if needs_pro(args)? {
         if args.json {
             // Keep stdout pure JSON: the runner's progress lines would precede it.
             crate::engine::set_quiet(true);
         }
-        super::model_validate_pro::tally(&args, &order, propy)?
+        super::model_validate_pro::tally(args, &order, propy)?
     } else {
-        native_tally(&args, &order)?
+        native_tally(args, &order)?
     };
-    finish(&args, &order, tally)
+    finish(args, &order, tally)
 }
 
 /// PR 1a path: polygon class map and event points, read natively.
@@ -345,7 +360,7 @@ fn native_tally(args: &ValidateArgs, order: &[String]) -> Result<Tally> {
     Ok(t)
 }
 
-fn finish(args: &ValidateArgs, order: &[String], tally: Tally) -> Result<()> {
+fn finish(args: &ValidateArgs, order: &[String], tally: Tally) -> Result<(Value, Vec<PathBuf>)> {
     let mut curve: Vec<ClassCount> = order
         .iter()
         .enumerate()
@@ -369,15 +384,7 @@ fn finish(args: &ValidateArgs, order: &[String], tally: Tally) -> Result<()> {
         Some(out) => write_outputs(out, &payload)?,
         None => Vec::new(),
     };
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&payload)?);
-    } else {
-        print!("{}", render_markdown(&payload));
-        for f in &written {
-            println!("Wrote {}", f.display());
-        }
-    }
-    Ok(())
+    Ok((payload, written))
 }
 
 /// Score curve: one step per score value, from the end --expect points at.
@@ -509,7 +516,7 @@ fn build_payload(args: &ValidateArgs, curve: &[ClassCount], t: &Tally) -> Value 
 }
 
 /// `--out` is a .csv / .md / .json file, or a folder that receives all three.
-fn output_files(out: &Path) -> Vec<PathBuf> {
+pub(crate) fn output_files(out: &Path) -> Vec<PathBuf> {
     let ext = out
         .extension()
         .and_then(|e| e.to_str())
