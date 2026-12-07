@@ -370,6 +370,7 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit model ahp --criteria "Lereng,Hujan,Tanah" --pairs "Lereng:Hujan=2,Lereng:Tanah=4,Hujan:Tanah=2" --strict
   geokit model validate ./bahaya.shp --class-field KELAS --class-order Rendah,Sedang,Tinggi --inventory ./longsor.shp --expect high --inventory-use none --out ./validasi
   geokit model validate ./kelas_bahaya.tif --class-order 1,2,3 --inventory ./poligon_longsor.shp --inventory-where "ZONA = 'sumber'" --aoi ./aoi.shp --score ./indeks_kerentanan.tif --expect high --inventory-use none --out ./validasi   # ArcGIS Pro
+  geokit model overlay --config ./overlay_longsor.toml --out ./overlay --zones ./desa.shp --zone-field NAMA   # ArcGIS Pro: overlay berbobot, setiap bobot & skor wajib bersumber
   geokit agri eudr-check ./kebun.shp --exclude ./gambut.shp --peat-depth-field DEPTH_M --out ./eudr_out --strict
   geokit agri population ./kebun.shp --commodity sawit --exclude ./sungai.shp --buffer-preset sungai-besar --reserve-pct 10 --out ./populasi.md
   geokit agri slope-guide ./lereng.shp --slope-field LERENG_PCT --out ./konservasi_lereng.md

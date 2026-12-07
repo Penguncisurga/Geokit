@@ -901,11 +901,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_model",
-            "description": "Spatial modeling & multi-criteria decision analysis (100% Native Rust): compute AHP (Analytical Hierarchy Process) eigenvector/geometric priority weights, principal eigenvalue lambda_max, CI, Saaty RI, and Consistency Ratio (CR < 0.10), with ready-to-run raster weighted-sum and gp calc-field snippets. validate: class map against an event inventory: ratio of effectiveness per class (= frequency ratio), cumulative prediction- or success-rate curve and its area (Chung & Fabbri 2003; Lee & Pradhan 2007). Polygon class map + event points run natively; a raster class map, polygon inventory, aoi, score or inventory_where needs ArcGIS Pro. Read-only unless out is given.",
+            "description": "Spatial modeling & multi-criteria decision analysis (100% Native Rust): compute AHP (Analytical Hierarchy Process) eigenvector/geometric priority weights, principal eigenvalue lambda_max, CI, Saaty RI, and Consistency Ratio (CR < 0.10), with ready-to-run raster weighted-sum and gp calc-field snippets. validate: class map against an event inventory: ratio of effectiveness per class (= frequency ratio), cumulative prediction- or success-rate curve and its area (Chung & Fabbri 2003; Lee & Pradhan 2007). Polygon class map + event points run natively; a raster class map, polygon inventory, aoi, score or inventory_where needs ArcGIS Pro. overlay (ArcGIS Pro): weighted overlay from a TOML config; every weight and score table needs a source, weights must sum to 1 (tolerance 0.001, never rescaled), a value no table covers stops the run; writes score and class rasters and the report to the out folder. Read-only unless out is given.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["ahp", "validate"] },
+                    "action": { "type": "string", "enum": ["ahp", "validate", "overlay"] },
+                    "config": { "type": "string", "description": "overlay: TOML config (grid raster, criteria with score tables, weights with sources or an AHP JSON, final classes)" },
+                    "zones": { "type": "string", "description": "overlay: optional zone polygons (e.g. villages) for area per class per zone" },
+                    "zone_field": { "type": "string", "description": "overlay: field naming each zone (with zones)" },
                     "input": { "type": "string", "description": "validate: class map: polygons .shp/.geojson, or an integer class raster (ArcGIS Pro), in a projected metric CRS" },
                     "class_field": { "type": "string", "description": "validate: field holding the class name (required for polygons; for a raster, a text field of its attribute table, otherwise the cell value is the class)" },
                     "class_order": { "type": "string", "description": "validate: comma-separated classes from lowest to highest, e.g. 'Rendah,Sedang,Tinggi'" },
@@ -1129,6 +1132,7 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "inventory",
         "incidence",
         "lv_theta",
+        "config",
     ];
     // model validate: "score" is a raster path here (elsewhere it is a field name).
     if tool_name == "geokit_model" {
@@ -2857,6 +2861,21 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                         "aoi",
                         "score",
                     ] {
+                        if let Some(v) = str_arg(args, key) {
+                            cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                        }
+                    }
+                }
+                "overlay" => {
+                    let (Some(config), Some(out)) = (str_arg(args, "config"), str_arg(args, "out"))
+                    else {
+                        return (
+                            "Missing required arguments for overlay: config, out".into(),
+                            true,
+                        );
+                    };
+                    cli_args.extend(["--config".into(), config.into(), "--out".into(), out.into()]);
+                    for key in ["zones", "zone_field"] {
                         if let Some(v) = str_arg(args, key) {
                             cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
                         }

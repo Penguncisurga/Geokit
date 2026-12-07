@@ -2480,6 +2480,53 @@ def check_insar_runner_helpers():
     print("[OK] insar runner helpers (window median, window bounds, coverage share)")
 
 
+def check_model_overlay_runner_helpers():
+    """PR 2a: numpy rules of model_overlay_compute, pinned to the same golden values as the Rust
+    tests in src/commands/model_overlay.rs (ranges, top range inclusive, rounding, classes).
+    Needs numpy (ArcGIS Pro Python); skipped without it."""
+    try:
+        import numpy as np
+    except ImportError:
+        print("[SKIP] model overlay runner rules: numpy not installed")
+        return
+    rel = "scripts/arcpy_runner.py"
+    src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+    tree = ast.parse(src)
+    names = ("_mv_text", "_ov_ranges", "_ov_values", "_ov_total", "_ov_classify", "_ov_count_values")
+    keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    keep += [n for n in tree.body if isinstance(n, ast.Assign)
+             and any(getattr(t, "id", "") in ("OV_DECIMALS", "OV_NODATA") for t in n.targets)]
+    assert len(keep) == len(names) + 2, [getattr(n, "name", "assign") for n in keep]
+    ns = {"math": math}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+    nan = float("nan")
+    # Same table as Rust ranges_half_open_top_inclusive: [0,8)=1, [8,15)=2, [15,40]=3.
+    rules = [[0.0, 8.0, False, 1.0], [8.0, 15.0, False, 2.0], [15.0, 40.0, True, 3.0]]
+    vals = np.array([0.0, 8.0, 14.999, 40.0, 40.0001, -0.1, nan])
+    got = ns["_ov_ranges"](np, vals, rules)
+    want = [1.0, 2.0, 2.0, 3.0, nan, nan, nan]
+    assert all((np.isnan(a) and np.isnan(b)) or a == b for a, b in zip(got.tolist(), want)), got
+    # Open ends.
+    open_rules = [[None, 8.0, False, 1.0], [8.0, None, False, 3.0]]
+    assert ns["_ov_ranges"](np, np.array([-5.0, 1e9]), open_rules).tolist() == [1.0, 3.0]
+    assert ns["_ov_values"](np, np.array([1.0, 2.0, 5.0]), [[1.0, 1.0], [2.0, 3.0]]).tolist()[:2] == [1.0, 3.0]
+    # Permen PU classes as Rust classes_permen_pu_boundaries; 0 = no class, -1 = NoData.
+    classes = [[1.00, 1.70, False, 1], [1.70, 2.40, False, 2], [2.40, 3.00, True, 3]]
+    totals = np.array([1.00, 1.695, 1.70, 2.39, 2.40, 3.00, 3.0001, 0.99, nan])
+    assert ns["_ov_classify"](np, totals, classes).tolist() == [1, 1, 2, 2, 3, 3, 0, 0, -1]
+    # Binary rounding (Rust binary_rounding_does_not_move_a_boundary): 1.70 stays Sedang.
+    scores = [np.array([1.0]), np.array([2.0]), np.array([2.0]), np.array([2.0])]
+    total = ns["_ov_total"](np, scores, [0.3, 0.2, 0.15, 0.35])
+    assert ns["_ov_classify"](np, total, classes).tolist() == [2], total
+    # NoData in one criterion makes the cell NoData; weights are not redistributed.
+    t2 = ns["_ov_total"](np, [np.array([3.0, 3.0]), np.array([nan, 3.0])], [0.5, 0.5])
+    assert np.isnan(t2[0]) and t2[1] == 3.0
+    counted = ns["_ov_count_values"](np, np.array([8.5, 8.5, 9.0, 1.0]), np.array([True, True, True, False]))
+    assert counted == [["8.5", 2], ["9", 1]], counted
+    assert '"model_overlay_compute": cmd_model_overlay_compute' in src
+    print("[OK] model overlay runner rules (ranges, top inclusive, rounding, classes) match the Rust golden values")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -2515,4 +2562,5 @@ if __name__ == "__main__":
     check_usle_ls_flow_golden()
     check_model_validate_runner_helpers()
     check_insar_runner_helpers()
+    check_model_overlay_runner_helpers()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

@@ -62,6 +62,8 @@ pub enum ModelCommand {
     },
     /// Validate a class map against an event inventory: ratio of effectiveness per class (= frequency ratio), cumulative prediction- or success-rate curve and its area (Chung & Fabbri 2003; Lee & Pradhan 2007). Polygon class map + event points run natively; raster class maps, polygon inventories, --aoi, --score and --inventory-where need ArcGIS Pro
     Validate(Box<super::model_validate::ValidateArgs>),
+    /// Weighted overlay from a TOML config (ArcGIS Pro): criteria scored by their tables, weighted sum, final classes, area per class (and per zone); every weight and score needs its source, weights must sum to 1 and are never rescaled, and a value no table covers stops the run
+    Overlay(Box<super::model_overlay::OverlayArgs>),
 }
 
 #[derive(Debug, Clone)]
@@ -659,6 +661,7 @@ fn render_csv(res: &AhpResult) -> String {
 pub fn run(cmd: ModelCommand, propy: Option<&std::path::Path>) -> Result<()> {
     match cmd {
         ModelCommand::Validate(args) => super::model_validate::run(*args, propy),
+        ModelCommand::Overlay(args) => super::model_overlay::run(*args, propy),
         ModelCommand::Ahp {
             criteria,
             pairs,
