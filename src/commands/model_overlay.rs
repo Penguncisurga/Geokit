@@ -34,6 +34,13 @@ pub struct OverlayArgs {
     /// Print the report as JSON
     #[arg(long)]
     pub json: bool,
+    /// With --inventory: where the events should gather, high (heaviest class) or low (lightest)
+    #[arg(long, value_enum, requires = "inventory")]
+    pub expect: Option<super::model_validate::Expect>,
+    #[command(flatten)]
+    pub inventory: super::overlay_extras::InventoryFlags,
+    #[command(flatten)]
+    pub live: super::overlay_extras::LiveFlags,
 }
 
 #[derive(Debug, Deserialize)]
@@ -593,9 +600,62 @@ pub fn run(args: OverlayArgs, propy: Option<&Path>) -> Result<()> {
         .with_context(|| format!("Cannot read config {}", args.config.display()))?;
     let base = args.config.parent().unwrap_or(Path::new("."));
     let plan = parse_plan(&text, base)?;
-    let payload = run_plan(&plan, &args, propy)?;
+    let validation = super::overlay_extras::check_inventory(&args.inventory, args.expect)?;
+    if validation.is_some() {
+        let inputs = plan.input_paths();
+        let overwrite = crate::engine::overwrite_enabled();
+        for t in super::overlay_extras::validation_targets(&args.out) {
+            crate::gis::check_safe_output_path(&t, &inputs, overwrite)?;
+        }
+    }
+    super::overlay_extras::live_preflight(&args.live)?;
+    let mut payload = run_plan(&plan, &args, propy)?;
     let targets = super::model_overlay_report::targets(&args.out);
-    super::model_overlay_report::print(&payload, &targets, args.json)
+    let names: Vec<String> = plan.classes.iter().map(|c| c.name.clone()).collect();
+    if let Some(v) = &validation {
+        let va = super::overlay_extras::validate_args(
+            v,
+            &targets.class,
+            &targets.score,
+            names.clone(),
+            &args.out,
+        );
+        payload["validation"] = super::overlay_extras::run_validation(&va, propy)?;
+    }
+    if args.live.live {
+        let label = args
+            .config
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("overlay");
+        let hi = plan.classes.last().and_then(|c| c.hi);
+        let range = (
+            plan.classes[0].lo,
+            hi.or(payload["score"]["max"].as_f64())
+                .unwrap_or(plan.classes[0].lo + 1.0),
+        );
+        payload["live"] = super::overlay_extras::live_show(
+            &args.live,
+            &super::overlay_extras::LiveLayers {
+                group: "GeoKit overlay",
+                label,
+                class_raster: &targets.class,
+                class_names: &names,
+                score_raster: &targets.score,
+                score_range: range,
+                preset: "viridis",
+            },
+        )?;
+    }
+    super::model_overlay_report::write(&targets, &payload)?;
+    super::model_overlay_report::print(&payload, &targets, args.json)?;
+    if !args.json && validation.is_some() {
+        println!(
+            "{}",
+            super::overlay_extras::validation_line(&payload["validation"])
+        );
+    }
+    Ok(())
 }
 
 /// Runs a checked plan on ArcGIS Pro and writes its rasters and reports to `args.out`; returns

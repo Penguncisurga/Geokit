@@ -453,6 +453,13 @@ fn tool_definitions() -> Value {
                     "physical_only": { "type": "boolean", "description": "Natural physical aspect only; marked incomplete under Permen PU 22/2007 p. 36" },
                     "zones": { "type": "string", "description": "Optional zone polygons (e.g. villages) for area per class per zone" },
                     "zone_field": { "type": "string", "description": "Field of zones naming each zone" },
+                    "inventory": { "type": "string", "description": "Optional landslide inventory (points or polygons, same CRS): validates the combined class map (physical with physical_only), events expected in Tinggi; reports validate.md/.csv/.json in out" },
+                    "inventory_use": { "type": "string", "enum": ["none", "fitted"], "description": "Required with inventory: 'none' = events not used to build the map (prediction-rate), 'fitted' = used (success-rate)" },
+                    "inventory_where": { "type": "string", "description": "Optional SQL filter on the inventory" },
+                    "inventory_mode": { "type": "string", "enum": ["area", "centroid"], "description": "Polygon inventory: event area per class (default) or one event per centroid" },
+                    "id_field": { "type": "string", "description": "Optional event id field" },
+                    "live": { "type": "boolean", "description": "Also add the combined (or physical) class and score rasters to the running ArcGIS Pro through the live bridge" },
+                    "map": { "type": "string", "description": "With live: target ArcGIS Pro map (default: active map)" },
                     "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
                 },
                 "required": ["action", "config", "out"]
@@ -932,17 +939,19 @@ fn tool_definitions() -> Value {
                     "config": { "type": "string", "description": "overlay: TOML config (grid raster, criteria with score tables, weights with sources or an AHP JSON, final classes)" },
                     "zones": { "type": "string", "description": "overlay: optional zone polygons (e.g. villages) for area per class per zone" },
                     "zone_field": { "type": "string", "description": "overlay: field naming each zone (with zones)" },
+                    "live": { "type": "boolean", "description": "overlay: also add the class and score rasters to the running ArcGIS Pro through the live bridge" },
+                    "map": { "type": "string", "description": "overlay with live: target ArcGIS Pro map (default: active map)" },
                     "input": { "type": "string", "description": "validate: class map: polygons .shp/.geojson, or an integer class raster (ArcGIS Pro), in a projected metric CRS" },
                     "class_field": { "type": "string", "description": "validate: field holding the class name (required for polygons; for a raster, a text field of its attribute table, otherwise the cell value is the class)" },
                     "class_order": { "type": "string", "description": "validate: comma-separated classes from lowest to highest, e.g. 'Rendah,Sedang,Tinggi'" },
-                    "inventory": { "type": "string", "description": "validate: events: points or polygons .shp/.geojson in the same CRS as input" },
-                    "inventory_where": { "type": "string", "description": "validate: optional SQL filter on the inventory, e.g. the source zone of landslide polygons (ArcGIS Pro)" },
-                    "inventory_mode": { "type": "string", "enum": ["area", "centroid"], "description": "validate: polygon inventory: event area per class (default) or one event per centroid" },
+                    "inventory": { "type": "string", "description": "validate, overlay: events: points or polygons .shp/.geojson in the same CRS as input" },
+                    "inventory_where": { "type": "string", "description": "validate, overlay: optional SQL filter on the inventory, e.g. the source zone of landslide polygons (ArcGIS Pro)" },
+                    "inventory_mode": { "type": "string", "enum": ["area", "centroid"], "description": "validate, overlay: polygon inventory: event area per class (default) or one event per centroid" },
                     "score": { "type": "string", "description": "validate: optional continuous score raster; adds a curve ranking every cell by score (ArcGIS Pro)" },
                     "aoi": { "type": "string", "description": "validate: optional study-area polygon; areas and events are counted inside it only (ArcGIS Pro)" },
-                    "expect": { "type": "string", "enum": ["high", "low"], "description": "validate: which end of class_order should hold the events" },
-                    "inventory_use": { "type": "string", "enum": ["none", "fitted"], "description": "validate: 'none' = events not used to build the map (prediction-rate), 'fitted' = events used (success-rate)" },
-                    "id_field": { "type": "string", "description": "validate: optional event id field for the outside/overlap lists" },
+                    "expect": { "type": "string", "enum": ["high", "low"], "description": "validate, overlay: which end of class_order should hold the events" },
+                    "inventory_use": { "type": "string", "enum": ["none", "fitted"], "description": "validate, overlay: 'none' = events not used to build the map (prediction-rate), 'fitted' = events used (success-rate)" },
+                    "id_field": { "type": "string", "description": "validate, overlay: optional event id field for the outside/overlap lists" },
                     "criteria": { "type": "string", "description": "Comma-separated criterion names e.g. 'Slope,Rainfall,Soil,LandCover'" },
                     "pairs": { "type": "string", "description": "Pairwise comparisons e.g. 'Slope:Rainfall=3,Slope:Soil=5,Rainfall:Soil=2' (supports fractions like 1/3)" },
                     "matrix": { "type": "string", "description": "Optional path to pairwise matrix .csv or .json file" },
@@ -1454,6 +1463,27 @@ fn execute_tool(name: &str, args: &Value) -> (String, bool) {
     (text, is_error)
 }
 
+/// Shared optional flags of `model overlay` and `hazard landslide`: zones, inventory validation
+/// and `--live`.
+fn push_overlay_extras(args: &Value, cli_args: &mut Vec<String>, own: &[&str]) {
+    let keys = own.iter().copied().chain([
+        "inventory",
+        "inventory_use",
+        "inventory_where",
+        "inventory_mode",
+        "id_field",
+        "map",
+    ]);
+    for key in keys {
+        if let Some(v) = str_arg(args, key) {
+            cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+        }
+    }
+    if bool_arg(args, "live") {
+        cli_args.push("--live".into());
+    }
+}
+
 fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
     let mut cli_args: Vec<String> = Vec::new();
 
@@ -1761,11 +1791,7 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             if bool_arg(args, "physical_only") {
                 cli_args.push("--physical-only".into());
             }
-            for key in ["zones", "zone_field"] {
-                if let Some(v) = str_arg(args, key) {
-                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
-                }
-            }
+            push_overlay_extras(args, &mut cli_args, &["zones", "zone_field"]);
         }
         "geokit_insar" => {
             let (Some(action), Some(input), Some(out)) = (
@@ -2938,11 +2964,7 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                         );
                     };
                     cli_args.extend(["--config".into(), config.into(), "--out".into(), out.into()]);
-                    for key in ["zones", "zone_field"] {
-                        if let Some(v) = str_arg(args, key) {
-                            cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
-                        }
-                    }
+                    push_overlay_extras(args, &mut cli_args, &["zones", "zone_field", "expect"]);
                 }
                 _ => return (format!("Unknown model action: {action}"), true),
             }
