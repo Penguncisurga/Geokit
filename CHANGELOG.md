@@ -4,7 +4,7 @@ All notable changes to `geokit` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.3.0] - 2026-12-07
 
 ### Added
 - **Overlay and Landslide Maps Validated and Shown in One Run (`--inventory`, `--live`)**: `geokit model overlay` and `geokit hazard landslide` take an event inventory and validate the class map with `geokit model validate` right after it is made: ratio of effectiveness per class, the class curve and a score curve on the score raster (every distinct score is one step), with their AUCs. The reports (`validate.csv`, `.md`, `.json`) go to the `--out` folder and a summary is added to the overlay or landslide report. `--inventory-use none|fitted` is required (prediction- or success-rate curve). `model overlay` also requires `--expect high|low`; `hazard landslide` validates the combination (the physical aspect with `--physical-only`) and expects events in the heavier classes. `--inventory-where`, `--inventory-mode` and `--id-field` pass through. `--live` adds the class raster (one colour per class, in class order) and the score raster (hidden, stretched over the class range; 1-3 for landslide) to one group of the running ArcGIS Pro map through the live bridge; `--map` picks the map. The bridge is pinged and the validation targets are checked against Safe Mode before anything is computed. MCP: `geokit_model` overlay and `geokit_hazard` gain `inventory`, `inventory_use`, `inventory_where`, `inventory_mode`, `id_field`, `live` and `map` (`expect` for overlay).
