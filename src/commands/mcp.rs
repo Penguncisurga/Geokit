@@ -514,16 +514,22 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob bathtub flood inundation in which only water joined to the sea floods the land (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out), or areal rainfall of a catchment from station records (rainfall: Thiessen weights from grid points, NWS II.6-CALB-MAP; optional NWS quadrant estimate of missing values, each one flagged; native). delineate/basin need dem and out; flood-inundation needs dem, out and sea; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; rainfall needs input (CSV: date column + one column per station ID), stations, id_field, catchment and cell; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length, dem+ls_method (moore-burch|desmet-govers, LS from flow accumulation) or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob bathtub flood inundation in which only water joined to the sea floods the land (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out), or areal rainfall of a catchment from station records (rainfall: Thiessen weights from grid points, NWS II.6-CALB-MAP; optional NWS quadrant estimate of missing values, each one flagged; native), MUSLE sediment yield per storm event (musle: Williams 1975, SI form as in SWAT; native), or design rainfall by SNI 2415:2016 (design-storm: six distributions fitted with Chi-Square and K-S tests, the chosen one gives R24 per return period and Mononobe intensities; native). delineate/basin need dem and out; flood-inundation needs dem, out and sea; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; rainfall needs input (CSV: date column + one column per station ID), stations, id_field, catchment and cell; musle needs area_ha, k, k_unit, ls, c, p and input or q_mm+qp; design-storm needs input (CSV of annual maximum daily rainfall), distribution, alpha and return_periods; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length, dem+ls_method (moore-burch|desmet-govers, LS from flow accumulation) or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle", "rainfall", "musle"] },
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle", "rainfall", "musle", "design-storm"] },
                     "dem": { "type": "string", "description": "Input DEM raster path (required for delineate, basin, flood-inundation)" },
                     "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance and cn: optional .csv/.md/.json report or folder" },
                     "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance). For cn: polygon .shp/.geojson in a projected metric CRS, .csv with an area column in hectares, or an integer land-cover raster .tif/.img (ArcGIS Pro, needs hsg_layer)" },
                     "hsg_layer": { "type": "string", "description": "Raster cn: soil groups as an integer raster or polygons (polygons need hsg_field)" },
                     "raster_out": { "type": "string", "description": "Raster cn: folder for cn.tif and q_mm.tif. Raster usle: folder for the USLE rasters" },
+                    "distribution": { "type": "string", "enum": ["normal", "log-normal-2", "log-normal-3", "gumbel", "pearson-iii", "log-pearson-iii"], "description": "design-storm: distribution for the design rainfall, required (all six are fitted and tested)" },
+                    "alpha": { "type": "number", "enum": [0.2, 0.1, 0.05, 0.01], "description": "design-storm: significance level of Chi-Square and K-S, required (SNI 2415 Tabel 1)" },
+                    "return_periods": { "type": "string", "description": "design-storm: return periods in years, comma separated, e.g. 2,5,10,25,50,100 (required)" },
+                    "durations_h": { "type": "string", "description": "design-storm: durations in hours for Mononobe intensities, comma separated (optional)" },
+                    "col_year": { "type": "string", "description": "design-storm CSV: year column (default YEAR)" },
+                    "col_value": { "type": "string", "description": "design-storm CSV: annual maximum daily rainfall column in mm (default RMAX_MM)" },
                     "q_mm": { "type": "number", "description": "musle, one event: runoff depth Q in mm over the catchment (e.g. from cn)" },
                     "qp": { "type": "number", "description": "musle, one event: peak discharge qp in m3/s of the same event" },
                     "area_ha": { "type": "number", "description": "musle: catchment area in ha" },
@@ -1093,7 +1099,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_hydro" => {
             matches!(
                 str_arg(args, "action"),
-                Some("water-balance" | "cn" | "usle" | "rainfall" | "musle")
+                Some("water-balance" | "cn" | "usle" | "rainfall" | "musle" | "design-storm")
             ) && str_arg(args, "out").is_none()
                 && str_arg(args, "raster_out").is_none()
         }
@@ -2004,6 +2010,36 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(out) = str_arg(args, "out") {
                 cli_args.extend(["--out".into(), out.into()]);
+            }
+        }
+        "geokit_hydro" if str_arg(args, "action") == Some("design-storm") => {
+            let (Some(input), Some(dist), Some(alpha), Some(periods)) = (
+                str_arg(args, "input"),
+                str_arg(args, "distribution"),
+                args.get("alpha").and_then(|v| v.as_f64()),
+                str_arg(args, "return_periods"),
+            ) else {
+                return (
+                    "Missing required arguments for design-storm: input (annual maximum CSV), distribution, alpha, return_periods".into(),
+                    true,
+                );
+            };
+            cli_args.extend([
+                "hydro".into(),
+                "design-storm".into(),
+                input.into(),
+                "--dist".into(),
+                dist.into(),
+                "--alpha".into(),
+                alpha.to_string(),
+                "--return-periods".into(),
+                periods.into(),
+                "--json".into(),
+            ]);
+            for key in ["durations_h", "col_year", "col_value", "out"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
             }
         }
         "geokit_hydro" if str_arg(args, "action") == Some("musle") => {

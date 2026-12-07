@@ -187,6 +187,8 @@ pub enum HydroCommand {
     Rainfall(Box<super::rainfall_report::RainfallArgs>),
     /// MUSLE sediment yield per storm event (Williams 1975, SI form as in SWAT): from runoff depth Q, peak discharge qp and catchment K, LS, C, P (native)
     Musle(Box<super::musle::MusleArgs>),
+    /// Design rainfall from annual maximum daily rainfall by SNI 2415:2016: six distributions fitted, Chi-Square and K-S tested, the chosen one gives R24 per return period and Mononobe intensities (native)
+    DesignStorm(Box<super::design_storm_cli::DesignStormArgs>),
 }
 
 /// Flags of `hydro usle` (boxed in `HydroCommand`: the largest variant by far).
@@ -375,6 +377,7 @@ pub fn run(
         HydroCommand::Usle(args) => return run_usle(*args, override_propy, cfg, backend),
         HydroCommand::Rainfall(args) => return super::rainfall_report::run(*args),
         HydroCommand::Musle(args) => return super::musle::run(*args),
+        HydroCommand::DesignStorm(args) => return super::design_storm_cli::run(*args),
         other => other,
     };
     let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
@@ -384,7 +387,8 @@ pub fn run(
         | HydroCommand::Cn { .. }
         | HydroCommand::Usle(_)
         | HydroCommand::Rainfall(_)
-        | HydroCommand::Musle(_) => {
+        | HydroCommand::Musle(_)
+        | HydroCommand::DesignStorm(_) => {
             unreachable!("handled above")
         }
         HydroCommand::Delineate {
