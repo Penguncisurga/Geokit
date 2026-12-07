@@ -14,6 +14,7 @@ use commands::daemon::DaemonCommand;
 use commands::db::DbCommand;
 use commands::fetch::FetchCommand;
 use commands::gp::GpCommand;
+use commands::hazard::HazardCommand;
 use commands::hydro::HydroCommand;
 use commands::insar::InsarCommand;
 use commands::layout::LayoutCommand;
@@ -140,6 +141,11 @@ enum Commands {
     Raster {
         #[command(subcommand)]
         command: RasterCommand,
+    },
+    /// Hazard maps from regulation presets on ArcGIS Pro (landslide: Permen PU 22/2007)
+    Hazard {
+        #[command(subcommand)]
+        command: HazardCommand,
     },
     /// InSAR post-processing on ArcGIS Pro: LOS to vertical, validation against reference points
     Insar {
@@ -360,6 +366,7 @@ fn real_main() -> Result<()> {
         Commands::Raster { command } => {
             commands::raster::run(command, effective_propy, &cfg, effective_engine)
         }
+        Commands::Hazard { command } => commands::hazard::run(command, effective_propy),
         Commands::Insar { command } => {
             commands::insar::run(command, effective_propy, &cfg, effective_engine)
         }

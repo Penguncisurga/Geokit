@@ -15,6 +15,7 @@ Legend:
 | `doctor`, `init`, `audit`, `report`, `update` | Yes | — | — | — | Pure Rust; `update` checks GitHub Releases & verifies `SHA256SUMS.txt` natively before atomic self-replacement |
 | `model ahp` | Yes | — | — | — | Pure Rust Saaty AHP (eigenvector/geometric weights, $\lambda_{\max}$, CI, RI, CR `< 0.10` validation, top inconsistency hints, & ready-to-run `weighted-sum` / `calc-field` snippets) |
 | `model validate` | Yes | Yes | — | — | Native: polygon class map + event points. ArcGIS Pro (Spatial Analyst for rasters/`--score`): raster class map, polygon inventory, `--inventory-where`, `--aoi`, `--score` |
+| `hazard landslide` | — | Yes | — | — | ArcGIS Pro + Spatial Analyst: Permen PU 22/2007 preset on the `model overlay` engine (three runs: physical, human, combined) |
 | `model overlay` | — | Yes | — | — | ArcGIS Pro + Spatial Analyst: weighted overlay from a TOML config on one grid raster; config checks run natively before ArcGIS starts |
 | `agri eudr-check\|population\|slope-guide` | Yes | — | — | Optional (`.tif`) | Pure Rust GAP & plantation suite: EUDR/TRACES NT (`EU 2023/1115`), PP 38/2011 riparian/spring buffers, PP 57/2016 `>=3m` peat filter, PPKS/Puslitkoka/Puslit Karet tree population, & Permentan 47/2006 slope conservation guide (`.tif` slope grids use GDAL if present) |
 | `accuracy sample\|matrix\|rmse\|roc` | Yes | — | — | — | Pure Rust validation suite: Stratified Random (`.shp`/`.kml`/`.geojson`/`.csv`), Confusion Matrix + Kappa + F1, RMSE/R²/BIG LE90/CE90, ROC-AUC + Youden's J |

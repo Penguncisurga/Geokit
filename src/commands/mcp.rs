@@ -439,6 +439,23 @@ fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "geokit_hazard",
+            "description": "Hazard maps from regulation presets on ArcGIS Pro. landslide: Permen PU No. 22/PRT/M/2007; the preset gives the weights of the 7 natural physical (fisik_alami, p. 25) and 7 human activity (aktivitas_manusia, p. 26) indicators and the class bounds Rendah 1.00-1.69 / Sedang 1.70-2.39 / Tinggi 2.40-3.00; the config gives grid, zone_type A|B|C and one [[indicator]] per indicator (aspect, name, raster or polygon+field, scores of 1, 2 or 3, score_source). Writes score and class rasters with area per class for each aspect and the combination ((physical + human) / 2) under out. physical_only assesses the natural physical aspect alone and the report marks it incomplete under the regulation (p. 36).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["landslide"] },
+                    "config": { "type": "string", "description": "Landslide config .toml" },
+                    "out": { "type": "string", "description": "Output folder" },
+                    "physical_only": { "type": "boolean", "description": "Natural physical aspect only; marked incomplete under Permen PU 22/2007 p. 36" },
+                    "zones": { "type": "string", "description": "Optional zone polygons (e.g. villages) for area per class per zone" },
+                    "zone_field": { "type": "string", "description": "Field of zones naming each zone" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output files" }
+                },
+                "required": ["action", "config", "out"]
+            }
+        },
+        {
             "name": "geokit_insar",
             "description": "InSAR post-processing on ArcGIS Pro. los-to-vertical: vertical = sign x scale x LOS / cos(incidence), positive up, on the LOS grid; los_positive (toward|away) is required because products differ; incidence from a degree raster, one angle (incidence_deg) or a HyP3 lv_theta raster (radians from horizontal); assumes vertical-only motion. validate-points: median of a window of cells around each reference point (GNSS, levelling, published rates) beside its reference value -> CSV, with bias, MAE, RMSE and Pearson r of raster - reference.",
             "inputSchema": {
@@ -1711,6 +1728,28 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(out) = str_arg(args, "out") {
                 cli_args.extend(["--out".into(), out.into()]);
+            }
+        }
+        "geokit_hazard" => {
+            let (Some(action), Some(config), Some(out)) = (
+                str_arg(args, "action"),
+                str_arg(args, "config"),
+                str_arg(args, "out"),
+            ) else {
+                return (
+                    "Missing required arguments: action, config, out".into(),
+                    true,
+                );
+            };
+            cli_args.extend(["hazard".into(), action.into(), "--json".into()]);
+            cli_args.extend(["--config".into(), config.into(), "--out".into(), out.into()]);
+            if bool_arg(args, "physical_only") {
+                cli_args.push("--physical-only".into());
+            }
+            for key in ["zones", "zone_field"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
             }
         }
         "geokit_insar" => {
