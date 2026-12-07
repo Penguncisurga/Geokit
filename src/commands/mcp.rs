@@ -518,12 +518,19 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle", "rainfall"] },
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle", "rainfall", "musle"] },
                     "dem": { "type": "string", "description": "Input DEM raster path (required for delineate, basin, flood-inundation)" },
                     "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance and cn: optional .csv/.md/.json report or folder" },
                     "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance). For cn: polygon .shp/.geojson in a projected metric CRS, .csv with an area column in hectares, or an integer land-cover raster .tif/.img (ArcGIS Pro, needs hsg_layer)" },
                     "hsg_layer": { "type": "string", "description": "Raster cn: soil groups as an integer raster or polygons (polygons need hsg_field)" },
                     "raster_out": { "type": "string", "description": "Raster cn: folder for cn.tif and q_mm.tif. Raster usle: folder for the USLE rasters" },
+                    "q_mm": { "type": "number", "description": "musle, one event: runoff depth Q in mm over the catchment (e.g. from cn)" },
+                    "qp": { "type": "number", "description": "musle, one event: peak discharge qp in m3/s of the same event" },
+                    "area_ha": { "type": "number", "description": "musle: catchment area in ha" },
+                    "k_unit": { "type": "string", "enum": ["us", "si"], "description": "musle: unit of k, required (us as in Williams' equation; si t ha h/(ha MJ mm) is divided by 0.1317)" },
+                    "col_id": { "type": "string", "description": "musle events CSV: event column (default EVENT)" },
+                    "col_q": { "type": "string", "description": "musle events CSV: Q column in mm (default Q_MM)" },
+                    "col_qp": { "type": "string", "description": "musle events CSV: qp column in m3/s (default QP_M3S)" },
                     "rain_mm": { "type": "number", "description": "Design storm rainfall depth P in mm (required for cn)" },
                     "cn_field": { "type": "string", "description": "Attribute holding CN (ARC II) (for cn; instead of lulc_field+hsg_field)" },
                     "lulc_field": { "type": "string", "description": "Land-cover class attribute (for cn; for a raster, its attribute-table field with class names, default the pixel value)" },
@@ -536,7 +543,7 @@ fn tool_definitions() -> Value {
                     "area_field": { "type": "string", "description": "CSV input area column in hectares (default AREA_HA, for cn and usle)" },
                     "r_field": { "type": "string", "description": "Attribute with rainfall erosivity R (for usle; raster usle: numeric field of the r polygons)" },
                     "r": { "type": ["number", "string"], "description": "One R value for all units (for usle; raster usle: a number, a raster, or polygons with r_field)" },
-                    "ls": { "type": "string", "description": "Raster usle: ready LS raster; sets the grid" },
+                    "ls": { "type": ["number", "string"], "description": "Raster usle: ready LS raster; sets the grid. musle: catchment LS (number)" },
                     "slope_length": { "type": ["number", "string"], "description": "Raster usle with dem: slope length L in m as a number, a raster, or polygons with slope_length_field" },
                     "slope_length_field": { "type": "string", "description": "Raster usle: numeric field of the slope_length polygons" },
                     "ls_method": { "type": "string", "enum": ["p32", "moore-burch", "desmet-govers"], "description": "Raster usle with dem: LS by P.32/2009 with slope_length (default), or from D8 flow accumulation by Moore & Burch (1986) or Desmet & Govers (1996) (the other flow method is reported for comparison)" },
@@ -545,9 +552,9 @@ fn tool_definitions() -> Value {
                     "rill_ratio": { "type": "string", "enum": ["low", "moderate", "high"], "description": "Raster usle, ls_method desmet-govers: rill to interrill ratio for McCool m (default moderate)" },
                     "max_slope_length": { "type": "number", "description": "Raster usle, flow ls_method: cap of the upstream flow length in m (e.g. 304.8, RUSLE2); default no cap" },
                     "no_fill": { "type": "boolean", "description": "Raster usle, flow ls_method: route the DEM without filling sinks (closed basins, lake catchments); default false" },
-                    "k": { "type": ["number", "string"], "description": "Raster usle: K as a number, a raster, or polygons with k_field" },
-                    "c": { "type": ["number", "string"], "description": "Raster usle: C 0-1 as a number, a raster, or polygons with c_field" },
-                    "p": { "type": ["number", "string"], "description": "Raster usle: P 0-1 as a number, a raster, or polygons with p_field" },
+                    "k": { "type": ["number", "string"], "description": "Raster usle: K as a number, a raster, or polygons with k_field. musle: catchment K (number, unit in k_unit)" },
+                    "c": { "type": ["number", "string"], "description": "Raster usle: C 0-1 as a number, a raster, or polygons with c_field. musle: catchment C (number)" },
+                    "p": { "type": ["number", "string"], "description": "Raster usle: P 0-1 as a number, a raster, or polygons with p_field. musle: catchment P (number)" },
                     "solum": { "type": ["number", "string"], "description": "Raster usle: soil depth in cm as a number, a raster, or polygons with solum_field; gives TBE" },
                     "subbasins": { "type": "string", "description": "Raster usle: sub-catchment polygons, named by subbasin_field" },
                     "t": { "type": ["number", "string"], "description": "Raster usle: tolerated erosion T t/ha/yr (P.61/2014 Tabel 4) as a number, a raster, or polygons with t_field; gives the erosion index IE = A/T, classes Sangat rendah-Sangat tinggi" },
@@ -1086,7 +1093,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_hydro" => {
             matches!(
                 str_arg(args, "action"),
-                Some("water-balance" | "cn" | "usle" | "rainfall")
+                Some("water-balance" | "cn" | "usle" | "rainfall" | "musle")
             ) && str_arg(args, "out").is_none()
                 && str_arg(args, "raster_out").is_none()
         }
@@ -1997,6 +2004,40 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(out) = str_arg(args, "out") {
                 cli_args.extend(["--out".into(), out.into()]);
+            }
+        }
+        "geokit_hydro" if str_arg(args, "action") == Some("musle") => {
+            let num = |k: &str| args.get(k).and_then(|v| v.as_f64());
+            let (Some(area), Some(k), Some(k_unit), Some(ls), Some(c), Some(p)) = (
+                num("area_ha"),
+                num("k"),
+                str_arg(args, "k_unit"),
+                num("ls"),
+                num("c"),
+                num("p"),
+            ) else {
+                return (
+                    "Missing required arguments for musle: area_ha, k, k_unit, ls, c, p (numbers), and input (events CSV) or q_mm + qp".into(),
+                    true,
+                );
+            };
+            cli_args.extend(["hydro".into(), "musle".into()]);
+            if let Some(input) = str_arg(args, "input") {
+                cli_args.push(input.into());
+            }
+            for key in ["q_mm", "qp"] {
+                if let Some(v) = num(key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.to_string()]);
+                }
+            }
+            for (key, v) in [("area-ha", area), ("k", k), ("ls", ls), ("c", c), ("p", p)] {
+                cli_args.extend([format!("--{key}"), v.to_string()]);
+            }
+            cli_args.extend(["--k-unit".into(), k_unit.into(), "--json".into()]);
+            for key in ["col_id", "col_q", "col_qp", "out"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
             }
         }
         "geokit_hydro" if str_arg(args, "action") == Some("rainfall") => {

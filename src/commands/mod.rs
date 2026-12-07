@@ -30,6 +30,7 @@ pub mod model_overlay_report;
 pub mod model_validate;
 pub mod model_validate_pro;
 pub mod model_validate_report;
+pub mod musle;
 pub mod organize;
 pub mod overlay_extras;
 pub mod pipeline;
