@@ -29,6 +29,9 @@ const STYLE_KEYS: &[&str] = &[
     "hollow",
     "transparency",
     "classes",
+    "min",
+    "max",
+    "midpoint",
 ];
 
 #[derive(Debug, Deserialize)]
@@ -287,7 +290,7 @@ mod tests {
         let f = write(
             dir.path(),
             "peta.toml",
-            r#"
+            r##"
 [[layers]]
 group = "05 Hasil"
 [[layers.layers]]
@@ -298,10 +301,14 @@ style = { mode = "unique", transparency = 20 }
 [[layers]]
 path = "b.shp"
 visible = false
-"#,
+
+[[layers]]
+path = "vel.tif"
+style = { mode = "stretch", colors = "#B2182B,#F7F7F7,#2166AC", min = -130, max = 10, midpoint = 0, transparency = 20 }
+"##,
         );
         let m = parse_manifest(&f).unwrap();
-        assert_eq!(m.layers.len(), 2);
+        assert_eq!(m.layers.len(), 3);
         assert!(matches!(&m.layers[0], Item::Group(g) if g.layers.len() == 1));
         assert!(matches!(&m.layers[1], Item::Layer(l) if l.visible == Some(false)));
     }

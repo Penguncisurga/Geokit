@@ -12,6 +12,7 @@ Quick start inside ArcGIS Pro:
 """
 
 import json
+import math
 import os
 import re
 import socket
@@ -94,6 +95,19 @@ PALETTES = {
         [215, 168, 110, 100],
         [141, 110, 99, 100],
     ],
+    "terrain": [
+        [46, 125, 50, 100],
+        [139, 195, 74, 100],
+        [255, 238, 88, 100],
+        [245, 124, 0, 100],
+        [121, 85, 72, 100],
+        [245, 245, 245, 100],
+    ],
+    "gray": [
+        [30, 30, 30, 100],
+        [140, 140, 140, 100],
+        [245, 245, 245, 100],
+    ],
     "category": [
         [31, 119, 180, 100],
         [255, 127, 14, 100],
@@ -163,6 +177,98 @@ def _parse_hex(h):
     if len(s) != 6:
         return [30, 136, 229, 100]
     return [int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), 100]
+
+
+def _parse_hex_strict(h):
+    s = (h or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6 or any(c not in "0123456789abcdefABCDEF" for c in s):
+        raise ValueError(f"Invalid hex color: '{h}' (expected #RRGGBB or #RGB).")
+    return [int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), 100]
+
+
+def _resolve_stretch_stops(preset, custom_colors=None):
+    """Resolve ordered RGBA stops for continuous raster stretch."""
+    if custom_colors:
+        stops = [_parse_hex_strict(c) for c in str(custom_colors).split(",") if c.strip()]
+        if len(stops) < 2:
+            raise ValueError("Custom --colors for raster stretch must contain at least 2 hex colors.")
+        return stops
+    key = (preset or "hazard-pastel").strip().lower()
+    if key in ("klhk", "lulc-klhk", "tutupan-lahan", "category"):
+        raise ValueError(f"Preset '{key}' is discrete/categorical and cannot be used for continuous raster stretch.")
+    if key not in PALETTES:
+        avail = ", ".join(sorted(k for k in PALETTES if k not in ("klhk", "category")))
+        raise ValueError(f"Unknown stretch preset '{preset}'; expected one of: {avail}.")
+    return [list(c) for c in PALETTES[key]]
+
+
+def _build_raster_stretch_ramp(stops, min_val, max_val, midpoint=None):
+    """Build sub-ramp color pairs and piecewise CIMMultipartColorRamp weights for [min_val, max_val]."""
+    if len(stops) < 2:
+        raise ValueError("Raster stretch needs at least 2 color stops.")
+    lo = float(min_val)
+    hi = float(max_val)
+    if not (math.isfinite(lo) and math.isfinite(hi)) or lo >= hi:
+        raise ValueError(f"Raster stretch requires finite min < max (got min={min_val}, max={max_val}).")
+    pairs = [(list(stops[i]), list(stops[i + 1])) for i in range(len(stops) - 1)]
+    if midpoint is None:
+        return pairs, [1.0] * len(pairs)
+    mid = float(midpoint)
+    if not math.isfinite(mid) or not (lo < mid < hi):
+        raise ValueError(f"Raster stretch --midpoint ({midpoint}) must satisfy min ({min_val}) < midpoint < max ({max_val}).")
+    if len(stops) < 3 or len(stops) % 2 == 0:
+        raise ValueError(
+            f"--midpoint requires an odd number of color stops >= 3 (got {len(stops)}) "
+            "so the center stop maps unambiguously to midpoint."
+        )
+    mid_idx = len(stops) // 2
+    left_w = (mid - lo) / float(mid_idx)
+    right_w = (hi - mid) / float(mid_idx)
+    return pairs, ([left_w] * mid_idx) + ([right_w] * mid_idx)
+
+
+def _apply_raster_stretch_cim(lyr, stops, min_val, max_val, midpoint=None):
+    """Apply a continuous CIMRasterStretchColorizer (MinimumMaximum) via getDefinition/setDefinition('V3')."""
+    pairs, weights = _build_raster_stretch_ramp(stops, min_val, max_val, midpoint)
+    cim = lyr.getDefinition("V3")
+    col = getattr(cim, "colorizer", None)
+    if col is None or type(col).__name__ != "CIMRasterStretchColorizer":
+        if hasattr(lyr, "symbology"):
+            sym = lyr.symbology
+            if hasattr(sym, "updateColorizer"):
+                sym.updateColorizer("RasterStretchColorizer")
+                lyr.symbology = sym
+                cim = lyr.getDefinition("V3")
+                col = getattr(cim, "colorizer", None)
+        if col is None or type(col).__name__ != "CIMRasterStretchColorizer":
+            col = arcpy.cim.CreateCIMObjectFromClassName("CIMRasterStretchColorizer", "V3")
+            cim.colorizer = col
+    ramp = arcpy.cim.CreateCIMObjectFromClassName("CIMMultipartColorRamp", "V3")
+    sub_ramps = []
+    for c_from, c_to in pairs:
+        sub = arcpy.cim.CreateCIMObjectFromClassName("CIMLinearContinuousColorRamp", "V3")
+        cs = arcpy.cim.CreateCIMObjectFromClassName("CIMICCColorSpace", "V3")
+        cs.url = "Default RGB"
+        sub.colorSpace = cs
+        fc = arcpy.cim.CreateCIMObjectFromClassName("CIMRGBColor", "V3")
+        fc.values = list(c_from)
+        tc = arcpy.cim.CreateCIMObjectFromClassName("CIMRGBColor", "V3")
+        tc.values = list(c_to)
+        sub.fromColor = fc
+        sub.toColor = tc
+        sub_ramps.append(sub)
+    ramp.colorRamps = sub_ramps
+    ramp.weights = weights
+    col.colorRamp = ramp
+    col.stretchType = "MinimumMaximum"
+    col.useCustomStretchMinMax = True
+    col.customStretchMin = float(min_val)
+    col.customStretchMax = float(max_val)
+    col.statsType = "Dataset"
+    lyr.setDefinition(cim)
+    return weights
 
 
 def _match_klhk_rgba(label, idx):
@@ -480,17 +586,92 @@ def _generated_layout(aprx, m, req, module, build):
     return getattr(lay, build)(arcpy, aprx, m, opts)
 
 
+def _split_gpkg_path(path):
+    """Split '<file>.gpkg[/layer]' into (gpkg_file, sublayer_or_none); (None, None) otherwise."""
+    raw = (path or "").strip()
+    m_sub = re.match(r"^(.*\.gpkg)[\\/](.+)$", raw, re.IGNORECASE)
+    if m_sub:
+        return m_sub.group(1), m_sub.group(2).strip()
+    if raw.lower().endswith(".gpkg"):
+        return raw, None
+    return None, None
+
+
+def _gpkg_datasets(gpkg_path):
+    """List feature classes, tables and rasters inside a GeoPackage via arcpy.da.Walk."""
+    found = []
+    seen = set()
+    for _dp, _dn, names in arcpy.da.Walk(gpkg_path, datatype=["FeatureClass", "Table", "RasterDataset"]):
+        for nm in names:
+            key = nm.lower()
+            if key not in seen:
+                seen.add(key)
+                found.append(nm)
+    return sorted(found)
+
+
+def _resolve_gpkg_target(path, list_fn=None):
+    """Resolve a .gpkg path or .gpkg/<layer> specifier into a full ArcGIS Pro dataset path."""
+    gpkg_path, sub = _split_gpkg_path(path)
+    if gpkg_path is None:
+        return None
+    if not os.path.isfile(gpkg_path):
+        raise ValueError(f"GeoPackage not found: '{gpkg_path}'.")
+    datasets = _gpkg_datasets(gpkg_path) if list_fn is None else list(list_fn(gpkg_path))
+    if not datasets:
+        raise ValueError(f"GeoPackage '{gpkg_path}' contains no feature classes, tables or rasters.")
+    if sub is None:
+        if len(datasets) == 1:
+            return os.path.join(gpkg_path, datasets[0])
+        raise ValueError(
+            f"GeoPackage '{gpkg_path}' contains {len(datasets)} layers ({', '.join(datasets)}). "
+            f"Target one layer explicitly, e.g. '{gpkg_path}/{datasets[0]}' or '{gpkg_path}\\{datasets[0]}'."
+        )
+    want = sub.strip().lstrip("\\/").lower()
+    if not want:
+        raise ValueError(f"Empty layer name in GeoPackage path: '{path}'.")
+    exact = [d for d in datasets if d.lower() == want]
+    if len(exact) == 1:
+        return os.path.join(gpkg_path, exact[0])
+    if "." not in want:
+        short_hits = [d for d in datasets if d.split(".", 1)[-1].lower() == want]
+        if len(short_hits) == 1:
+            return os.path.join(gpkg_path, short_hits[0])
+        if len(short_hits) > 1:
+            raise ValueError(f"Layer name '{sub}' is ambiguous in '{gpkg_path}': {', '.join(short_hits)}")
+    raise ValueError(f"Layer '{sub}' not found in GeoPackage '{gpkg_path}'. Available: {', '.join(datasets)}")
+
+
 def _find_layer_exact(m, name):
     """The one layer named `name` (case ignored) or at group path 'Group/Sub/layer' (/ or \\).
-    Two layers that both match are refused rather than the first one used (audit T8)."""
-    target = "\\".join(_group_parts(name)).lower()
-    if not target:
+    Matches the literal full layer name first before splitting on '/' as a group separator (audit T13),
+    and refuses when multiple layers or both interpretations match different layers (audit T8)."""
+    raw = (name or "").strip().lower()
+    if not raw:
         return None
-    hits = [l for l in m.listLayers()
-            if _long_name(l).lower() == target or (l.name or "").lower() == target]
+    all_layers = m.listLayers()
+    direct_hits = [
+        l for l in all_layers
+        if (l.name or "").strip().lower() == raw or _long_name(l).strip().lower() == raw
+    ]
+    target = "\\".join(_group_parts(name)).lower()
+    group_hits = [
+        l for l in all_layers
+        if (target and _long_name(l).lower() == target)
+        or _long_name(l).replace("\\", "/").lower() == raw
+    ]
+    seen = set()
+    hits = []
+    for lyr in direct_hits + group_hits:
+        if id(lyr) not in seen:
+            seen.add(id(lyr))
+            hits.append(lyr)
     if len(hits) > 1:
-        raise ValueError("%d layers are named '%s': give the group path, one of: %s" % (
-            len(hits), name, ", ".join(_long_name(l).replace("\\", "/") for l in hits)))
+        labels = [_long_name(l).replace("\\", "/") for l in hits]
+        if len(set(labels)) < len(hits):
+            labels = [_long_name(l) for l in hits]
+        raise ValueError("%d layers match '%s': give the group path, one of: %s" % (
+            len(hits), name, ", ".join(labels)))
     return hits[0] if hits else None
 
 
@@ -883,17 +1064,23 @@ def _handle_request(req):
             return {"ok": False, "error": (
                 f"ArcGIS Pro cannot add a GeoJSON file directly: '{path}'. Convert it first to "
                 ".shp, .gpkg or a file geodatabase (for example with 'geokit gp convert').")}
+        try:
+            gpkg_target = _resolve_gpkg_target(path)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if gpkg_target is not None:
+            path = gpkg_target
         if path.lower().endswith(".lyrx"):
             lyr = m.addLayer(arcpy.mp.LayerFile(path), "TOP")[0]
         else:
             lyr = m.addDataFromPath(path)
-        if grp is not None:
+        if grp is not None and hasattr(lyr, "longName"):
             # audit T7: on top of the group, as add-manifest and Pro's own Add Data do
             pos = "BOTTOM" if (req.get("position") or "").lower() == "bottom" else "TOP"
             lyr = _move_into_group(m, lyr, grp, pos)
         if (req.get("name") or "").strip():
             lyr.name = req["name"].strip()
-        if req.get("visible") is not None:
+        if req.get("visible") is not None and hasattr(lyr, "visible"):
             lyr.visible = bool(req["visible"])
         if grp is not None:
             return {"ok": True, "added": lyr.name, "group": grp.longName, "path": path}
@@ -1038,6 +1225,9 @@ def _handle_request(req):
         transparency = req.get("transparency")
         hollow = bool(req.get("hollow", False)) or preset == "boundary"
 
+        if lyr.isFeatureLayer and mode == "stretch":
+            return {"ok": False, "error": "--mode stretch is only supported for raster layers."}
+
         sym = lyr.symbology
         if field and lyr.isFeatureLayer:
             if mode == "graduated":
@@ -1082,30 +1272,62 @@ def _handle_request(req):
                 _style_class_symbol(sym.renderer.symbol, rgb, _shape_type(lyr), req)
             lyr.symbology = sym
         elif lyr.isRasterLayer:
-            if mode != "unique":
-                return {"ok": False, "error": (
-                    "The Pro bridge styles raster layers with mode 'unique' only (class rasters); "
-                    "'%s' is not supported for rasters yet." % mode)}
-            sym.updateColorizer("RasterUniqueValueColorizer")
-            sym.colorizer.field = field or "Value"
-            items = [it for grp in sym.colorizer.groups for it in grp.items]
-            order = [c.strip() for c in str(req.get("classes") or "").split(",") if c.strip()]
+            min_val = req.get("min")
+            max_val = req.get("max")
+            midpoint = req.get("midpoint")
+            if mode == "unique":
+                if min_val is not None or max_val is not None or midpoint is not None:
+                    return {"ok": False, "error": "--min/--max/--midpoint apply to stretch mode, not 'unique'."}
+                sym.updateColorizer("RasterUniqueValueColorizer")
+                sym.colorizer.field = field or "Value"
+                items = [it for grp in sym.colorizer.groups for it in grp.items]
+                order = [c.strip() for c in str(req.get("classes") or "").split(",") if c.strip()]
 
-            def _rank(it):
-                label = str(it.values[0]) if it.values else str(it.label)
-                key = label[:-2] if label.endswith(".0") else label
-                if key in order:
-                    return (0, order.index(key), 0.0)
+                def _rank(it):
+                    label = str(it.values[0]) if it.values else str(it.label)
+                    key = label[:-2] if label.endswith(".0") else label
+                    if key in order:
+                        return (0, order.index(key), 0.0)
+                    try:
+                        return (1, 0, float(label))
+                    except ValueError:
+                        return (2, 0, 0.0)
+
+                items.sort(key=_rank)
+                cols = _sample_palette(preset, len(items), custom_colors, labels=[it.label for it in items])
+                for i, it in enumerate(items):
+                    it.color = {"RGB": cols[i]}
+                lyr.symbology = sym
+            elif mode in ("stretch", "raster") or (
+                mode == "auto" and (min_val is not None or max_val is not None or midpoint is not None)
+            ):
+                if min_val is None or max_val is None:
+                    return {"ok": False, "error": (
+                        "Raster stretch requires both --min and --max (GeoKit will not guess stretch bounds).")}
                 try:
-                    return (1, 0, float(label))
-                except ValueError:
-                    return (2, 0, 0.0)
-
-            items.sort(key=_rank)
-            cols = _sample_palette(preset, len(items), custom_colors, labels=[it.label for it in items])
-            for i, it in enumerate(items):
-                it.color = {"RGB": cols[i]}
-            lyr.symbology = sym
+                    stops = _resolve_stretch_stops(req.get("preset"), custom_colors)
+                    weights = _apply_raster_stretch_cim(lyr, stops, min_val, max_val, midpoint=midpoint)
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
+                if transparency is not None:
+                    lyr.transparency = int(transparency)
+                return {
+                    "ok": True,
+                    "engine": "ArcGIS Pro CIM",
+                    "layer": lyr.name,
+                    "mode": "stretch",
+                    "preset": None if custom_colors else preset,
+                    "stretch_min": float(min_val),
+                    "stretch_max": float(max_val),
+                    "midpoint": float(midpoint) if midpoint is not None else None,
+                    "weights": weights,
+                    "color_stops": ["#%02X%02X%02X" % (c[0], c[1], c[2]) for c in stops],
+                    "transparency": transparency,
+                }
+            else:
+                return {"ok": False, "error": (
+                    "For raster layers, use mode 'unique' (class rasters) or mode 'stretch' with "
+                    "--min and --max (continuous rasters); '%s' is not supported without stretch bounds." % mode)}
 
         if transparency is not None:
             lyr.transparency = int(transparency)

@@ -379,6 +379,9 @@ fn tool_definitions() -> Value {
                     "preset": { "type": "string", "enum": ["hazard", "hazard5", "blue", "earth", "category"], "description": "Color ramp preset (for style)" },
                     "transparency": { "type": "integer", "description": "Transparency 0-100 (for style, default: 25)" },
                     "classes": { "type": "string", "description": "Optional comma-separated ordered class names (for style)" },
+                    "min": { "type": "number", "description": "Minimum stretch value for continuous raster symbology (for style --mode stretch/raster)" },
+                    "max": { "type": "number", "description": "Maximum stretch value for continuous raster symbology (for style --mode stretch/raster)" },
+                    "midpoint": { "type": "number", "description": "Optional midpoint hinge for diverging continuous raster stretch (min < midpoint < max)" },
                     "out": { "type": "string", "description": "Optional output copy path" },
                     "engine": { "type": "string", "enum": ["auto", "arcgis", "arcmap"] }
                 },
@@ -640,7 +643,7 @@ fn tool_definitions() -> Value {
                     "layer": { "type": "string", "description": "Layer name in ArcMap TOC" },
                     "show": { "type": "boolean", "description": "True/false toggle (for visible or labels)" },
                     "field": { "type": "string", "description": "Field name e.g. KELAS_RWN or NAMOBJ (for style or labels; omit for single-symbol or raster)" },
-                    "mode": { "type": "string", "enum": ["auto", "unique", "graduated", "single", "raster"], "description": "ArcObjects renderer mode (for style)" },
+                    "mode": { "type": "string", "enum": ["auto", "unique", "graduated", "single", "stretch", "raster"], "description": "Renderer mode (for style; 'stretch' requires min and max)" },
                     "preset": { "type": "string", "enum": ["hazard", "hazard5", "hazard-pastel", "viridis", "blue", "earth", "terrain", "gray", "category", "klhk", "stream", "road", "boundary", "point"], "description": "Modern cartographic palette or single-symbol preset (for style)" },
                     "colors": { "type": "string", "description": "Custom comma-separated hex color stops e.g. '#2E7D32,#FFF176,#D32F2F' (for style)" },
                     "color": { "type": "string", "description": "Single hex color e.g. '#0288D1' (for single/stream/road/boundary/point)" },
@@ -683,6 +686,9 @@ fn tool_definitions() -> Value {
                     "hollow": { "type": "boolean", "description": "Hollow polygon fill (outline only)" },
                     "transparency": { "type": "integer", "description": "Transparency 0-100 (for style)" },
                     "classes": { "type": "string", "description": "Optional comma-separated ordered class names (for style)" },
+                    "min": { "type": "number", "description": "Minimum stretch value for continuous raster symbology (for style --mode stretch/raster)" },
+                    "max": { "type": "number", "description": "Maximum stretch value for continuous raster symbology (for style --mode stretch/raster)" },
+                    "midpoint": { "type": "number", "description": "Optional midpoint hinge for diverging continuous raster stretch (min < midpoint < max)" },
                     "position": { "type": "string", "enum": ["top", "bottom"], "description": "Layer stack position (for order)" },
                     "view": { "type": "string", "enum": ["layout", "data"], "description": "View mode (for layout)" },
                     "title": { "type": "string", "description": "Layout title text (for layout)" },
@@ -1726,6 +1732,15 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             if let Some(cl) = str_arg(args, "classes") {
                 cli_args.extend(["--classes".into(), cl.into()]);
             }
+            if let Some(mn) = args.get("min").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--min".into(), mn.to_string()]);
+            }
+            if let Some(mx) = args.get("max").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--max".into(), mx.to_string()]);
+            }
+            if let Some(mp) = args.get("midpoint").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--midpoint".into(), mp.to_string()]);
+            }
             if let Some(out) = str_arg(args, "out") {
                 cli_args.extend(["--out".into(), out.into()]);
             }
@@ -2264,6 +2279,15 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(cl) = str_arg(args, "classes") {
                 cli_args.extend(["--classes".into(), cl.into()]);
+            }
+            if let Some(mn) = args.get("min").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--min".into(), mn.to_string()]);
+            }
+            if let Some(mx) = args.get("max").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--max".into(), mx.to_string()]);
+            }
+            if let Some(mp) = args.get("midpoint").and_then(|v| v.as_f64()) {
+                cli_args.extend(["--midpoint".into(), mp.to_string()]);
             }
             if let Some(pos) = str_arg(args, "position") {
                 cli_args.extend(["--position".into(), pos.into()]);

@@ -1453,7 +1453,7 @@ def check_t7_t8_t9_layer_names_and_groups():
         exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
         return ns
 
-    pro = load("scripts/arcgis_pro_live_bridge.py", ("_group_parts", "_long_name", "_find_layer", "_find_layer_exact"))
+    pro = load("scripts/arcgis_pro_live_bridge.py", ("_group_parts", "_long_name", "_find_layer", "_find_layer_exact", "_split_gpkg_path", "_resolve_gpkg_target"))
     m = types.SimpleNamespace(listLayers=lambda: list(toc))
     arcmap = load("addin/arcmap/Install/geokit_addin.py", ("_long_name", "_find_layer", "_find_layer_exact"))
     arcmap["arcpy"] = types.SimpleNamespace(mapping=types.SimpleNamespace(ListLayers=lambda *a: list(toc)))
@@ -2527,6 +2527,177 @@ def check_model_overlay_runner_helpers():
     print("[OK] model overlay runner rules (ranges, top inclusive, rounding, classes) match the Rust golden values")
 
 
+def check_t12_t13_t14_live_bridge_fixes():
+    """T12: .gpkg single/multi-layer resolution on live add.
+    T13: literal layer names with '/' match before group-path splitting; ambiguity refused.
+    T14: Pro CIM raster stretch colorizer with custom bounds, --colors/--preset and --midpoint."""
+    import tempfile
+    import types
+
+    def load_funcs(rel, names, extra_ns=None):
+        tree = ast.parse(open(os.path.join(ROOT, rel), "r", encoding="utf-8").read())
+        keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        ns = dict(extra_ns or {})
+        exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+        return ns
+
+    # --- T12: GeoPackage resolution ---
+    pro = load_funcs(
+        "scripts/arcgis_pro_live_bridge.py",
+        ("_split_gpkg_path", "_gpkg_datasets", "_resolve_gpkg_target",
+         "_group_parts", "_long_name", "_find_layer", "_find_layer_exact",
+         "_parse_hex_strict", "_resolve_stretch_stops", "_build_raster_stretch_ramp",
+         "_apply_raster_stretch_cim", "_sample_palette", "_parse_hex", "_shape_type",
+         "_style_class_symbol", "_class_order", "_feature_class_rank", "_match_klhk_rgba"),
+        {"os": os, "re": re, "math": __import__("math"), "PALETTES": {
+            "hazard-pastel": [[82, 183, 136, 100], [183, 228, 199, 100], [255, 230, 109, 100], [244, 162, 97, 100], [230, 57, 70, 100]],
+            "viridis": [[68, 1, 84, 100], [59, 82, 139, 100], [33, 145, 140, 100], [94, 201, 98, 100], [253, 231, 37, 100]],
+            "terrain": [[46, 125, 50, 100], [139, 195, 74, 100], [255, 238, 88, 100], [245, 124, 0, 100], [121, 85, 72, 100], [245, 245, 245, 100]],
+            "gray": [[30, 30, 30, 100], [140, 140, 140, 100], [245, 245, 245, 100]],
+            "category": [[31, 119, 180, 100]],
+            "klhk": [[0, 68, 27, 100]],
+        }, "KLHK_CLASS_COLORS": [], "HAZARD_RANK": {}},
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        single_gpkg = os.path.join(tmp, "satu.gpkg")
+        multi_gpkg = os.path.join(tmp, "banyak.gpkg")
+        for gp in (single_gpkg, multi_gpkg):
+            with open(gp, "wb") as fh:
+                fh.write(b"SQLite format 3\0")
+        walk_map = {
+            single_gpkg: ["main.batas_desa"],
+            multi_gpkg: ["main.batas_desa", "main.jalan"],
+        }
+        pro["arcpy"] = types.SimpleNamespace(
+            da=types.SimpleNamespace(Walk=lambda p, datatype=None: [(p, [], walk_map[p])]),
+        )
+        assert pro["_resolve_gpkg_target"](single_gpkg) == os.path.join(single_gpkg, "main.batas_desa")
+        assert pro["_resolve_gpkg_target"](multi_gpkg + "/jalan") == os.path.join(multi_gpkg, "main.jalan")
+        assert pro["_resolve_gpkg_target"](multi_gpkg + "\\main.batas_desa") == os.path.join(multi_gpkg, "main.batas_desa")
+        for bad, want in (
+            (multi_gpkg, "main.batas_desa"),
+            (multi_gpkg + "/tidak_ada", "Available: main.batas_desa, main.jalan"),
+        ):
+            try:
+                pro["_resolve_gpkg_target"](bad)
+                raise AssertionError(f"T12 expected failure for {bad}")
+            except ValueError as exc:
+                assert want in str(exc), f"T12 {bad}: {exc}"
+
+    # --- T13: Layer names containing '/' ---
+    def mk_lyr(long_name, group=False):
+        return types.SimpleNamespace(
+            name=long_name.split("\\")[-1], longName=long_name, isGroupLayer=group, visible=True
+        )
+
+    toc_slash = [
+        mk_lyr("Laju vertikal (mm/tahun)"),
+        mk_lyr("05 Hasil", True),
+        mk_lyr("05 Hasil\\Subsidensi (cm/thn)"),
+        mk_lyr("Dasar", True),
+        mk_lyr("Dasar\\Batas"),
+        mk_lyr("A/B"),
+        mk_lyr("A", True),
+        mk_lyr("A\\B"),
+    ]
+    m_slash = types.SimpleNamespace(listLayers=lambda: list(toc_slash))
+    arcmap = load_funcs(
+        "addin/arcmap/Install/geokit_addin.py",
+        ("_long_name", "_find_layer", "_find_layer_exact"),
+        {"re": re, "arcpy": types.SimpleNamespace(mapping=types.SimpleNamespace(ListLayers=lambda *a: list(toc_slash)))},
+    )
+    for app, find in (("Pro", lambda n: pro["_find_layer"](m_slash, n)), ("ArcMap", lambda n: arcmap["_find_layer"](None, None, n))):
+        assert find("laju vertikal (mm/tahun)").name == "Laju vertikal (mm/tahun)", app
+        assert find("05 Hasil/Subsidensi (cm/thn)").longName == "05 Hasil\\Subsidensi (cm/thn)", app
+        assert find("Subsidensi (cm/thn)").longName == "05 Hasil\\Subsidensi (cm/thn)", app
+        assert find("Dasar/Batas").longName == "Dasar\\Batas", app
+        try:
+            find("A/B")
+            raise AssertionError(f"{app} T13 expected ambiguity error on A/B")
+        except ValueError as exc:
+            assert "2 layers match 'A/B'" in str(exc), f"{app} T13 ambiguity: {exc}"
+
+    # --- T14: Pro CIM raster stretch ---
+    def mk_cim_obj(cls_name, _ver="V3"):
+        return types.SimpleNamespace(__class_name__=cls_name)
+
+    pro["arcpy"] = types.SimpleNamespace(cim=types.SimpleNamespace(CreateCIMObjectFromClassName=mk_cim_obj))
+    rel = "scripts/arcgis_pro_live_bridge.py"
+    style_body = _handler_block(rel, '    if action == "style_layer":')
+    exec("def handle_style(action, req, m=None):\n" + style_body + "\n    return None\n", pro)
+
+    saved_cims = []
+    CIMRasterStretchColorizer = type("CIMRasterStretchColorizer", (), {})
+    col_obj = CIMRasterStretchColorizer()
+    cim_doc = types.SimpleNamespace(colorizer=col_obj)
+    r_lyr = types.SimpleNamespace(
+        name="laju_vertikal",
+        isFeatureLayer=False,
+        isRasterLayer=True,
+        symbology=types.SimpleNamespace(updateColorizer=lambda *a: None),
+        getDefinition=lambda ver: cim_doc,
+        setDefinition=lambda doc: saved_cims.append(doc),
+        transparency=0,
+    )
+    pro["_find_layer"] = lambda m_, n: r_lyr
+    res = pro["handle_style"](
+        "style_layer",
+        {
+            "layer": "laju_vertikal",
+            "mode": "stretch",
+            "colors": "#B2182B,#F7F7F7,#2166AC",
+            "min": -130,
+            "max": 10,
+            "midpoint": 0,
+            "transparency": 25,
+        },
+        None,
+    )
+    assert res["ok"] and res["mode"] == "stretch", res
+    assert res["weights"] == [130.0, 10.0], res
+    assert saved_cims and cim_doc.colorizer.stretchType == "MinimumMaximum"
+    assert cim_doc.colorizer.useCustomStretchMinMax is True
+    assert cim_doc.colorizer.customStretchMin == -130.0 and cim_doc.colorizer.customStretchMax == 10.0
+    assert cim_doc.colorizer.colorRamp.weights == [130.0, 10.0]
+    assert len(cim_doc.colorizer.colorRamp.colorRamps) == 2
+    assert r_lyr.transparency == 25
+
+    # Preset without midpoint gives equal weights
+    res_eq = pro["handle_style"](
+        "style_layer",
+        {"layer": "laju_vertikal", "mode": "stretch", "preset": "viridis", "min": 0, "max": 100},
+        None,
+    )
+    assert res_eq["ok"] and res_eq["weights"] == [1.0, 1.0, 1.0, 1.0], res_eq
+
+    # Missing bounds or invalid midpoint / even stops fail cleanly
+    for bad_req in (
+        {"layer": "laju_vertikal", "mode": "stretch"},
+        {"layer": "laju_vertikal", "mode": "stretch", "min": 10, "max": 0},
+        {"layer": "laju_vertikal", "mode": "stretch", "min": -10, "max": 10, "midpoint": 10},
+        {"layer": "laju_vertikal", "mode": "stretch", "preset": "terrain", "min": -10, "max": 10, "midpoint": 0},
+        {"layer": "laju_vertikal", "mode": "stretch", "colors": "#B2182B,#ZZZ", "min": 0, "max": 10},
+    ):
+        err = pro["handle_style"]("style_layer", bad_req, None)
+        assert not err["ok"], f"T14 expected rejection for {bad_req}: {err}"
+
+    # Unique value colorizer on rasters still works untouched
+    uv_items = [
+        types.SimpleNamespace(values=[2], label="2", color=None),
+        types.SimpleNamespace(values=[1], label="1", color=None),
+    ]
+    uv_sym = types.SimpleNamespace(
+        colorizer=types.SimpleNamespace(field="", groups=[types.SimpleNamespace(items=uv_items)]),
+        updateColorizer=lambda name: None,
+    )
+    uv_lyr = types.SimpleNamespace(name="kelas", isFeatureLayer=False, isRasterLayer=True, symbology=uv_sym)
+    pro["_find_layer"] = lambda m_, n: uv_lyr
+    uv_res = pro["handle_style"]("style_layer", {"layer": "kelas", "mode": "unique", "preset": "hazard-pastel"}, None)
+    assert uv_res["ok"] and uv_items[0].color is not None and uv_items[1].color is not None, uv_res
+
+    print("[OK] T12/T13/T14 live bridge fixes: .gpkg resolution, '/' layer names, Pro CIM raster stretch")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -2563,4 +2734,5 @@ if __name__ == "__main__":
     check_model_validate_runner_helpers()
     check_insar_runner_helpers()
     check_model_overlay_runner_helpers()
+    check_t12_t13_t14_live_bridge_fixes()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")
