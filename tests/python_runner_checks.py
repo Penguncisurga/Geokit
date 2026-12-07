@@ -2548,7 +2548,8 @@ def check_t12_t13_t14_live_bridge_fixes():
          "_group_parts", "_long_name", "_find_layer", "_find_layer_exact",
          "_parse_hex_strict", "_resolve_stretch_stops", "_build_raster_stretch_ramp",
          "_apply_raster_stretch_cim", "_sample_palette", "_parse_hex", "_shape_type",
-         "_style_class_symbol", "_class_order", "_feature_class_rank", "_match_klhk_rgba"),
+         "_style_class_symbol", "_class_order", "_feature_class_rank", "_match_klhk_rgba",
+         "_item_key", "_class_colors"),
         {"os": os, "re": re, "math": __import__("math"), "PALETTES": {
             "hazard-pastel": [[82, 183, 136, 100], [183, 228, 199, 100], [255, 230, 109, 100], [244, 162, 97, 100], [230, 57, 70, 100]],
             "viridis": [[68, 1, 84, 100], [59, 82, 139, 100], [33, 145, 140, 100], [94, 201, 98, 100], [253, 231, 37, 100]],
@@ -2695,6 +2696,19 @@ def check_t12_t13_t14_live_bridge_fixes():
     uv_res = pro["handle_style"]("style_layer", {"layer": "kelas", "mode": "unique", "preset": "hazard-pastel"}, None)
     assert uv_res["ok"] and uv_items[0].color is not None and uv_items[1].color is not None, uv_res
 
+    # --- class colors keep their position in `classes` when a class has no cell ---
+    item = lambda v, lbl=None: types.SimpleNamespace(values=[v], label=lbl or str(v))
+    pastel = pro["PALETTES"]["hazard-pastel"]
+    three = pro["_sample_palette"]("hazard-pastel", 3)
+    got = pro["_class_colors"]("hazard-pastel", [item("Sedang"), item("Tinggi")], ["Rendah", "Sedang", "Tinggi"], None)
+    assert got == [three[1], three[2]], got
+    assert three[1] == pastel[2], three  # Sedang: the middle (yellow) stop, not the green end
+    # numeric raster values (`2.0`) match `classes` by text; an unlisted value comes after
+    got = pro["_class_colors"]("hazard-pastel", [item(2.0, "2"), item(9.0, "9")], ["1", "2", "3"], None)
+    assert got == [pro["_sample_palette"]("hazard-pastel", 4)[1], pro["_sample_palette"]("hazard-pastel", 4)[3]], got
+    # without `classes`: unchanged, the palette spans the items present
+    assert pro["_class_colors"]("hazard-pastel", [item("A"), item("B")], [], None) == pro["_sample_palette"]("hazard-pastel", 2)
+    print("[OK] Pro unique-value colors keep their `classes` position when a class is empty")
     print("[OK] T12/T13/T14 live bridge fixes: .gpkg resolution, '/' layer names, Pro CIM raster stretch")
 
 

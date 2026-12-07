@@ -501,13 +501,38 @@ def _class_order(req):
     return [c.strip() for c in str(req.get("classes") or "").split(",") if c.strip()]
 
 
-def _feature_class_rank(item, order):
-    """Sort key for unique-value items: `classes` order first, then hazard rank, then label."""
+def _item_key(item):
+    """Class value of a unique-value item as text (`3.0` -> `3`), to match `classes`."""
     value = item.values[0] if getattr(item, "values", None) else item.label
     if isinstance(value, (list, tuple)):
         value = value[0] if value else item.label
     key = str(value)
-    key = key[:-2] if key.endswith(".0") else key
+    return key[:-2] if key.endswith(".0") else key
+
+
+def _class_colors(preset, items, order, custom_colors):
+    """Colors of sorted unique-value items. With `classes`, the palette spans every listed
+    class and each class keeps the color of its position, so a class missing from the data
+    does not shift the others (Sedang stays yellow when no cell is Rendah); values not
+    listed take the colors after them."""
+    if not order:
+        return _sample_palette(preset, len(items), custom_colors, labels=[it.label for it in items])
+    extra = [it.label for it in items if _item_key(it) not in order]
+    palette = _sample_palette(preset, len(order) + len(extra), custom_colors, labels=order + extra)
+    cols, nxt = [], len(order)
+    for it in items:
+        key = _item_key(it)
+        if key in order:
+            cols.append(palette[order.index(key)])
+        else:
+            cols.append(palette[nxt])
+            nxt += 1
+    return cols
+
+
+def _feature_class_rank(item, order):
+    """Sort key for unique-value items: `classes` order first, then hazard rank, then label."""
+    key = _item_key(item)
     if key in order:
         return (0, order.index(key), "")
     return (1, HAZARD_RANK.get(str(item.label).lower(), 999), str(item.label))
@@ -1253,7 +1278,7 @@ def _handle_request(req):
                     items.extend(grp.items)
                 order = _class_order(req)
                 items.sort(key=lambda it: _feature_class_rank(it, order))
-                cols = _sample_palette(preset, len(items), custom_colors, labels=[it.label for it in items])
+                cols = _class_colors(preset, items, order, custom_colors)
                 shape = _shape_type(lyr)
                 for i, it in enumerate(items):
                     _style_class_symbol(it.symbol, cols[i], shape, req)
@@ -1281,20 +1306,19 @@ def _handle_request(req):
                 sym.updateColorizer("RasterUniqueValueColorizer")
                 sym.colorizer.field = field or "Value"
                 items = [it for grp in sym.colorizer.groups for it in grp.items]
-                order = [c.strip() for c in str(req.get("classes") or "").split(",") if c.strip()]
+                order = _class_order(req)
 
                 def _rank(it):
-                    label = str(it.values[0]) if it.values else str(it.label)
-                    key = label[:-2] if label.endswith(".0") else label
+                    key = _item_key(it)
                     if key in order:
                         return (0, order.index(key), 0.0)
                     try:
-                        return (1, 0, float(label))
+                        return (1, 0, float(key))
                     except ValueError:
                         return (2, 0, 0.0)
 
                 items.sort(key=_rank)
-                cols = _sample_palette(preset, len(items), custom_colors, labels=[it.label for it in items])
+                cols = _class_colors(preset, items, order, custom_colors)
                 for i, it in enumerate(items):
                     it.color = {"RGB": cols[i]}
                 lyr.symbology = sym
