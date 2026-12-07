@@ -55,6 +55,12 @@ pub enum RasterCommand {
         /// Output CSV or DBF table path
         #[arg(short, long)]
         out: PathBuf,
+        /// Add ZONE_CELLS and COVER_PCT: share of each zone's cells that hold a value (ArcGIS Pro)
+        #[arg(long)]
+        coverage: bool,
+        /// Comma-separated percentiles 0-100 added as PCT<n> columns, e.g. 5,50,95 (ArcGIS Pro)
+        #[arg(long, value_delimiter = ',')]
+        percentiles: Vec<f64>,
     },
     /// Reclassify a continuous raster into integer classes (e.g. 1-5) with optional MajorityFilter smoothing
     Reclass {
@@ -301,6 +307,26 @@ struct RasterPayload {
     band_map: Option<std::collections::BTreeMap<String, u32>>,
     composite_bands: Option<Vec<u32>>,
     aoi: Option<String>,
+    coverage: Option<bool>,
+    percentiles: Option<Vec<f64>>,
+}
+
+/// --coverage and --percentiles need ArcGIS Pro; percentiles must lie in 0-100.
+fn check_zonal_extras(
+    coverage: bool,
+    percentiles: &[f64],
+    resolved: ResolvedBackend,
+) -> Result<()> {
+    if (coverage || !percentiles.is_empty()) && resolved != ResolvedBackend::Arcgis {
+        bail!("`raster zonal-stats --coverage/--percentiles` needs ArcGIS Pro.");
+    }
+    if let Some(p) = percentiles
+        .iter()
+        .find(|p| !(p.is_finite() && (0.0..=100.0).contains(*p)))
+    {
+        bail!("--percentiles must be between 0 and 100 (got {p}).");
+    }
+    Ok(())
 }
 
 pub fn run(
@@ -381,6 +407,8 @@ pub fn run(
             zones,
             zone_field,
             out,
+            coverage,
+            percentiles,
         } => {
             if !input.is_file() {
                 bail!("Input raster does not exist: {}", input.display());
@@ -388,12 +416,15 @@ pub fn run(
             if !zones.exists() {
                 bail!("Zones dataset does not exist: {}", zones.display());
             }
+            check_zonal_extras(coverage, &percentiles, resolved)?;
             let payload = RasterPayload {
                 action: "raster_zonal_stats".into(),
                 input: abs_string(&input),
                 out: abs_string(&out),
                 zones: Some(abs_string(&zones)),
                 zone_field: Some(zone_field),
+                coverage: coverage.then_some(true),
+                percentiles: (!percentiles.is_empty()).then_some(percentiles),
                 ..Default::default()
             };
             if resolved == ResolvedBackend::Arcmap {

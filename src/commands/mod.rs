@@ -17,6 +17,7 @@ pub mod fetch_stac;
 pub mod gp;
 pub mod hydro;
 pub mod init;
+pub mod insar;
 pub mod layout;
 pub mod live;
 pub mod live_manifest;
