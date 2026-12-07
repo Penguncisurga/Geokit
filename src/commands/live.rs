@@ -287,7 +287,7 @@ pub enum LiveCommand {
         /// Attribute field to symbolize (omit for single-symbol lines/points/boundaries or rasters)
         #[arg(long)]
         field: Option<String>,
-        /// Renderer mode: auto, unique (N categories), graduated (numeric breaks), single, or raster
+        /// Renderer mode: auto, unique (N categories), graduated (numeric breaks), single, stretch, or raster
         #[arg(long, default_value = "auto")]
         mode: String,
         /// Color preset: hazard, hazard5, hazard-pastel, viridis, blue, earth, terrain, gray, category, klhk (23-class Indonesian Land Cover), stream, road, boundary, point
@@ -332,6 +332,15 @@ pub enum LiveCommand {
         /// Optional comma-separated ordered class names (e.g. "Sangat Rendah,Rendah,Sedang,Tinggi,Sangat Tinggi")
         #[arg(long)]
         classes: Option<String>,
+        /// Minimum stretch value for continuous raster symbology (`--mode stretch` / `--mode raster`)
+        #[arg(long, allow_hyphen_values = true)]
+        min: Option<f64>,
+        /// Maximum stretch value for continuous raster symbology (`--mode stretch` / `--mode raster`)
+        #[arg(long, allow_hyphen_values = true)]
+        max: Option<f64>,
+        /// Midpoint hinge value for diverging continuous raster stretch (must satisfy min < midpoint < max)
+        #[arg(long, allow_hyphen_values = true)]
+        midpoint: Option<f64>,
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
@@ -1138,6 +1147,69 @@ fn is_gdb_member_path(path: &Path) -> bool {
     false
 }
 
+fn is_gpkg_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("gpkg"))
+            .unwrap_or(false)
+}
+
+/// Returns true if `path` refers to a layer inside an existing `.gpkg` GeoPackage file
+/// (e.g. `D:\data\project.gpkg\batas_desa` or `D:\data\project.gpkg/main.batas_desa`).
+fn is_gpkg_member_path(path: &Path) -> bool {
+    for anc in path.ancestors().skip(1) {
+        if is_gpkg_file(anc) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Validates continuous raster stretch bounds so callers fail early with explicit messages
+/// instead of letting invalid or partial bounds reach the GIS bridge.
+fn validate_raster_stretch_args(
+    mode: &str,
+    min: Option<f64>,
+    max: Option<f64>,
+    midpoint: Option<f64>,
+) -> Result<()> {
+    for (name, val) in [("--min", min), ("--max", max), ("--midpoint", midpoint)] {
+        if let Some(v) = val {
+            if !v.is_finite() {
+                bail!("{name} must be a finite number.");
+            }
+        }
+    }
+    let (lo, hi) = match (min, max) {
+        (Some(lo), Some(hi)) => {
+            if lo >= hi {
+                bail!("--min ({lo}) must be strictly less than --max ({hi}).");
+            }
+            (lo, hi)
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            bail!("Both --min and --max are required together (min < max).");
+        }
+        (None, None) => {
+            if midpoint.is_some() {
+                bail!("--midpoint requires both --min and --max.");
+            }
+            if mode.eq_ignore_ascii_case("stretch") {
+                bail!("--mode stretch requires both --min and --max (GeoKit will not guess stretch bounds).");
+            }
+            return Ok(());
+        }
+    };
+    if let Some(mid) = midpoint {
+        if !(lo < mid && mid < hi) {
+            bail!("--midpoint ({mid}) must satisfy --min ({lo}) < midpoint < --max ({hi}).");
+        }
+    }
+    Ok(())
+}
+
 fn is_live_addable_file(path: &Path) -> bool {
     if !path.is_file() {
         return false;
@@ -1175,7 +1247,7 @@ fn resolve_live_add_targets_unchecked(raw: &Path) -> Result<Vec<PathBuf>> {
         );
     }
 
-    if is_gdb_member_path(&path) {
+    if is_gdb_member_path(&path) || is_gpkg_member_path(&path) {
         return Ok(vec![path]);
     }
 
@@ -1537,30 +1609,39 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
             hollow,
             transparency,
             classes,
+            min,
+            max,
+            midpoint,
             port,
-        } => send_live_request(
-            port,
-            &json!({
-                "action": "style_layer",
-                "layer": layer,
-                "field": field,
-                "mode": mode,
-                "preset": preset,
-                "colors": colors,
-                "color": color,
-                "classes_count": classes_count,
-                "break_method": break_method,
-                "outline_color": outline_color,
-                "outline_width": outline_width,
-                "outline_style": outline_style,
-                "width": width,
-                "size": size,
-                "marker": marker,
-                "hollow": hollow,
-                "transparency": transparency.map(|t| t.min(100)),
-                "classes": classes,
-            }),
-        )?,
+        } => {
+            validate_raster_stretch_args(&mode, min, max, midpoint)?;
+            send_live_request(
+                port,
+                &json!({
+                    "action": "style_layer",
+                    "layer": layer,
+                    "field": field,
+                    "mode": mode,
+                    "preset": preset,
+                    "colors": colors,
+                    "color": color,
+                    "classes_count": classes_count,
+                    "break_method": break_method,
+                    "outline_color": outline_color,
+                    "outline_width": outline_width,
+                    "outline_style": outline_style,
+                    "width": width,
+                    "size": size,
+                    "marker": marker,
+                    "hollow": hollow,
+                    "transparency": transparency.map(|t| t.min(100)),
+                    "classes": classes,
+                    "min": min,
+                    "max": max,
+                    "midpoint": midpoint,
+                }),
+            )?
+        }
         LiveCommand::Order {
             layer,
             position,
@@ -1898,6 +1979,46 @@ mod tests {
         let fc = gdb.join("batas_desa");
         let fc_res = resolve_live_add_targets(&fc).unwrap();
         assert_eq!(fc_res, vec![fc]);
+
+        // 4. .gpkg file and .gpkg\layer / .gpkg/main.layer pass through for bridge inspection (T12)
+        let gpkg = root.join("data.gpkg");
+        fs::write(&gpkg, b"SQLite format 3\0").unwrap();
+        assert_eq!(resolve_live_add_targets(&gpkg).unwrap(), vec![gpkg.clone()]);
+        let gpkg_sub = gpkg.join("main.batas_desa");
+        assert_eq!(resolve_live_add_targets(&gpkg_sub).unwrap(), vec![gpkg_sub]);
+        let gpkg_slash = PathBuf::from(format!("{}/jalan", gpkg.display()));
+        assert_eq!(
+            resolve_live_add_targets(&gpkg_slash).unwrap(),
+            vec![gpkg_slash]
+        );
+        let missing_gpkg = root.join("missing.gpkg").join("layer");
+        assert!(resolve_live_add_targets(&missing_gpkg).is_err());
+    }
+
+    #[test]
+    fn test_validate_raster_stretch_args_t14() {
+        assert!(
+            validate_raster_stretch_args("stretch", Some(-130.0), Some(10.0), Some(0.0)).is_ok()
+        );
+        assert!(validate_raster_stretch_args("stretch", Some(0.0), Some(100.0), None).is_ok());
+        // ArcMap raster mode without min/max remains allowed at CLI validation
+        assert!(validate_raster_stretch_args("raster", None, None, None).is_ok());
+        // Pro stretch mode requires both min and max
+        assert!(validate_raster_stretch_args("stretch", None, None, None).is_err());
+        assert!(validate_raster_stretch_args("stretch", Some(0.0), None, None).is_err());
+        assert!(validate_raster_stretch_args("stretch", None, Some(10.0), None).is_err());
+        // Strict ordering: min < midpoint < max
+        assert!(validate_raster_stretch_args("stretch", Some(10.0), Some(10.0), None).is_err());
+        assert!(validate_raster_stretch_args("stretch", Some(20.0), Some(10.0), None).is_err());
+        assert!(
+            validate_raster_stretch_args("stretch", Some(-130.0), Some(10.0), Some(10.0)).is_err()
+        );
+        assert!(
+            validate_raster_stretch_args("stretch", Some(-130.0), Some(10.0), Some(-130.0))
+                .is_err()
+        );
+        assert!(validate_raster_stretch_args("stretch", None, None, Some(0.0)).is_err());
+        assert!(validate_raster_stretch_args("stretch", Some(f64::NAN), Some(10.0), None).is_err());
     }
 
     #[test]
