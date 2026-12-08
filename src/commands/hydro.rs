@@ -191,6 +191,8 @@ pub enum HydroCommand {
     DesignStorm(Box<super::design_storm_cli::DesignStormArgs>),
     /// Synthetic unit hydrograph for 1 mm by SNI 2415:2016 (SCS, Nakayasu, Snyder-Alexeyev, ITB-1, ITB-2) with a volume check that fails by default, and the flood hydrograph of an effective-rain hyetograph (native)
     UnitHydrograph(Box<super::unit_hydrograph_cli::UnitHydrographArgs>),
+    /// Open-channel capacity by Manning/Strickler (KP-03 2013, Permen PU 12/2014): single or compound section, mixed roughness, Froude class, freeboard, normal depth of a design discharge and a rating curve with the non-monotonic check (native)
+    Channel(Box<super::channel_cli::ChannelArgs>),
 }
 
 /// Flags of `hydro usle` (boxed in `HydroCommand`: the largest variant by far).
@@ -381,6 +383,7 @@ pub fn run(
         HydroCommand::Musle(args) => return super::musle::run(*args),
         HydroCommand::DesignStorm(args) => return super::design_storm_cli::run(*args),
         HydroCommand::UnitHydrograph(args) => return super::unit_hydrograph_cli::run(*args),
+        HydroCommand::Channel(args) => return super::channel_cli::run(*args),
         other => other,
     };
     let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
@@ -392,7 +395,8 @@ pub fn run(
         | HydroCommand::Rainfall(_)
         | HydroCommand::Musle(_)
         | HydroCommand::DesignStorm(_)
-        | HydroCommand::UnitHydrograph(_) => {
+        | HydroCommand::UnitHydrograph(_)
+        | HydroCommand::Channel(_) => {
             unreachable!("handled above")
         }
         HydroCommand::Delineate {

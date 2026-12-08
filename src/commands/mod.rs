@@ -1,6 +1,8 @@
 pub mod accuracy;
 pub mod agri;
 pub mod audit;
+pub mod channel;
+pub mod channel_cli;
 pub mod clean;
 pub mod coastal;
 pub mod coastal_report;
