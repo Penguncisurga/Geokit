@@ -354,6 +354,8 @@ geokit live export --out ./peta_perkabig.png --dpi 300
 geokit live layout --template perkabig --paper a1 --orientation auto --logo ./logo.png --title "PETA DESA" --zoom-layer batas_desa
 # A layout template from your own ArcGIS Pro install (not bundled with GeoKit; an unknown name lists the available ones)
 geokit live layout --template esri --esri-name "Title Bar A4 Landscape" --map Map3 --title "PETA LOKASI" --zoom-layer batas_studi
+# A journal figure: Elsevier single column (90 mm), 7 pt text, DMS grid, legend, panel "a", TIFF at the journal minimum DPI (Pro)
+geokit live layout --template figure --journal elsevier --col single --grid-mode dms --legend --panel a --artwork combination --out ./fig1.tif --zoom-layer batas_studi
 # RBI sheet (SNI 6502, 1:10.000-1:250.000) and KLHK map (Perdirjen PKTL P.6/2017) on the official paper size
 geokit live layout --template rbi --scale 25000 --map Map3 --zoom-layer batas_studi
 geokit live layout --template klhk --scale 50000 --map Map3 --title "PETA AREAL KERJA" --area-layer batas_studi --signature-parties

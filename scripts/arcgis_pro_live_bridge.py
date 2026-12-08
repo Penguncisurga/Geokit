@@ -1422,6 +1422,8 @@ def _handle_request(req):
             return _generated_layout(aprx, m, req, "geokit_pro_layout_sni", "build_%s_layout" % template)
         if template == "geologi":
             return _generated_layout(aprx, m, req, "geokit_pro_layout_geologi", "build_geologi_layout")
+        if template == "figure":
+            return _generated_layout(aprx, m, req, "geokit_pro_layout_figure", "build_figure_layout")
         lyt = _target_layout(aprx, m, req, need_map=False)
         key_map = {
             "title": ("lbl_judul", "title", "judul"),

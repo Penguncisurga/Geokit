@@ -714,7 +714,15 @@ fn tool_definitions() -> Value {
                     "scale": { "type": "string", "description": "Target scale or 'auto' to snap to standard scale (for zoom); for the rbi layout 10000, 25000, 50000 or 250000 (SNI 6502), for klhk 25000, 50000, 100000 or 250000 (Perdirjen PKTL P.6/2017)" },
                     "halo": { "type": "boolean", "description": "White halo around labels (for labels, default: true)" },
                     "font_size": { "type": "number", "description": "Label font size in pt (for labels)" },
-                    "template": { "type": "string", "enum": ["perkabig", "rbi", "klhk", "geologi", "esri"], "description": "Layout generator (for layout): perkabig (PerKaBIG No. 3/2016 7-section layout), rbi (SNI 6502 Lampiran D, needs scale), klhk (Perdirjen PKTL P.6/2017 Tabel 3, needs scale), geologi (SNI 13-4691-1998 Gambar 7, portrait, needs scale) or esri (a template imported from the user's own ArcGIS Pro installation, named by esri_name); rbi, klhk, geologi and esri are ArcGIS Pro only" },
+                    "template": { "type": "string", "enum": ["perkabig", "rbi", "klhk", "geologi", "esri", "figure"], "description": "Layout generator (for layout): perkabig (PerKaBIG No. 3/2016 7-section layout), rbi (SNI 6502 Lampiran D, needs scale), klhk (Perdirjen PKTL P.6/2017 Tabel 3, needs scale), geologi (SNI 13-4691-1998 Gambar 7, portrait, needs scale), esri (a template imported from the user's own ArcGIS Pro installation, named by esri_name) or figure (a journal figure sized by journal and col/width_mm); rbi, klhk, geologi, esri and figure are ArcGIS Pro only" },
+                    "journal": { "type": "string", "enum": ["elsevier", "nature", "springer", "iop", "wiley", "mdpi", "tf", "forum-geografi", "ijg", "mgi", "jil", "jgsm"], "description": "figure: journal whose figure rules apply" },
+                    "col": { "type": "string", "enum": ["single", "1.5", "double"], "description": "figure: column width from the journal catalog" },
+                    "width_mm": { "type": "number", "description": "figure: page width in mm; required for journals the catalog gives no column width (tf, mdpi, forum-geografi, ijg, mgi, jil)" },
+                    "height_mm": { "type": "number", "description": "figure: page height in mm (default: from the map shape; checked against the journal maximum)" },
+                    "artwork": { "type": "string", "enum": ["halftone", "combination", "line"], "description": "figure with out: artwork type, picks the journal's minimum DPI; required with out" },
+                    "font_pt": { "type": "number", "description": "figure: text size in pt (default: the journal minimum; required when the catalog gives none)" },
+                    "panel": { "type": "string", "description": "figure: panel label in the journal's form, e.g. a (Nature) or (a) (IOP)" },
+                    "legend": { "type": "boolean", "description": "figure: add a legend in the bottom right corner of the map" },
                     "unit_layer": { "type": "string", "description": "geologi: map layer of the geological units, listed under item 5 (Uraian satuan); the other layers go to item 6" },
                     "section_image": { "type": "string", "description": "geologi: the user's own cross-section picture (PNG/JPG) for item 9" },
                     "declination": { "type": "number", "description": "Magnetic declination in degrees, east positive, for the rbi north diagram; omitted means left to fill in by hand" },
@@ -756,10 +764,10 @@ fn tool_definitions() -> Value {
                     "hide_legend": { "type": "string", "description": "Comma-separated layer names to remove from Layout Legend e.g. 'hillshade,Basemap'" },
                     "lyr": { "type": "string", "description": "Path to .lyr symbology file (for symbology)" },
                     "where": { "type": "string", "description": "SQL WHERE clause (for select or definition-query)" },
-                    "out": { "type": "string", "description": "Output file path (for export or save)" },
+                    "out": { "type": "string", "description": "Output file path (for export or save; for layout with template=figure, the exported figure)" },
                     "out_dir": { "type": "string", "description": "Output directory for batch atlas exported maps (for atlas)" },
                     "format": { "type": "string", "enum": ["pdf", "png", "jpg"], "description": "Export format for atlas (default: pdf)" },
-                    "dpi": { "type": "integer", "description": "Export DPI (default: 300 print-ready, for export or atlas)" },
+                    "dpi": { "type": "integer", "description": "Export DPI (default: 300 print-ready, for export or atlas; for template=figure the journal minimum, and lower is refused)" },
                     "title_prefix": { "type": "string", "description": "Optional map title prefix for atlas pages" },
                     "region_prefix": { "type": "string", "description": "Optional prefix prepended to each atlas page region label e.g. 'KECAMATAN '" },
                     "region_element": { "type": "string", "description": "Optional layout text element name for region label (defaults to PerKaBIG lbl_nama_wilayah)" },
@@ -2587,6 +2595,19 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(en) = str_arg(args, "esri_name") {
                 cli_args.extend(["--esri-name".into(), en.into()]);
+            }
+            for key in ["journal", "col", "artwork", "panel"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{key}"), v.into()]);
+                }
+            }
+            for key in ["width_mm", "height_mm", "font_pt"] {
+                if let Some(v) = args.get(key).and_then(Value::as_f64) {
+                    cli_args.push(format!("--{}={v}", key.replace('_', "-")));
+                }
+            }
+            if bool_arg(args, "legend") {
+                cli_args.push("--legend".into());
             }
             for key in ["declination", "contour_interval"] {
                 if let Some(v) = args.get(key).and_then(|v| v.as_f64()) {

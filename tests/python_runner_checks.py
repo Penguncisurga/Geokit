@@ -46,6 +46,7 @@ def check_syntax():
         "scripts/arcgis_pro_live_bridge.py",
         "scripts/arcgis_pro_layout_perkabig.py",
         "scripts/arcgis_pro_layout_perkabig_geometry.py",
+        "scripts/arcgis_pro_layout_figure.py",
         "addin/arcmap/build_addin.py",
     ]
     for rel in py3_files:
@@ -321,6 +322,7 @@ def check_pyflakes_and_runner_stubs():
         ("scripts/arcgis_pro_live_bridge.py", False),
         ("scripts/arcgis_pro_layout_perkabig.py", False),
         ("scripts/arcgis_pro_layout_perkabig_geometry.py", False),
+        ("scripts/arcgis_pro_layout_figure.py", False),
         ("addin/arcmap/Install/geokit_addin.py", True),
         ("addin/arcmap/Install/com_core.py", True),
         ("addin/arcmap/Install/symbology.py", True),
@@ -2125,7 +2127,8 @@ def check_pro_sni_layout_specs():
     assert sp.geologi_geometry("a3")["page"] == (29.7, 42.0), "A sizes turn upright"
     assert sni._north_text(None, None).count("(diisi manual)") == 1
     live = open(os.path.join(ROOT, "src", "commands", "live.rs"), encoding="utf-8").read()
-    for f in ("geokit_pro_layout_sni.py", "geokit_pro_layout_sni_specs.py", "geokit_pro_layout_geologi.py"):
+    for f in ("geokit_pro_layout_sni.py", "geokit_pro_layout_sni_specs.py", "geokit_pro_layout_geologi.py",
+              "geokit_pro_layout_figure.py"):
         assert '"%s"' % f in live, "install-pro-bridge must ship " + f
     assert "RBI_SCALES: [u32; 4] = [10_000, 25_000, 50_000, 250_000]" in live
     assert "KLHK_SCALES: [u32; 4] = [25_000, 50_000, 100_000, 250_000]" in live
@@ -2911,6 +2914,45 @@ def check_k1_cartography():
     print("[OK] K1: strict hex, exact ColorBrewer palettes, PerKaBIG logo size and auto orientation")
 
 
+def check_k2_figure_helpers():
+    """PR-K2: the figure page is exactly the journal width, its height follows the map or is
+    checked against the journal maximum, and grid and scale bar steps are round."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gk_fig", os.path.join(ROOT, "scripts", "arcgis_pro_layout_figure.py"))
+    fig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fig)
+    g = fig.figure_geometry(90.0, None, (0.0, 0.0, 2000.0, 6000.0), 7.0, True)
+    band = g["band"]
+    assert abs(band - (fig.TICK_MM + fig.LABEL_GAP_MM + 7.0 * fig.PT_MM * 1.2)) < 1e-9
+    x1, y1, x2, y2 = g["frame"]
+    assert g["page"][0] == 90.0 and abs((y2 - y1) - 3.0 * (x2 - x1)) < 1e-9
+    assert abs(g["page"][1] - (y2 + band)) < 1e-9
+    fixed = fig.figure_geometry(85.0, 120.0, (0.0, 0.0, 1.0, 1.0), 8.0, False)
+    assert fixed["page"] == (85.0, 120.0) and fixed["band"] == fig.LINE_MARGIN_MM
+    for bad in ((5.0, None, (0, 0, 1, 1), 7.0, True), (90.0, None, (0, 0, 0, 1), 7.0, True),
+                (90.0, 5.0, (0, 0, 1, 1), 7.0, True)):
+        try:
+            fig.figure_geometry(*bad)
+        except ValueError:
+            continue
+        raise AssertionError("figure_geometry accepted %r" % (bad,))
+    fig.check_height(240.0, 240.0)
+    fig.check_height(500.0, None)
+    try:
+        fig.check_height(251.7, 240.0)
+        raise AssertionError("check_height accepted 251.7 > 240")
+    except ValueError as exc:
+        assert "251.7 mm" in str(exc) and "240.0 mm" in str(exc)
+    assert fig.nice_step(1200.0, fig.DMS_STEPS_S) == 300
+    assert fig.nice_step(10.0 ** 9, [1, 2]) == 2
+    assert fig.scale_division(4000.0) == (False, 500.0)
+    assert fig.scale_division(60000.0) == (True, 5.0)
+    assert fig.scale_division(700.0) == (False, 100.0)
+    print("[OK] K2: figure page and frame sizes, journal height limit, round grid and scale bar steps")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -2952,4 +2994,5 @@ if __name__ == "__main__":
     check_flood_edge_helpers()
     check_m4_bridge_no_silent_excepts()
     check_k1_cartography()
+    check_k2_figure_helpers()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")
