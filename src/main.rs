@@ -197,10 +197,29 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Run Spatial Quality Assurance checks (CRS uniformity, invalid geometry, NULL fields, polygon overlaps)
+    /// Run Spatial Quality Assurance checks (CRS uniformity, invalid geometry, NULL fields, polygon overlaps), or with --profile audit a map layout against a standard
     Qa {
-        /// File, folder, or .gdb to inspect
-        input: PathBuf,
+        /// File, folder, or .gdb to inspect (not with --profile)
+        #[arg(required_unless_present = "profile")]
+        input: Option<PathBuf>,
+        /// Audit a layout of --project against a standard: perkabig (PerKaBIG 3/2016 Peta Desa) or figure (journal figure, with --journal). ArcGIS Pro; read only
+        #[arg(long, conflicts_with_all = ["input", "expected_epsg", "check_nulls", "check_overlaps"])]
+        profile: Option<String>,
+        /// --profile: the ArcGIS Pro project (.aprx); it is opened read only and never saved
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// --profile: layout name (required when the project has more than one)
+        #[arg(long)]
+        layout: Option<String>,
+        /// --profile figure: journal whose rules apply (as in live layout --template figure)
+        #[arg(long)]
+        journal: Option<String>,
+        /// --profile perkabig: `geokit accuracy` JSON report (with --scale) to check the CE90 class and the CE90 sentence
+        #[arg(long)]
+        accuracy_json: Option<PathBuf>,
+        /// --profile: write the audit to a .md or .json file, or a folder (both)
+        #[arg(long)]
+        out: Option<PathBuf>,
         /// Expected EPSG code (defaults to geokit.toml defaults.epsg if set)
         #[arg(long)]
         expected_epsg: Option<u32>,
@@ -389,25 +408,69 @@ fn real_main() -> Result<()> {
         Commands::Survey { command } => commands::survey::run(command),
         Commands::Agri { command } => commands::agri::run(command),
         Commands::Qa {
+            profile: Some(profile),
+            project,
+            layout,
+            journal,
+            accuracy_json,
+            out,
+            strict,
+            json,
+            ..
+        } => commands::qa_standard::run(
+            commands::qa_standard::StandardOptions {
+                profile,
+                project,
+                layout,
+                journal,
+                accuracy_json,
+                out,
+                strict,
+                json,
+            },
+            effective_propy,
+        ),
+        Commands::Qa {
             input,
             expected_epsg,
             check_nulls,
             check_overlaps,
             strict,
             json,
-        } => commands::qa::run(
-            &input,
-            commands::qa::QaOptions {
-                expected_epsg,
-                check_nulls,
-                check_overlaps,
-                strict,
-                json,
-            },
-            effective_propy,
-            &cfg,
-            effective_engine,
-        ),
+            project,
+            layout,
+            journal,
+            accuracy_json,
+            out,
+            ..
+        } => {
+            if project.is_some()
+                || layout.is_some()
+                || journal.is_some()
+                || accuracy_json.is_some()
+                || out.is_some()
+            {
+                anyhow::bail!(
+                    "--project, --layout, --journal, --accuracy-json and --out are for --profile."
+                );
+            }
+            let Some(input) = input else {
+                anyhow::bail!("geokit qa needs an INPUT path, or --profile.");
+            };
+            commands::qa::run(
+                &input,
+                commands::qa::QaOptions {
+                    expected_epsg,
+                    check_nulls,
+                    check_overlaps,
+                    strict,
+                    json,
+                },
+                effective_propy,
+                &cfg,
+                effective_engine,
+            )
+        }
         Commands::Topo { command } => {
             commands::topo::run(command, effective_propy, &cfg, effective_engine)
         }

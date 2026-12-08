@@ -2953,6 +2953,47 @@ def check_k2_figure_helpers():
     print("[OK] K2: figure page and frame sizes, journal height limit, round grid and scale bar steps")
 
 
+def check_k3_qa_standard_helpers():
+    """PR-K3: the qa --profile runner reads strokes, colours, legend texts and layer visibility
+    from a layout's CIM JSON as printed (grid hiding strokes flagged, groups hide members)."""
+    rel = "scripts/arcpy_runner/12b_qa_standard.py"
+    consts = {}
+    tree = ast.parse(open(os.path.join(ROOT, rel), encoding="utf-8").read())
+    exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.Assign)], type_ignores=[]),
+                 rel, "exec"), consts)
+    f = _ast_funcs(rel, ("_qs_walk", "_qs_color", "_qs_color_models", "_qs_fill", "_qs_strokes", "_qs_text",
+                         "_qs_legend_texts", "_qs_map_layers", "_qs_ring_bbox"), consts)
+    rgb = lambda v, a=100: {"type": "CIMRGBColor", "values": [v, v, v, a]}
+    stroke = lambda w, **k: dict({"type": "CIMSolidStroke", "width": w, "color": rgb(0)}, **k)
+    text_sym = {"type": "CIMSymbolReference", "symbol": {"type": "CIMTextSymbol", "height": 7, "fontFamilyName": "Arial",
+                "symbol": {"type": "CIMPolygonSymbol", "symbolLayers": [
+                    {"type": "CIMSolidStroke", "width": 0, "color": rgb(0)},
+                    {"type": "CIMSolidFill", "enable": True, "color": rgb(0)}]}}}
+    frame = {"type": "CIMMapFrame", "graphicFrame": {"borderSymbol": {"symbol": {"symbolLayers": [stroke(0.5)]}}},
+             "grids": [{"type": "CIMGraticule", "gridLines": [{"symbol": {"symbolLayers": [stroke(0)]}},
+                                                              {"label": text_sym}]}]}
+    got = f["_qs_strokes"](frame, "frame", 1.0)
+    assert [(s["width_pt"], s["grid"]) for s in got] == [(0.5, False), (0.0, True)], got
+    assert f["_qs_strokes"]({"a": [stroke(1.0, enable=False), stroke(1.0, color=rgb(0, 0))]}, "x", 1.0) == []
+    assert f["_qs_strokes"]({"a": stroke(1.0)}, "x", 2.5)[0]["width_pt"] == 2.5, "reference scale factor"
+    assert f["_qs_color"]({"type": "CIMCMYKColor", "values": [0, 100, 100, 0]})["alpha"] == 100.0
+    assert f["_qs_color_models"]({"a": rgb(1), "b": [{"type": "CIMCMYKColor", "values": [0, 0, 0, 100, 50]}]}) ==         {"RGB": 1, "CMYK": 1}
+    legend = {"graphicFrame": {"backgroundSymbol": {"symbol": {"symbolLayers": [
+        {"type": "CIMSolidFill", "color": rgb(255)}]}}},
+              "items": [{"name": "a", "showLabels": True, "labelSymbol": text_sym, "showHeading": False,
+                         "headingSymbol": text_sym},
+                        {"name": "b", "isVisible": False, "showLabels": True, "labelSymbol": text_sym}]}
+    t = f["_qs_legend_texts"](legend, "legenda")
+    assert len(t) == 1 and t[0]["size_pt"] == 7.0 and t[0]["background"]["values"] == [255.0] * 3, t
+    layers = {"g": {"type": "CIMGroupLayer", "name": "g", "visibility": False, "layers": ["f"]},
+              "f": {"type": "CIMFeatureLayer", "name": "f", "visibility": True},
+              "b": {"type": "CIMTiledServiceLayer", "name": "b", "layerType": "BasemapBackground"}}
+    got = [(l["name"], l["kind"], l["visible"]) for l in f["_qs_map_layers"]({"layers": ["g", "b"]}, layers)]
+    assert got == [("f", "feature", False), ("b", "basemap", True)], got
+    assert f["_qs_ring_bbox"]({"rings": [[[1, 2], [3, 2], [3, 5], [1, 2]]]}, 10.0) == [10, 20, 30, 50]
+    print("[OK] K3: qa --profile runner reads strokes, colours, legend texts and layer visibility from CIM")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -2995,4 +3036,5 @@ if __name__ == "__main__":
     check_m4_bridge_no_silent_excepts()
     check_k1_cartography()
     check_k2_figure_helpers()
+    check_k3_qa_standard_helpers()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

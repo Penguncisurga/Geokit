@@ -26,15 +26,15 @@ enum Panel {
     BracketedAnyCase,
 }
 
-struct Journal {
-    id: &'static str,
-    name: &'static str,
+pub(crate) struct Journal {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
     /// single, 1.5 and double column widths in mm.
-    cols: [Option<f64>; 3],
+    pub(crate) cols: [Option<f64>; 3],
     /// Nature's 1.5 column is a range: --width-mm must fall in it.
-    col15_range: Option<(f64, f64)>,
-    max_w: Option<f64>,
-    max_h: Option<f64>,
+    pub(crate) col15_range: Option<(f64, f64)>,
+    pub(crate) max_w: Option<f64>,
+    pub(crate) max_h: Option<f64>,
     font_pt: Option<f64>,
     panel_pt: Option<f64>,
     font_family: &'static str,
@@ -46,7 +46,7 @@ struct Journal {
     min_px: Option<u32>,
     max_mb: Option<f64>,
     panel: Panel,
-    lat_long: bool,
+    pub(crate) lat_long: bool,
 }
 
 const ALL: &[&str] = &[];
@@ -136,7 +136,7 @@ impl FigureFlags<'_> {
     }
 }
 
-fn journal(id: Option<&str>) -> Result<&'static Journal> {
+pub(crate) fn journal(id: Option<&str>) -> Result<&'static Journal> {
     let ids: Vec<&str> = JOURNALS.iter().map(|j| j.id).collect();
     let Some(id) = id else {
         bail!("--template figure needs --journal: {}.", ids.join(", "));
