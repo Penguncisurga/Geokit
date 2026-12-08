@@ -7,6 +7,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Map standard audit (`geokit qa --profile perkabig|figure`, PR-K3, ArcGIS Pro)**: audits one layout of an `.aprx` (`--project`, `--layout` when it has more than one). The project is opened read only and never saved; the layout is read from a scratch `.pagx` export. Each finding is FAIL (a number or rule of the source is broken), WARN (a recommendation, an adaptation, or a polygon that needs a label), INFO (not measurable, or no number in the source) or PASS, with its source; `--out` writes Markdown and/or JSON, and `--strict` fails the command on any FAIL.
+  - `perkabig` (PerKaBIG 3/2016 Peta Desa):
+    - scale 1:2.500, 1:5.000 or 1:10.000;
+    - A0 or A1 landscape (other sizes WARN as a GeoKit adaptation);
+    - UTM and datum SRGI 2013;
+    - the Tabel D-1 text size of every GeoKit layout text on A1 and A0;
+    - all 15 Tabel D-1 elements;
+    - the CE90 sentence in the source block (§D.2.13).
+    - With `--accuracy-json` (a `geokit accuracy` report with `--scale`): the report's scale must be the map's, the CE90 class follows PerKaBIG Tabel 3, and the sentence must show the measured value.
+  - `figure --journal <id>`:
+    - page width against the journal's column widths and maximum, height against its maximum;
+    - text sizes (Elsevier at least 6 pt, below 7 pt WARN; Nature 5-7 pt with an 8 pt panel label; Springer and IOP 8-12 pt);
+    - line widths (Elsevier 0.10-1.5 pt, Nature 0.25-1 pt, Springer at least 0.3 pt with WARN below 0.5 pt, Taylor & Francis at least 0.3 pt);
+    - RGB for Elsevier, Nature and Springer;
+    - text contrast of at least 4.5:1 for Springer;
+    - the map requirements of Forum Geografi (scale, north arrow, legend, no logo), IJG (latitude and longitude) and MGI (latitude and longitude, north arrow, no logo).
+  - Both profiles:
+    - a visible 0 pt line fails (owner decision; grids' hidden 0 pt entries are ignored);
+    - polygons printing under 2 mm2 (colour fill) or 1 cm2 (pattern fill) at the frame scale are counted (FGDC-STD-013-2006 §5.1.3);
+    - RGB and CMYK colours mixed in one layout fail;
+    - the legend is compared with the layers drawn.
+  - Not in this version (no sourced number yet, or later PRs): administrative boundary overlap (K4), choropleth GVF, red-green palettes, hillshade z-factor, `--live`.
+  - `geokit qa <INPUT>` is unchanged.
+  - MCP: `geokit_qa` with `profile`, `project`, `layout`, `journal`, `accuracy_json`, `out`.
 - **Journal figure layout (`geokit live layout --template figure`, PR-K2, ArcGIS Pro)**: a page exactly as wide as the journal column with the map, a frame, a grid (`--grid-mode dms|utm|dual`, or none with `--grid false`), a round 1-2-5 scale bar, a north arrow, and optionally a legend (`--legend`) and a panel label (`--panel`). No title, logo or other map furniture: the caption belongs to the paper. `--journal` takes the rules of 12 journals from the GeoKit catalog (Elsevier, Nature Portfolio, Springer Nature, IOP, Wiley, MDPI, Taylor & Francis, Forum Geografi, IJG, MGI, Jurnal Ilmu Lingkungan, JGSM). The width comes from `--col single|1.5|double`, or from `--width-mm` when the catalog gives none (required for tf, mdpi, forum-geografi, ijg, mgi and jil; Nature 1.5 column takes 120-136 mm). The height follows the map shape unless `--height-mm` is given, and a figure taller than the journal maximum is refused (Elsevier 240, Nature 247, Springer 234, JIL 200 mm). Text is the catalog minimum (Elsevier and Nature 7 pt, Springer and IOP 8 pt, IOP in Times New Roman) or `--font-pt`, required where the catalog gives none. `--out` exports the figure and needs `--artwork halftone|combination|line`, which picks the journal's minimum DPI; a lower `--dpi` is refused, and `--dpi` is required where the catalog has no value. The file format must be one the journal accepts (Taylor & Francis refuses PDF); Wiley needs at least 1800 px and warns above 10 MB. Panel labels follow the journal's form (Nature "a", IOP "(a)", Springer "a" or "(a)", MDPI "(a)" or "(A)"). IJG and MGI require latitude and longitude (`--grid-mode dms` or `dual`). Lines are 0.5 pt, a GeoKit style choice at or above every catalog minimum. MCP: `geokit_live` action `layout` with `template: "figure"` and `journal`, `col`, `width_mm`, `height_mm`, `artwork`, `dpi`, `font_pt`, `panel`, `legend`, `out`.
 - **Cartography foundations (PR-K1)**:
   - `live style --preset colorbrewer-<scheme>`: the 35 ColorBrewer 2.0 schemes (from the colorbrewer2.org export). The bridge takes the palette made for the layer's class count, never an interpolation, and refuses a count the scheme does not have; graduated and unique modes only, and not together with `--colors`. An unknown scheme name gets a suggestion.

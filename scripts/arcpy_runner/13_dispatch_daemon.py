@@ -75,6 +75,7 @@ HANDLERS = {
     "hydro_cn_write": cmd_hydro_cn_write,
     "model_validate_tabulate": cmd_model_validate_tabulate,
     "model_validate_benchmark": cmd_model_validate_benchmark,
+    "qa_standard": cmd_qa_standard,
     "model_overlay_compute": cmd_model_overlay_compute,
     "hydro_usle_compute": cmd_hydro_usle_compute,
     "hydro_usle_write": cmd_hydro_usle_write,

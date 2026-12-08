@@ -45,6 +45,12 @@ pub mod overlay_extras;
 pub mod pipeline;
 pub mod pipeline_export;
 pub mod qa;
+pub mod qa_figure;
+pub mod qa_profiles;
+pub mod qa_rules;
+pub mod qa_standard;
+#[cfg(test)]
+mod qa_tests;
 pub mod rainfall;
 pub mod rainfall_report;
 pub mod raster;

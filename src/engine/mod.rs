@@ -658,7 +658,7 @@ pub fn resolve_backend(
 
 /// Parts of the ArcGIS Pro runner, in order; `arcpy_runner.py` is their concatenation.
 #[cfg(test)]
-const ARCPY_RUNNER_PARTS: [&str; 14] = [
+const ARCPY_RUNNER_PARTS: [&str; 15] = [
     "01_core.py",
     "02_vector_layout.py",
     "03_raster_hydro_gp.py",
@@ -672,6 +672,7 @@ const ARCPY_RUNNER_PARTS: [&str; 14] = [
     "11_flood_exposure.py",
     "12_model.py",
     "12a_benchmark.py",
+    "12b_qa_standard.py",
     "13_dispatch_daemon.py",
 ];
 const ARCPY_RUNNER_SCRIPT: &str = concat!(
@@ -688,6 +689,7 @@ const ARCPY_RUNNER_SCRIPT: &str = concat!(
     include_str!("../../scripts/arcpy_runner/11_flood_exposure.py"),
     include_str!("../../scripts/arcpy_runner/12_model.py"),
     include_str!("../../scripts/arcpy_runner/12a_benchmark.py"),
+    include_str!("../../scripts/arcpy_runner/12b_qa_standard.py"),
     include_str!("../../scripts/arcpy_runner/13_dispatch_daemon.py"),
 );
 const ARCMAP_RUNNER_SCRIPT: &str = include_str!("../../scripts/arcmap_runner.py");

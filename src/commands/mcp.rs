@@ -821,17 +821,24 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_qa",
-            "description": "Run Spatial Quality Assurance (QA) checks on a file, folder, or .gdb: CRS uniformity, invalid geometry (CheckGeometry), required NULL/empty fields, and optional polygon self-overlap detection.",
+            "description": "Run Spatial Quality Assurance (QA) checks on a file, folder, or .gdb: CRS uniformity, invalid geometry (CheckGeometry), required NULL/empty fields, and optional polygon self-overlap detection. With profile (instead of input): audit one layout of an ArcGIS Pro project, read only, against PerKaBIG 3/2016 (perkabig) or a journal's figure rules (figure, with journal); each finding is FAIL, WARN, INFO or PASS with its source.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "input": { "type": "string", "description": "File, folder, or .gdb path to inspect" },
+                    "input": { "type": "string", "description": "File, folder, or .gdb path to inspect (not with profile)" },
+                    "profile": { "type": "string", "enum": ["perkabig", "figure"], "description": "Audit a layout of project against a standard instead of checking input data (ArcGIS Pro, read only)" },
+                    "project": { "type": "string", "description": "profile: ArcGIS Pro project (.aprx); never saved" },
+                    "layout": { "type": "string", "description": "profile: layout name (required when the project has more than one)" },
+                    "journal": { "type": "string", "enum": ["elsevier", "nature", "springer", "iop", "wiley", "mdpi", "tf", "forum-geografi", "ijg", "mgi", "jil", "jgsm"], "description": "profile figure: journal whose rules apply" },
+                    "accuracy_json": { "type": "string", "description": "profile perkabig: `geokit accuracy` JSON report (with --scale) for the CE90 class and sentence" },
+                    "out": { "type": "string", "description": "profile: write the audit to a .md or .json file, or a folder" },
+                    "strict": { "type": "boolean", "description": "Fail when any check fails" },
                     "expected_epsg": { "type": "integer", "description": "Expected EPSG code for CRS uniformity check" },
                     "check_nulls": { "type": "string", "description": "Comma-separated required field names to check for NULL/empty values (e.g. 'DESA,KELAS')" },
                     "check_overlaps": { "type": "boolean", "description": "Check for self-overlapping polygons within each polygon layer" },
                     "engine": { "type": "string", "enum": ["auto", "arcgis", "arcmap"], "description": "Backend engine" }
                 },
-                "required": ["input"]
+                "required": []
             }
         },
         {
@@ -1116,7 +1123,8 @@ fn mcp_readonly_enabled() -> bool {
 fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
     let is_dry = bool_arg(args, "dry_run");
     match name {
-        "geokit_doctor" | "geokit_audit" | "geokit_qa" => true,
+        "geokit_doctor" | "geokit_audit" => true,
+        "geokit_qa" => str_arg(args, "out").is_none(),
         // Only honor `dry_run: true` for tools that actually forward `--dry-run` (audit S4)
         "geokit_organize" | "geokit_sanitize" | "geokit_clean" => is_dry,
         "geokit_topo" => {
@@ -1190,6 +1198,8 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
     let path_keys = [
         "path",
         "input",
+        "project",
+        "accuracy_json",
         "baseline",
         "shorelines_dir",
         "t1",
@@ -2800,9 +2810,27 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 _ => return (format!("Unknown pipeline action: {action}"), true),
             }
         }
+        "geokit_qa" if str_arg(args, "profile").is_some() => {
+            cli_args.extend(["qa".into(), "--json".into()]);
+            for key in [
+                "profile",
+                "project",
+                "layout",
+                "journal",
+                "accuracy_json",
+                "out",
+            ] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+            if bool_arg(args, "strict") {
+                cli_args.push("--strict".into());
+            }
+        }
         "geokit_qa" => {
             let Some(input) = str_arg(args, "input") else {
-                return ("Missing required argument: input".into(), true);
+                return ("Missing required argument: input (or profile)".into(), true);
             };
             cli_args.extend(["qa".into(), input.into(), "--json".into()]);
             if let Some(epsg) = args.get("expected_epsg").and_then(|v| v.as_u64()) {
