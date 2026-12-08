@@ -20,6 +20,7 @@ const PRO_ESRI_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layo
 const PRO_SNI_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_sni.py");
 const PRO_SNI_SPECS_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_sni_specs.py");
 const PRO_GEOLOGI_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_geologi.py");
+const PRO_FIGURE_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_figure.py");
 /// Scales the standards set: SNI 6502 parts 1-4 and Perdirjen PKTL P.6/2017 (Tabel 3, p. 11).
 const RBI_SCALES: [u32; 4] = [10_000, 25_000, 50_000, 250_000];
 const KLHK_SCALES: [u32; 4] = [25_000, 50_000, 100_000, 250_000];
@@ -425,7 +426,7 @@ pub struct LayoutArgs {
     /// View mode: layout or data
     #[arg(long)]
     view: Option<String>,
-    /// Built-in layout generator: "perkabig" (strict PerKaBIG No. 3 Tahun 2016 7-section layout), "rbi" (SNI 6502 peta rupa bumi, Lampiran D; needs --scale), "klhk" (Perdirjen PKTL P.6/2017 peta LHK, Tabel 3; needs --scale), "geologi" (SNI 13-4691-1998 large-scale geological map, Gambar 7, portrait; needs --scale) or "esri" (a template from your own ArcGIS Pro installation, see --esri-name). rbi, klhk, geologi and esri are ArcGIS Pro only
+    /// Built-in layout generator: "perkabig" (strict PerKaBIG No. 3 Tahun 2016 7-section layout), "rbi" (SNI 6502 peta rupa bumi, Lampiran D; needs --scale), "klhk" (Perdirjen PKTL P.6/2017 peta LHK, Tabel 3; needs --scale), "geologi" (SNI 13-4691-1998 large-scale geological map, Gambar 7, portrait; needs --scale) "esri" (a template from your own ArcGIS Pro installation, see --esri-name) or "figure" (a journal figure: page as wide as the journal column, map, grid, scale bar and north arrow; see --journal). rbi, klhk, geologi, esri and figure are ArcGIS Pro only
     #[arg(long)]
     template: Option<String>,
     /// Esri template for --template esri: a .pagx file name without extension from your ArcGIS Pro installation (e.g. "Title Bar A4 Landscape", "Summary A4 Portrait", "A3 Landscape"); an unknown name lists the available ones. ArcGIS Pro only
@@ -518,6 +519,36 @@ pub struct LayoutArgs {
     /// Your own cross-section picture (PNG/JPG) for geologi item 9; without it the box is left to fill in by hand
     #[arg(long)]
     section_image: Option<PathBuf>,
+    /// figure: journal whose rules apply: elsevier, nature, springer, iop, wiley, mdpi, tf, forum-geografi, ijg, mgi, jil, jgsm
+    #[arg(long)]
+    journal: Option<String>,
+    /// figure: column width from the journal catalog: single, 1.5 or double
+    #[arg(long)]
+    col: Option<String>,
+    /// figure: page width in mm (required for journals the catalog gives no column width)
+    #[arg(long)]
+    width_mm: Option<f64>,
+    /// figure: page height in mm (default: from the shape of the map at the figure width; checked against the journal's maximum)
+    #[arg(long)]
+    height_mm: Option<f64>,
+    /// figure with --out: halftone, combination (a map on a basemap or raster with text) or line; picks the journal's minimum DPI
+    #[arg(long)]
+    artwork: Option<String>,
+    /// figure with --out: export DPI (default: the journal's minimum for --artwork; lower is refused)
+    #[arg(long)]
+    dpi: Option<u32>,
+    /// figure: text size in pt (default: the journal's minimum; required when the catalog gives none)
+    #[arg(long)]
+    font_pt: Option<f64>,
+    /// figure: panel label in the top left corner, in the journal's form (e.g. a for Nature, (a) for IOP)
+    #[arg(long)]
+    panel: Option<String>,
+    /// figure: add a legend in the bottom right corner of the map
+    #[arg(long)]
+    legend: bool,
+    /// figure: export the figure (.tif, .jpg, .png, .pdf or .eps, as the journal accepts)
+    #[arg(long)]
+    out: Option<PathBuf>,
     #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
     port: u16,
 }
@@ -1025,6 +1056,7 @@ fn install_pro_bridge(out: Option<&Path>) -> Result<()> {
         ("geokit_pro_layout_sni.py", PRO_SNI_LAYOUT_SCRIPT),
         ("geokit_pro_layout_sni_specs.py", PRO_SNI_SPECS_SCRIPT),
         ("geokit_pro_layout_geologi.py", PRO_GEOLOGI_LAYOUT_SCRIPT),
+        ("geokit_pro_layout_figure.py", PRO_FIGURE_LAYOUT_SCRIPT),
     ] {
         let path = target_dir.join(file);
         std::fs::write(&path, src)
@@ -1743,12 +1775,47 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                 signature_parties,
                 unit_layer,
                 section_image,
+                journal,
+                col,
+                width_mm,
+                height_mm,
+                artwork,
+                dpi,
+                font_pt,
+                panel,
+                legend,
+                out,
                 port,
             } = *args;
+            let fig_flags = super::live_figure::FigureFlags {
+                journal: journal.as_deref(),
+                col: col.as_deref(),
+                width_mm,
+                height_mm,
+                artwork: artwork.as_deref(),
+                dpi,
+                font_pt,
+                panel: panel.as_deref(),
+                legend,
+                out: out.as_deref(),
+            };
             let tpl = template.as_deref().map(str::to_lowercase);
             let perkabig = tpl.as_deref() == Some("perkabig");
             let esri = tpl.as_deref() == Some("esri");
             let sni = matches!(tpl.as_deref(), Some("rbi" | "klhk" | "geologi"));
+            let figure = tpl.as_deref() == Some("figure");
+            if !figure && fig_flags.any() {
+                bail!("--journal, --col, --width-mm, --height-mm, --artwork, --dpi, --font-pt, --panel, --legend and --out are for --template figure.");
+            }
+            let fig_req = if figure {
+                Some(super::live_figure::figure_request(
+                    &fig_flags,
+                    if grid { &grid_mode } else { "none" },
+                    logo.is_some(),
+                )?)
+            } else {
+                None
+            };
             if esri && esri_name.as_deref().is_none_or(|n| n.trim().is_empty()) {
                 bail!("--template esri needs --esri-name, e.g. --esri-name \"Title Bar A4 Landscape\".");
             }
@@ -1773,7 +1840,7 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
             if !perkabig && orientation == "auto" {
                 bail!("--orientation auto is for --template perkabig.");
             }
-            if (perkabig && perkabig_needs_pro(&pk_paper, &orientation)) || esri || sni {
+            if (perkabig && perkabig_needs_pro(&pk_paper, &orientation)) || esri || sni || figure {
                 let ping =
                     send_live_request_with_timeout(port, &json!({ "action": "ping" }), None)?;
                 if perkabig {
@@ -1782,44 +1849,45 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                     check_pro_engine(&ping, tpl.as_deref().unwrap_or_default())?;
                 }
             }
-            let res = send_live_request(
-                port,
-                &json!({
-                    "action": "layout_update",
-                    "view": view,
-                    "template": template,
-                    "esri_name": esri_name,
-                    "paper": if perkabig { Some(pk_paper.clone()) } else { paper },
-                    "orientation": orientation,
-                    "title": title,
-                    "region": region,
-                    "sheet_number": sheet_number,
-                    "subtitle": subtitle,
-                    "source": source,
-                    "author": author,
-                    "edition": edition,
-                    "note": note,
-                    "logo": logo.as_deref().map(abs_string),
-                    "logo_width_cm": logo_width_cm,
-                    "inset_layer": inset_layer.as_deref().map(abs_string),
-                    "inset_petunjuk": inset_petunjuk.as_deref().map(abs_string),
-                    "zoom_layer": zoom_layer,
-                    "hide_legend": hide_legend,
-                    "grid": grid,
-                    "grid_mode": grid_mode,
-                    "north_style": north_style,
-                    "scale": scale,
-                    "declination": declination,
-                    "contour_interval": contour_interval,
-                    "letter_number": letter_number,
-                    "area_layer": area_layer,
-                    "basis": basis,
-                    "signature": signature,
-                    "signature_parties": signature_parties,
-                    "unit_layer": unit_layer,
-                    "section_image": section_image.as_deref().map(abs_string),
-                }),
-            )?;
+            let mut request = json!({
+                "action": "layout_update",
+                "view": view,
+                "template": template,
+                "esri_name": esri_name,
+                "paper": if perkabig { Some(pk_paper.clone()) } else { paper },
+                "orientation": orientation,
+                "title": title,
+                "region": region,
+                "sheet_number": sheet_number,
+                "subtitle": subtitle,
+                "source": source,
+                "author": author,
+                "edition": edition,
+                "note": note,
+                "logo": logo.as_deref().map(abs_string),
+                "logo_width_cm": logo_width_cm,
+                "inset_layer": inset_layer.as_deref().map(abs_string),
+                "inset_petunjuk": inset_petunjuk.as_deref().map(abs_string),
+                "zoom_layer": zoom_layer,
+                "hide_legend": hide_legend,
+                "grid": grid,
+                "grid_mode": grid_mode,
+                "north_style": north_style,
+                "scale": scale,
+                "declination": declination,
+                "contour_interval": contour_interval,
+                "letter_number": letter_number,
+                "area_layer": area_layer,
+                "basis": basis,
+                "signature": signature,
+                "signature_parties": signature_parties,
+                "unit_layer": unit_layer,
+                "section_image": section_image.as_deref().map(abs_string),
+            });
+            if let (Some(Value::Object(f)), Some(obj)) = (fig_req, request.as_object_mut()) {
+                obj.extend(f);
+            }
+            let res = send_live_request(port, &request)?;
             let mut res = res;
             if perkabig {
                 check_perkabig_result(&res, &pk_paper, &orientation)?;
@@ -1828,7 +1896,7 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
             if esri {
                 check_esri_result(&res)?;
             }
-            if sni {
+            if sni || figure {
                 check_sni_result(&res, tpl.as_deref().unwrap_or_default())?;
             }
             res

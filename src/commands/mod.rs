@@ -27,6 +27,7 @@ pub mod insar;
 pub mod layout;
 pub mod live;
 pub mod live_carto;
+pub mod live_figure;
 pub mod live_manifest;
 pub mod map;
 pub mod mcp;
