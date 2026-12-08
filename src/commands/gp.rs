@@ -10,7 +10,7 @@ use crate::engine::gdal::{
     gdal_unpack, gdal_xy2shp,
 };
 use crate::engine::preflight::{
-    check_fields_exist_native, check_output_not_locked, check_shapefile_bundle,
+    check_fields_exist_native, check_output_not_locked, check_shapefile_bundle, Issues,
 };
 use crate::engine::{
     abs_string, resolve_backend, run_arcmap_job, run_arcpy_job, EngineBackend, ResolvedBackend,
@@ -578,6 +578,124 @@ fn should_prefer_gdal_for_geojson(cmd: &GpCommand) -> bool {
     }
 }
 
+/// Layer-1 Preflight of `gp` commands: input bundles, fields and output locks, every problem
+/// reported in one error (C4).
+fn preflight(cmd: &GpCommand) -> Result<()> {
+    let mut is = Issues::default();
+    match cmd {
+        GpCommand::Project { input, out, .. }
+        | GpCommand::Clip { input, out, .. }
+        | GpCommand::Buffer { input, out, .. }
+        | GpCommand::Intersect { input, out, .. }
+        | GpCommand::Erase { input, out, .. }
+        | GpCommand::SpatialJoin { input, out, .. }
+        | GpCommand::Convert { input, out, .. }
+        | GpCommand::Select { input, out, .. }
+        | GpCommand::Flatten2d { input, out }
+        | GpCommand::Explode { input, out }
+        | GpCommand::Centroid { input, out, .. }
+        | GpCommand::MultiBuffer { input, out, .. }
+        | GpCommand::Thiessen { input, out, .. }
+        | GpCommand::Eliminate { input, out, .. }
+        | GpCommand::DeleteDuplicates { input, out, .. } => {
+            is.check(check_shapefile_bundle(input));
+            is.check(check_output_not_locked(out));
+        }
+        GpCommand::Dissolve { input, field, out } | GpCommand::Split { input, field, out } => {
+            is.check(check_shapefile_bundle(input));
+            is.check(check_fields_exist_native(input, field));
+            is.check(check_output_not_locked(out));
+        }
+        GpCommand::Classify { input, field, .. } => {
+            is.check(check_shapefile_bundle(input));
+            is.check(check_fields_exist_native(input, field));
+        }
+        GpCommand::Join {
+            input,
+            in_field,
+            out,
+            ..
+        } => {
+            is.check(check_shapefile_bundle(input));
+            is.check(check_fields_exist_native(input, in_field));
+            is.check(check_output_not_locked(out));
+        }
+        GpCommand::Change {
+            t1,
+            t2,
+            field_t1,
+            field_t2,
+            out,
+            ..
+        } => {
+            is.check(check_shapefile_bundle(t1));
+            is.check(check_shapefile_bundle(t2));
+            is.check(check_fields_exist_native(t1, field_t1));
+            let f2 = field_t2.as_deref().unwrap_or(field_t1.as_str());
+            is.check(check_fields_exist_native(t2, f2));
+            is.check(check_output_not_locked(out));
+        }
+        GpCommand::Exposure {
+            hazard,
+            assets,
+            hazard_field,
+            asset_field,
+            value_field,
+            unit_value,
+            damage_ratios,
+            out,
+            ..
+        } => {
+            is.check(check_shapefile_bundle(hazard));
+            is.check(check_shapefile_bundle(assets));
+            is.check(check_fields_exist_native(hazard, hazard_field));
+            if let Some(af) = asset_field.as_deref() {
+                is.check(check_fields_exist_native(assets, af));
+            }
+            if let Some(vf) = value_field.as_deref() {
+                is.check(check_fields_exist_native(assets, vf));
+            }
+            is.check(check_exposure_values(*unit_value, damage_ratios.as_deref()));
+            is.check(check_output_not_locked(out));
+        }
+        GpCommand::Info { input, .. }
+        | GpCommand::Repair { input }
+        | GpCommand::CalcGeom { input, .. }
+        | GpCommand::Values { input, .. }
+        | GpCommand::CalcField { input, .. }
+        | GpCommand::DefineCrs { input, .. }
+        | GpCommand::CleanFields { input, .. }
+        | GpCommand::Near { input, .. } => {
+            is.check(check_shapefile_bundle(input));
+        }
+        _ => {}
+    }
+    is.finish()
+}
+
+/// `gp exposure`: --unit-value and --damage-ratios are valid numbers.
+fn check_exposure_values(unit_value: Option<f64>, damage_ratios: Option<&str>) -> Result<()> {
+    if let Some(uv) = unit_value {
+        if !uv.is_finite() || uv < 0.0 {
+            bail!("--unit-value must be finite and >= 0.");
+        }
+    }
+    if let Some(dr) = damage_ratios {
+        for tok in dr.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let Some((_, rhs)) = tok.split_once('=') else {
+                bail!("Invalid --damage-ratios entry '{tok}'. Expected 'Class=0.5'.");
+            };
+            let r: f64 = rhs.trim().parse().map_err(|_| {
+                anyhow::anyhow!("Invalid numeric damage ratio in '{tok}' (expected 0.0..=1.0).")
+            })?;
+            if !r.is_finite() || !(0.0..=1.0).contains(&r) {
+                bail!("Damage ratio in '{tok}' must be between 0.0 and 1.0.");
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn run(
     cmd: GpCommand,
     override_propy: Option<&Path>,
@@ -603,114 +721,8 @@ pub fn run(
     if let GpCommand::ModelRun { tool, params, .. } = &cmd {
         check_model_params(tool, params)?;
     }
-    // Layer-1 Preflight checks (fast native validation before spawning Python/GDAL!)
-    match &cmd {
-        GpCommand::Project { input, out, .. }
-        | GpCommand::Clip { input, out, .. }
-        | GpCommand::Buffer { input, out, .. }
-        | GpCommand::Intersect { input, out, .. }
-        | GpCommand::Erase { input, out, .. }
-        | GpCommand::SpatialJoin { input, out, .. }
-        | GpCommand::Convert { input, out, .. }
-        | GpCommand::Select { input, out, .. }
-        | GpCommand::Flatten2d { input, out }
-        | GpCommand::Explode { input, out }
-        | GpCommand::Centroid { input, out, .. }
-        | GpCommand::MultiBuffer { input, out, .. }
-        | GpCommand::Thiessen { input, out, .. }
-        | GpCommand::Eliminate { input, out, .. }
-        | GpCommand::DeleteDuplicates { input, out, .. } => {
-            check_shapefile_bundle(input)?;
-            check_output_not_locked(out)?;
-        }
-        GpCommand::Dissolve { input, field, out } | GpCommand::Split { input, field, out } => {
-            check_shapefile_bundle(input)?;
-            check_fields_exist_native(input, field)?;
-            check_output_not_locked(out)?;
-        }
-        GpCommand::Classify { input, field, .. } => {
-            check_shapefile_bundle(input)?;
-            check_fields_exist_native(input, field)?;
-        }
-        GpCommand::Join {
-            input,
-            in_field,
-            out,
-            ..
-        } => {
-            check_shapefile_bundle(input)?;
-            check_fields_exist_native(input, in_field)?;
-            check_output_not_locked(out)?;
-        }
-        GpCommand::Change {
-            t1,
-            t2,
-            field_t1,
-            field_t2,
-            out,
-            ..
-        } => {
-            check_shapefile_bundle(t1)?;
-            check_shapefile_bundle(t2)?;
-            check_fields_exist_native(t1, field_t1)?;
-            let f2 = field_t2.as_deref().unwrap_or(field_t1.as_str());
-            check_fields_exist_native(t2, f2)?;
-            check_output_not_locked(out)?;
-        }
-        GpCommand::Exposure {
-            hazard,
-            assets,
-            hazard_field,
-            asset_field,
-            value_field,
-            unit_value,
-            damage_ratios,
-            out,
-            ..
-        } => {
-            check_shapefile_bundle(hazard)?;
-            check_shapefile_bundle(assets)?;
-            check_fields_exist_native(hazard, hazard_field)?;
-            if let Some(af) = asset_field.as_deref() {
-                check_fields_exist_native(assets, af)?;
-            }
-            if let Some(vf) = value_field.as_deref() {
-                check_fields_exist_native(assets, vf)?;
-            }
-            if let Some(uv) = unit_value {
-                if !uv.is_finite() || *uv < 0.0 {
-                    bail!("--unit-value must be finite and >= 0.");
-                }
-            }
-            if let Some(dr) = damage_ratios.as_deref() {
-                for tok in dr.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    let Some((_, rhs)) = tok.split_once('=') else {
-                        bail!("Invalid --damage-ratios entry '{tok}'. Expected 'Class=0.5'.");
-                    };
-                    let r: f64 = rhs.trim().parse().map_err(|_| {
-                        anyhow::anyhow!(
-                            "Invalid numeric damage ratio in '{tok}' (expected 0.0..=1.0)."
-                        )
-                    })?;
-                    if !r.is_finite() || !(0.0..=1.0).contains(&r) {
-                        bail!("Damage ratio in '{tok}' must be between 0.0 and 1.0.");
-                    }
-                }
-            }
-            check_output_not_locked(out)?;
-        }
-        GpCommand::Info { input, .. }
-        | GpCommand::Repair { input }
-        | GpCommand::CalcGeom { input, .. }
-        | GpCommand::Values { input, .. }
-        | GpCommand::CalcField { input, .. }
-        | GpCommand::DefineCrs { input, .. }
-        | GpCommand::CleanFields { input, .. }
-        | GpCommand::Near { input, .. } => {
-            check_shapefile_bundle(input)?;
-        }
-        _ => {}
-    }
+    // Layer-1 Preflight (fast native checks before spawning Python/GDAL), all problems at once.
+    preflight(&cmd)?;
 
     // 100% native Rust summary runs in milliseconds without ArcGIS or GDAL!
     if let GpCommand::Summary {

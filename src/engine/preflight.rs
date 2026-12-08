@@ -112,21 +112,110 @@ pub fn check_fields_exist_native(input: &Path, fields_csv: &str) -> Result<()> {
         return Ok(());
     }
 
+    let names: Vec<&str> = available.iter().map(String::as_str).collect();
+    let mut issues = Issues::default();
     for req in fields_csv
         .split(',')
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
     {
         if !available.iter().any(|k| k.eq_ignore_ascii_case(req)) {
-            bail!(
-                "Field '{}' not found in '{}'.\nAvailable fields: {}",
+            let hint = suggest_closest(req, &names)
+                .map(|s| format!("\nDid you mean '{s}'?"))
+                .unwrap_or_default();
+            issues.push(format!(
+                "Field '{}' not found in '{}'.{hint}\nAvailable fields: {}",
                 req,
                 input.display(),
                 available.join(", ")
-            );
+            ));
         }
     }
-    Ok(())
+    issues.finish()
+}
+
+/// Smallest similarity (1 - edit distance / longer length) for a "Did you mean" suggestion;
+/// the cutoff of Python's `difflib.get_close_matches`, as in the C4 draft (owner, 2026-12-08).
+const SUGGEST_MIN_SIMILARITY: f64 = 0.6;
+
+/// Edit distance in which inserting, deleting or replacing a character, or swapping two
+/// neighbouring characters, each count 1 (optimal string alignment Damerau-Levenshtein).
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut v = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+/// The candidate most similar to `query` (case ignored), if its similarity is at least
+/// [`SUGGEST_MIN_SIMILARITY`]; the first one wins a tie.
+pub fn suggest_closest<'a>(query: &str, candidates: &[&'a str]) -> Option<&'a str> {
+    let q: Vec<char> = query.to_lowercase().chars().collect();
+    let mut best: Option<(&'a str, f64)> = None;
+    for &c in candidates {
+        let cv: Vec<char> = c.to_lowercase().chars().collect();
+        let longest = q.len().max(cv.len());
+        if longest == 0 {
+            continue;
+        }
+        let sim = 1.0 - edit_distance(&q, &cv) as f64 / longest as f64;
+        if sim >= SUGGEST_MIN_SIMILARITY && best.is_none_or(|(_, s)| sim > s) {
+            best = Some((c, sim));
+        }
+    }
+    best.map(|(c, _)| c)
+}
+
+/// Collects preflight problems so a command reports all of them at once instead of the first.
+#[derive(Debug, Default)]
+pub struct Issues {
+    items: Vec<String>,
+}
+
+impl Issues {
+    pub fn push(&mut self, message: String) {
+        self.items.push(message);
+    }
+
+    /// Keeps the error of a check, if any.
+    pub fn check(&mut self, result: Result<()>) {
+        if let Err(e) = result {
+            self.items.push(format!("{e:#}"));
+        }
+    }
+
+    /// Ok when nothing was found; otherwise one error listing every problem.
+    pub fn finish(self) -> Result<()> {
+        match self.items.len() {
+            0 => Ok(()),
+            1 => bail!("{}", self.items[0]),
+            n => {
+                let list: Vec<String> = self
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| format!("{}. {m}", i + 1))
+                    .collect();
+                bail!("{n} problems found before running:\n{}", list.join("\n"))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -163,5 +252,46 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(fld_err.contains("NAMOBJ") && fld_err.contains("KELAS"));
+        // KELAS_TYPO is 5 edits from KELAS (similarity 0.5): no suggestion.
+        assert!(!fld_err.contains("Did you mean"));
+
+        // PRE-3: a near miss adds "Did you mean" and keeps the field list; every miss is listed.
+        let err = check_fields_exist_native(&gj, "kleas,NAMOBJ,NAMOB")
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("2 problems found before running:"), "{err}");
+        assert!(err.contains("Field 'kleas' not found") && err.contains("Did you mean 'KELAS'?"));
+        assert!(err.contains("Did you mean 'NAMOBJ'?"));
+        assert!(err.contains("Available fields:"));
+    }
+
+    #[test]
+    fn suggest_closest_uses_damerau_similarity() {
+        let c = ["NAMOBJ", "KELAS"];
+        // One swap of neighbouring letters = 1 edit: similarity 0.8.
+        assert_eq!(suggest_closest("KLEAS", &c), Some("KELAS"));
+        assert_eq!(suggest_closest("kelas", &c), Some("KELAS"));
+        // 2 edits on 5 letters = 0.6, the cutoff, still suggested.
+        assert_eq!(suggest_closest("KELXY", &c), Some("KELAS"));
+        // 3 edits on 5 letters = 0.4.
+        assert_eq!(suggest_closest("KXYZS", &c), None);
+        assert_eq!(suggest_closest("KELAS_TYPO", &c), None);
+        assert_eq!(suggest_closest("x", &[]), None);
+    }
+
+    #[test]
+    fn issues_report_all_problems_at_once() {
+        assert!(Issues::default().finish().is_ok());
+        let mut one = Issues::default();
+        one.check(Ok(()));
+        one.check(Err(anyhow::anyhow!("only one")));
+        assert_eq!(one.finish().unwrap_err().to_string(), "only one");
+        let mut two = Issues::default();
+        two.push("a".into());
+        two.check(Err(anyhow::anyhow!("b")));
+        assert_eq!(
+            two.finish().unwrap_err().to_string(),
+            "2 problems found before running:\n1. a\n2. b"
+        );
     }
 }

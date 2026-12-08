@@ -1612,6 +1612,30 @@ fn test_accuracy_cli_and_gp_change_preflight() {
         .unwrap();
     assert!(!missing_field.status.success());
     assert!(String::from_utf8_lossy(&missing_field.stderr).contains("NON_EXISTENT"));
+
+    // 4. C4/PRE-3: field typos (t1 and t2) and a locked output are reported together
+    let locked = root.join("chg2.shp");
+    fs::write(root.join("chg2.shp.HOST.1.sr.lock"), b"").unwrap();
+    let both = geokit_bin()
+        .args([
+            "--engine",
+            "arcgis",
+            "gp",
+            "change",
+            poly_gj.to_str().unwrap(),
+            poly_gj.to_str().unwrap(),
+            "--field-t1",
+            "KLEAS",
+            "--out",
+            locked.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!both.status.success());
+    let err = String::from_utf8_lossy(&both.stderr);
+    assert!(err.contains("3 problems found before running"), "{err}");
+    assert!(err.contains("Did you mean 'KELAS'?") && err.contains("Available fields: KELAS"));
+    assert!(err.contains("locked"));
 }
 
 #[test]
