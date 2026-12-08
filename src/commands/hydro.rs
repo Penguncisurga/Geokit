@@ -189,6 +189,8 @@ pub enum HydroCommand {
     Musle(Box<super::musle::MusleArgs>),
     /// Design rainfall from annual maximum daily rainfall by SNI 2415:2016: six distributions fitted, Chi-Square and K-S tested, the chosen one gives R24 per return period and Mononobe intensities (native)
     DesignStorm(Box<super::design_storm_cli::DesignStormArgs>),
+    /// Synthetic unit hydrograph for 1 mm by SNI 2415:2016 (SCS, Nakayasu, Snyder-Alexeyev, ITB-1, ITB-2) with a volume check that fails by default, and the flood hydrograph of an effective-rain hyetograph (native)
+    UnitHydrograph(Box<super::unit_hydrograph_cli::UnitHydrographArgs>),
 }
 
 /// Flags of `hydro usle` (boxed in `HydroCommand`: the largest variant by far).
@@ -378,6 +380,7 @@ pub fn run(
         HydroCommand::Rainfall(args) => return super::rainfall_report::run(*args),
         HydroCommand::Musle(args) => return super::musle::run(*args),
         HydroCommand::DesignStorm(args) => return super::design_storm_cli::run(*args),
+        HydroCommand::UnitHydrograph(args) => return super::unit_hydrograph_cli::run(*args),
         other => other,
     };
     let resolved = resolve_backend(backend, override_propy, cfg.arcgis.arcmap_python.as_deref());
@@ -388,7 +391,8 @@ pub fn run(
         | HydroCommand::Usle(_)
         | HydroCommand::Rainfall(_)
         | HydroCommand::Musle(_)
-        | HydroCommand::DesignStorm(_) => {
+        | HydroCommand::DesignStorm(_)
+        | HydroCommand::UnitHydrograph(_) => {
             unreachable!("handled above")
         }
         HydroCommand::Delineate {

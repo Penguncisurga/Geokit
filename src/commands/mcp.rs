@@ -514,11 +514,11 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_hydro",
-            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob bathtub flood inundation in which only water joined to the sea floods the land (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out), or areal rainfall of a catchment from station records (rainfall: Thiessen weights from grid points, NWS II.6-CALB-MAP; optional NWS quadrant estimate of missing values, each one flagged; native), MUSLE sediment yield per storm event (musle: Williams 1975, SI form as in SWAT; native), or design rainfall by SNI 2415:2016 (design-storm: six distributions fitted with Chi-Square and K-S tests, the chosen one gives R24 per return period and Mononobe intensities; native). delineate/basin need dem and out; flood-inundation needs dem, out and sea; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; rainfall needs input (CSV: date column + one column per station ID), stations, id_field, catchment and cell; musle needs area_ha, k, k_unit, ls, c, p and input or q_mm+qp; design-storm needs input (CSV of annual maximum daily rainfall), distribution, alpha and return_periods; usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length, dem+ls_method (moore-burch|desmet-govers, LS from flow accumulation) or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
+            "description": "Run automated DEM watershed (DAS) delineation, basin extraction, or coastal/rob bathtub flood inundation in which only water joined to the sea floods the land (flood-inundation) via ArcGIS Pro or ArcMap 10.x Spatial Analyst, or a native monthly catchment water balance and discharge (water-balance: F.J. Mock 1973 or Thornthwaite-Mather 1957, from a monthly CSV, no ArcGIS needed), or SCS Curve Number runoff (cn: NEH-630 Ch.10 / TR-55; native for land-cover polygons or a class table, ArcGIS Pro for a land-cover raster with hsg_layer, writing cn.tif and q_mm.tif to raster_out), or USLE soil loss (usle: Permenhut P.32/2009: A = R*K*LS*C*P, erosion class, erosion hazard TBE, sediment yield per sub-catchment with sdr; native per land unit, or per cell on ArcGIS Pro with dem or ls, writing usle_a_ton_ha_yr.tif, erosion_class.tif, tbe_class.tif and ls.tif to raster_out), or areal rainfall of a catchment from station records (rainfall: Thiessen weights from grid points, NWS II.6-CALB-MAP; optional NWS quadrant estimate of missing values, each one flagged; native), MUSLE sediment yield per storm event (musle: Williams 1975, SI form as in SWAT; native), or design rainfall by SNI 2415:2016 (design-storm: six distributions fitted with Chi-Square and K-S tests, the chosen one gives R24 per return period and Mononobe intensities; native), or a synthetic unit hydrograph for 1 mm by SNI 2415:2016 (unit-hydrograph: scs, nakayasu, snyder, itb1, itb2 with a volume check that fails by default; optional flood hydrograph from an effective-rain hyetograph; native). delineate/basin need dem and out; flood-inundation needs dem, out and sea; water-balance needs input and method; cn needs input and rain_mm plus cn_field or lulc_field+hsg_field with preset and/or lookup; rainfall needs input (CSV: date column + one column per station ID), stations, id_field, catchment and cell; musle needs area_ha, k, k_unit, ls, c, p and input or q_mm+qp; design-storm needs input (CSV of annual maximum daily rainfall), distribution, alpha and return_periods; unit-hydrograph needs uh_method, area_km2, dt_h and the method flags (scs: scs_shape, tc_h; nakayasu: river_km, runoff_c, t03_alpha, tb_ratio; snyder: river_km, lc_km, ct, cp, snyder_n, tb_ratio; itb1/itb2: river_km, ct, cp, lag, tb_ratio, optional shape_alpha, shape_beta); usle needs input, k_field, ls_field, c_field, p_field and one of r_field, r, or r_csv+r_method; raster usle needs dem+slope_length, dem+ls_method (moore-burch|desmet-govers, LS from flow accumulation) or ls, k, c, p and r or r_csv+r_method instead of input (k, c, p, solum, r, slope_length: a number, a raster, or polygons with the matching *_field) (out optional for the native actions; they are read-only without out and raster_out).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle", "rainfall", "musle", "design-storm"] },
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle", "rainfall", "musle", "design-storm", "unit-hydrograph"] },
                     "dem": { "type": "string", "description": "Input DEM raster path (required for delineate, basin, flood-inundation)" },
                     "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance and cn: optional .csv/.md/.json report or folder" },
                     "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance). For cn: polygon .shp/.geojson in a projected metric CRS, .csv with an area column in hectares, or an integer land-cover raster .tif/.img (ArcGIS Pro, needs hsg_layer)" },
@@ -530,6 +530,24 @@ fn tool_definitions() -> Value {
                     "durations_h": { "type": "string", "description": "design-storm: durations in hours for Mononobe intensities, comma separated (optional)" },
                     "col_year": { "type": "string", "description": "design-storm CSV: year column (default YEAR)" },
                     "col_value": { "type": "string", "description": "design-storm CSV: annual maximum daily rainfall column in mm (default RMAX_MM)" },
+                    "uh_method": { "type": "string", "enum": ["scs", "nakayasu", "snyder", "itb1", "itb2"], "description": "unit-hydrograph: method, required" },
+                    "dt_h": { "type": "number", "description": "unit-hydrograph: time step in hours, also the unit rain duration of scs, snyder and itb (required)" },
+                    "scs_shape": { "type": "string", "enum": ["table13", "triangular"], "description": "unit-hydrograph scs: Tabel 13 curve or triangle (required for scs)" },
+                    "tc_h": { "type": "number", "description": "unit-hydrograph scs: time of concentration in hours" },
+                    "river_km": { "type": "number", "description": "unit-hydrograph nakayasu, snyder, itb: main river length L in km" },
+                    "lc_km": { "type": "number", "description": "unit-hydrograph snyder: river length from centroid to outlet Lc in km" },
+                    "ct": { "type": "number", "description": "unit-hydrograph snyder, itb: time coefficient Ct" },
+                    "cp": { "type": "number", "description": "unit-hydrograph snyder, itb: peak coefficient Cp" },
+                    "snyder_n": { "type": "number", "description": "unit-hydrograph snyder: exponent n of tp = Ct (L Lc)^n" },
+                    "runoff_c": { "type": "number", "description": "unit-hydrograph nakayasu: runoff coefficient C (1 when the hyetograph holds effective rain)" },
+                    "t03_alpha": { "type": "number", "description": "unit-hydrograph nakayasu: alpha of T0.3 = alpha Tg (user choice, not in SNI)" },
+                    "lag": { "type": "string", "enum": ["snyder", "nakayasu"], "description": "unit-hydrograph itb1/itb2: lag formula (required)" },
+                    "shape_alpha": { "type": "number", "description": "unit-hydrograph itb: shape alpha (default Tabel LB.1)" },
+                    "shape_beta": { "type": "number", "description": "unit-hydrograph itb2: shape beta (default Tabel LB.1)" },
+                    "tb_ratio": { "type": "number", "description": "unit-hydrograph nakayasu, snyder, itb: base time as a multiple of Tp (SNI B6: 10-20)" },
+                    "normalize_volume": { "type": "boolean", "description": "unit-hydrograph: scale the ordinates to exactly 1 mm x A" },
+                    "hyetograph": { "type": "string", "description": "unit-hydrograph: CSV of effective rain per step in mm (column P_EFF_MM or col_rain), adds the flood hydrograph" },
+                    "baseflow_m3s": { "type": "number", "description": "unit-hydrograph with hyetograph: baseflow in m3/s (default 0)" },
                     "q_mm": { "type": "number", "description": "musle, one event: runoff depth Q in mm over the catchment (e.g. from cn)" },
                     "qp": { "type": "number", "description": "musle, one event: peak discharge qp in m3/s of the same event" },
                     "area_ha": { "type": "number", "description": "musle: catchment area in ha" },
@@ -586,7 +604,7 @@ fn tool_definitions() -> Value {
                     "characteristic_field": { "type": "string", "description": "Station characteristic attribute; scales each estimate by N_target/N_i (for rainfall with fill)" },
                     "na": { "type": "string", "description": "Comma-separated cell values that mean missing, besides empty cells (for rainfall)" },
                     "col_date": { "type": "string", "description": "Date column of the CSV (default DATE, for rainfall)" },
-                    "area_km2": { "type": "number", "description": "Catchment area in km2 (required for water-balance method mock)" },
+                    "area_km2": { "type": "number", "description": "Catchment area in km2 (required for water-balance method mock and for unit-hydrograph)" },
                     "m_pct": { "type": "number", "description": "Mock exposed surface m in percent 0-100 (default 30; calibrate)" },
                     "smc": { "type": "number", "description": "Mock soil moisture capacity SMC in mm (default 200; calibrate)" },
                     "infiltration": { "type": "number", "description": "Mock infiltration coefficient i 0-1 (default 0.4; calibrate)" },
@@ -596,7 +614,7 @@ fn tool_definitions() -> Value {
                     "whc": { "type": "number", "description": "Thornthwaite water holding capacity WHC in mm (default 150)" },
                     "st_init": { "type": "number", "description": "Thornthwaite initial soil moisture storage in mm (default = WHC)" },
                     "col_month": { "type": "string", "description": "Month label column (default MONTH, falls back to DATE)" },
-                    "col_rain": { "type": "string", "description": "Rainfall column (default P_MM)" },
+                    "col_rain": { "type": "string", "description": "Rainfall column (water-balance default P_MM; unit-hydrograph hyetograph default P_EFF_MM)" },
                     "col_pet": { "type": "string", "description": "PET column (default PET_MM)" },
                     "col_days": { "type": "string", "description": "Rain days column (default RAIN_DAYS)" },
                     "engine": { "type": "string", "enum": ["auto", "arcgis", "arcmap"] },
@@ -1099,7 +1117,15 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_hydro" => {
             matches!(
                 str_arg(args, "action"),
-                Some("water-balance" | "cn" | "usle" | "rainfall" | "musle" | "design-storm")
+                Some(
+                    "water-balance"
+                        | "cn"
+                        | "usle"
+                        | "rainfall"
+                        | "musle"
+                        | "design-storm"
+                        | "unit-hydrograph"
+                )
             ) && str_arg(args, "out").is_none()
                 && str_arg(args, "raster_out").is_none()
         }
@@ -1168,6 +1194,7 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "assets",
         "pour_point",
         "lookup",
+        "hyetograph",
         "hsg_layer",
         "raster_out",
         "r_csv",
@@ -2040,6 +2067,56 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 if let Some(v) = str_arg(args, key) {
                     cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
                 }
+            }
+        }
+        "geokit_hydro" if str_arg(args, "action") == Some("unit-hydrograph") => {
+            let num = |k: &str| args.get(k).and_then(|v| v.as_f64());
+            let (Some(method), Some(area), Some(dt)) =
+                (str_arg(args, "uh_method"), num("area_km2"), num("dt_h"))
+            else {
+                return (
+                    "Missing required arguments for unit-hydrograph: uh_method, area_km2, dt_h"
+                        .into(),
+                    true,
+                );
+            };
+            cli_args.extend([
+                "hydro".into(),
+                "unit-hydrograph".into(),
+                "--method".into(),
+                method.into(),
+                format!("--area-km2={area}"),
+                format!("--dt-h={dt}"),
+                "--json".into(),
+            ]);
+            for key in [
+                "tc_h",
+                "river_km",
+                "lc_km",
+                "ct",
+                "cp",
+                "snyder_n",
+                "runoff_c",
+                "t03_alpha",
+                "shape_alpha",
+                "shape_beta",
+                "tb_ratio",
+                "baseflow_m3s",
+            ] {
+                if let Some(v) = num(key) {
+                    cli_args.push(format!("--{}={v}", key.replace('_', "-")));
+                }
+            }
+            if let Some(v) = str_arg(args, "scs_shape") {
+                cli_args.extend(["--shape".into(), v.into()]);
+            }
+            for key in ["lag", "hyetograph", "col_rain", "out"] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+            if args.get("normalize_volume").and_then(|v| v.as_bool()) == Some(true) {
+                cli_args.push("--normalize-volume".into());
             }
         }
         "geokit_hydro" if str_arg(args, "action") == Some("musle") => {

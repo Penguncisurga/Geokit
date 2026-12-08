@@ -48,6 +48,8 @@ pub mod shoreline_geom;
 pub mod survey;
 pub mod toolbox;
 pub mod topo;
+pub mod unit_hydrograph;
+pub mod unit_hydrograph_cli;
 pub mod update;
 pub mod usle;
 pub mod usle_ie;
