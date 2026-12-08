@@ -656,7 +656,38 @@ pub fn resolve_backend(
     }
 }
 
-const ARCPY_RUNNER_SCRIPT: &str = include_str!("../../scripts/arcpy_runner.py");
+/// Parts of the ArcGIS Pro runner, in order; `arcpy_runner.py` is their concatenation.
+#[cfg(test)]
+const ARCPY_RUNNER_PARTS: [&str; 13] = [
+    "01_core.py",
+    "02_vector_layout.py",
+    "03_raster_hydro_gp.py",
+    "04_map_convert_qa.py",
+    "05_attributes.py",
+    "06_raster_tools.py",
+    "07_vector_tools.py",
+    "08_topology_raster.py",
+    "09_change_cn.py",
+    "10_usle_criteria_insar.py",
+    "11_flood_exposure.py",
+    "12_model.py",
+    "13_dispatch_daemon.py",
+];
+const ARCPY_RUNNER_SCRIPT: &str = concat!(
+    include_str!("../../scripts/arcpy_runner/01_core.py"),
+    include_str!("../../scripts/arcpy_runner/02_vector_layout.py"),
+    include_str!("../../scripts/arcpy_runner/03_raster_hydro_gp.py"),
+    include_str!("../../scripts/arcpy_runner/04_map_convert_qa.py"),
+    include_str!("../../scripts/arcpy_runner/05_attributes.py"),
+    include_str!("../../scripts/arcpy_runner/06_raster_tools.py"),
+    include_str!("../../scripts/arcpy_runner/07_vector_tools.py"),
+    include_str!("../../scripts/arcpy_runner/08_topology_raster.py"),
+    include_str!("../../scripts/arcpy_runner/09_change_cn.py"),
+    include_str!("../../scripts/arcpy_runner/10_usle_criteria_insar.py"),
+    include_str!("../../scripts/arcpy_runner/11_flood_exposure.py"),
+    include_str!("../../scripts/arcpy_runner/12_model.py"),
+    include_str!("../../scripts/arcpy_runner/13_dispatch_daemon.py"),
+);
 const ARCMAP_RUNNER_SCRIPT: &str = include_str!("../../scripts/arcmap_runner.py");
 
 #[derive(Debug, Clone, Serialize)]
@@ -949,6 +980,28 @@ pub fn run_arcmap_job<T: Serialize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arcpy_runner_embeds_every_part_in_order() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/arcpy_runner");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".py"))
+            .collect();
+        on_disk.sort();
+        assert_eq!(
+            on_disk, ARCPY_RUNNER_PARTS,
+            "update ARCPY_RUNNER_PARTS and the concat! list"
+        );
+        let joined: String = ARCPY_RUNNER_PARTS
+            .iter()
+            .map(|n| std::fs::read_to_string(dir.join(n)).unwrap())
+            .collect();
+        assert_eq!(joined, ARCPY_RUNNER_SCRIPT);
+        assert!(ARCPY_RUNNER_SCRIPT.contains("\nHANDLERS = {"));
+        assert!(ARCPY_RUNNER_SCRIPT.trim_end().ends_with("main()"));
+    }
 
     #[test]
     fn map_style_layer_is_a_toc_name_not_a_path_r2() {

@@ -23,8 +23,10 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-If you modify `scripts/arcpy_runner.py` or `scripts/arcmap_runner.py`, verify syntax compatibility:
-- `scripts/arcpy_runner.py` must be valid **Python 3** (ArcGIS Pro).
+The ArcGIS Pro runner lives in `scripts/arcpy_runner/` as numbered parts (`01_core.py`, `02_vector_layout.py`, ...). They are not separate modules: the build joins them in name order into one script (`ARCPY_RUNNER_SCRIPT` in `src/engine/mod.rs`), so a name defined in one part is visible in the parts after it, and line numbers in a Pro traceback count through the joined script. Keep each part under 800 lines; a new part needs its file name in `ARCPY_RUNNER_PARTS` and the `concat!` list (a test checks both). `tests/python_runner_checks.py` joins the parts the same way before its checks.
+
+If you modify `scripts/arcpy_runner/*.py` or `scripts/arcmap_runner.py`, verify syntax compatibility:
+- `scripts/arcpy_runner/*.py` joined must be valid **Python 3** (ArcGIS Pro).
 - `scripts/arcmap_runner.py` must remain valid **Python 2.7** (ArcGIS Desktop / ArcMap 10.x).
 
 ## Commit Messages

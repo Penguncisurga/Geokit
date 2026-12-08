@@ -275,7 +275,7 @@ fn path_like(arg: &str, check_exists: bool) -> bool {
 /// must be confined too. Existing files are left to the `exists` fallback of [`path_like`], `..`
 /// and GIS extensions to its other checks. Where the runner's answer depends on the disk and
 /// `base` is unknown, this answers `true` (superset invariant). Keep in sync with
-/// `scripts/arcpy_runner.py` / `arcmap_runner.py`.
+/// `scripts/arcpy_runner/` / `arcmap_runner.py`.
 fn runner_treats_as_relative_path(s: &str, base: Option<&Path>) -> bool {
     // An explicit `./` prefix is always a path for the runners, even with `(`, `+` or spaces.
     if s.starts_with("./") || s.starts_with(".\\") {
