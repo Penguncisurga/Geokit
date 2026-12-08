@@ -1,11 +1,11 @@
 //! MRRpy idea M2: inputs are checked in Rust before the ArcGIS runner is started. A fake
-//! propy.bat stands in for ArcGIS Pro and only says that it was reached.
+//! propy.bat stands in for ArcGIS Pro and only says that it was reached (Windows only).
+#![cfg(windows)]
 
 use std::fs;
 use std::process::Command;
 use tempfile::tempdir;
 
-#[cfg(windows)]
 #[test]
 fn interpolate_refuses_a_missing_mask_before_arcgis_starts() {
     let dir = tempdir().unwrap();
