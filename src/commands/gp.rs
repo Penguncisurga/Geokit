@@ -1579,7 +1579,7 @@ pub(crate) fn check_model_params(tool: &str, params: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn is_gdb_member(path: &Path) -> bool {
+pub(crate) fn is_gdb_member(path: &Path) -> bool {
     path.ancestors().skip(1).any(|a| {
         a.is_dir()
             && a.extension()
