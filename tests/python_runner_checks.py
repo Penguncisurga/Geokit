@@ -2532,6 +2532,55 @@ def check_model_overlay_runner_helpers():
     print("[OK] model overlay runner rules (ranges, top inclusive, rounding, classes) match the Rust golden values")
 
 
+def check_benchmark_runner_helpers():
+    """N1: wet/dry agreement codes and counts of model_validate_benchmark on GT-N1 (same counts
+    as the Rust test gt_n1_scores_and_areas), NoData rules, --aoi, and the grid checks."""
+    try:
+        import numpy as np
+    except ImportError:
+        print("[SKIP] model validate --benchmark runner helpers: numpy not installed")
+        return
+    rel = PRO_RUNNER
+    src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+    tree = ast.parse(src)
+    names = ("_bm_codes", "_bm_counts", "_bm_window")
+    keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    keep += [n for n in tree.body if isinstance(n, ast.Assign)
+             and any(getattr(t, "id", "") in ("BM_OUTSIDE",) for t in n.targets)
+             or isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Tuple)
+             and getattr(n.targets[0].elts[0], "id", "") == "BM_TN"]
+    assert len(keep) == len(names) + 2, [getattr(n, "name", "assign") for n in keep]
+    ns = {}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+    nan = float("nan")
+    pred = np.array([1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, nan], dtype=float).reshape(4, 4)
+    bench = np.array([1, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1], dtype=float).reshape(4, 4)
+    inside = np.ones((4, 4), dtype=bool)
+    codes = ns["_bm_codes"](np, pred, bench, 0.0, 0.0, "masked", "masked", inside)
+    assert codes.ravel().tolist() == [3, 2, 1, 0, 3, 3, 2, 0, 0, 1, 3, 0, 0, 0, 0, 4], codes
+    c = ns["_bm_counts"](np, codes)
+    assert (c["tp"], c["fp"], c["fn"], c["tn"], c["masked"], c["outside_aoi"]) == (4, 2, 2, 7, 1, 0), c
+    # NoData of the prediction as dry (flood-inundation depth rasters): the last cell is a miss.
+    dry = ns["_bm_codes"](np, pred, bench, 0.0, 0.0, "dry", "masked", inside)
+    assert dry.ravel().tolist()[-1] == 1
+    # Thresholds are strict (> thr) and --aoi cells outside are 255.
+    inside2 = inside.copy()
+    inside2[0, 0] = False
+    t = ns["_bm_codes"](np, pred, bench, 1.0, 0.0, "masked", "masked", inside2)
+    assert t[0, 0] == 255 and t[0, 1] == 0 and t[1, 0] == 1, t
+    g = {"xmin": 0.0, "ymax": 100.0, "ncols": 10, "nrows": 10, "cw": 10.0, "ch": 10.0}
+    w = ns["_bm_window"](g, dict(g, xmin=30.0, ymax=80.0))
+    assert (w["xmin"], w["ymax"], w["ncols"], w["nrows"]) == (30.0, 80.0, 7, 8), w
+    for bad in (dict(g, cw=5.0), dict(g, xmin=3.0), dict(g, xmin=200.0)):
+        try:
+            ns["_bm_window"](g, bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"grid {bad} was accepted")
+    assert '"model_validate_benchmark": cmd_model_validate_benchmark' in src
+    print("[OK] model validate --benchmark runner helpers (GT-N1 codes and counts, NoData rules, grids)")
+
+
 def check_flood_edge_helpers():
     """MRRpy idea M1: flooded cells that are not sea but touch DEM NoData, --aoi or the raster
     border are reported, in the Pro and the ArcMap runner alike."""
@@ -2824,6 +2873,7 @@ if __name__ == "__main__":
     check_insar_runner_helpers()
     check_model_overlay_runner_helpers()
     check_t12_t13_t14_live_bridge_fixes()
+    check_benchmark_runner_helpers()
     check_flood_edge_helpers()
     check_m4_bridge_no_silent_excepts()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

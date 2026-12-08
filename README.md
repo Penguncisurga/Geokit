@@ -422,6 +422,7 @@ geokit live run-gp Buffer_analysis ./sungai.shp ./sungai_buf.shp "100 Meters"
   geokit model ahp --criteria "Slope,Rainfall,Soil" --pairs "Slope:Rainfall=2,Slope:Soil=4,Rainfall:Soil=2" --strict
   geokit model validate ./bahaya.shp --class-field KELAS --class-order Low,Medium,High --inventory ./landslides.shp --expect high --inventory-use none --out ./validation
   geokit model validate ./hazard_class.tif --class-order 1,2,3 --inventory ./landslide_polygons.shp --inventory-where "ZONE = 'source'" --aoi ./aoi.shp --score ./susceptibility.tif --expect high --inventory-use none --out ./validation   # ArcGIS Pro
+  geokit model validate ./flood/depth_1m.tif --benchmark ./observed_flood.tif --pred-threshold 0 --bench-threshold 0 --pred-nodata dry --bench-nodata masked --agreement-out ./agree.tif --out ./validation   # ArcGIS Pro: CSI, POD, FAR, bias of a flood map (N1)
   geokit hazard landslide --config ./longsor.toml --out ./longsor [--physical-only]   # ArcGIS Pro: Permen PU 22/2007 preset weights & classes, your score tables (1/2/3)
   geokit hazard landslide --config ./longsor.toml --out ./longsor --inventory ./events.shp --inventory-use none --live   # + validation against events, result added to the open Pro map
   geokit model overlay --config ./landslide_overlay.toml --out ./overlay --zones ./villages.shp --zone-field NAME   # ArcGIS Pro: weighted overlay, every weight & score sourced
