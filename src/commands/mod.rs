@@ -32,6 +32,8 @@ pub mod model;
 pub mod model_overlay;
 pub mod model_overlay_report;
 pub mod model_validate;
+pub mod model_validate_benchmark;
+pub mod model_validate_cli;
 pub mod model_validate_pro;
 pub mod model_validate_report;
 pub mod musle;

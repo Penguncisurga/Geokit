@@ -1002,6 +1002,12 @@ fn tool_definitions() -> Value {
                     "expect": { "type": "string", "enum": ["high", "low"], "description": "validate, overlay: which end of class_order should hold the events" },
                     "inventory_use": { "type": "string", "enum": ["none", "fitted"], "description": "validate, overlay: 'none' = events not used to build the map (prediction-rate), 'fitted' = events used (success-rate)" },
                     "id_field": { "type": "string", "description": "validate, overlay: optional event id field for the outside/overlap lists" },
+                    "benchmark": { "type": "string", "description": "validate N1: benchmark raster (observed or modelled flood) on the same grid as input; switches to the wet/dry comparison (CSI, POD, FAR, bias) on ArcGIS Pro and needs pred_threshold, bench_threshold, pred_nodata, bench_nodata instead of class_order/inventory/expect/inventory_use" },
+                    "pred_threshold": { "type": "number", "description": "validate with benchmark: a predicted cell is wet when its value is above this (e.g. 0 for depth)" },
+                    "bench_threshold": { "type": "number", "description": "validate with benchmark: a benchmark cell is wet when its value is above this" },
+                    "pred_nodata": { "type": "string", "enum": ["dry", "masked"], "description": "validate with benchmark: NoData of input means dry (flood-inundation depth rasters) or masked (left out)" },
+                    "bench_nodata": { "type": "string", "enum": ["dry", "masked"], "description": "validate with benchmark: NoData of the benchmark means dry or masked" },
+                    "agreement_out": { "type": "string", "description": "validate with benchmark: optional agreement raster .tif (0 TN, 1 FN, 2 FP, 3 TP, 4 masked)" },
                     "criteria": { "type": "string", "description": "Comma-separated criterion names e.g. 'Slope,Rainfall,Soil,LandCover'" },
                     "pairs": { "type": "string", "description": "Pairwise comparisons e.g. 'Slope:Rainfall=3,Slope:Soil=5,Rainfall:Soil=2' (supports fractions like 1/3)" },
                     "matrix": { "type": "string", "description": "Optional path to pairwise matrix .csv or .json file" },
@@ -1215,6 +1221,8 @@ fn validate_mcp_workspace_paths(tool_name: &str, args: &Value) -> Result<(), Str
         "pour_point",
         "lookup",
         "hyetograph",
+        "benchmark",
+        "agreement_out",
         "hsg_layer",
         "raster_out",
         "r_csv",
@@ -3131,6 +3139,38 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                     }
                     if bool_arg(args, "strict") {
                         cli_args.push("--strict".into());
+                    }
+                }
+                "validate" if str_arg(args, "benchmark").is_some() => {
+                    let num = |k: &str| args.get(k).and_then(|v| v.as_f64());
+                    let (Some(input), Some(bench), Some(pt), Some(bt), Some(pn), Some(bn)) = (
+                        str_arg(args, "input"),
+                        str_arg(args, "benchmark"),
+                        num("pred_threshold"),
+                        num("bench_threshold"),
+                        str_arg(args, "pred_nodata"),
+                        str_arg(args, "bench_nodata"),
+                    ) else {
+                        return (
+                            "Missing required arguments for validate with benchmark: input, benchmark, pred_threshold, bench_threshold, pred_nodata, bench_nodata".into(),
+                            true,
+                        );
+                    };
+                    cli_args.extend([
+                        input.into(),
+                        "--benchmark".into(),
+                        bench.into(),
+                        format!("--pred-threshold={pt}"),
+                        format!("--bench-threshold={bt}"),
+                        "--pred-nodata".into(),
+                        pn.into(),
+                        "--bench-nodata".into(),
+                        bn.into(),
+                    ]);
+                    for key in ["aoi", "agreement_out", "out"] {
+                        if let Some(v) = str_arg(args, key) {
+                            cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                        }
                     }
                 }
                 "validate" => {
