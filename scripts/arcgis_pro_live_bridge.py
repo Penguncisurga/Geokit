@@ -38,7 +38,7 @@ def _source_fingerprint():
     try:
         with open(path, "rb") as fh:
             data = bytearray(fh.read().replace(b"\r\n", b"\n"))
-    except Exception:
+    except (IOError, OSError):
         return None
     h = 0xCBF29CE484222325
     for byte in data:
@@ -492,8 +492,9 @@ def _shape_type(lyr):
     try:
         src = lyr.dataSource if lyr.supports("DATASOURCE") and lyr.dataSource else lyr
         return str(getattr(arcpy.Describe(src), "shapeType", "") or "")
-    except Exception:
-        return ""
+    except Exception as exc:
+        # styling a line as a polygon would give it width 0 and hide it
+        raise RuntimeError(f"Cannot read the geometry type of '{lyr.name}': {exc}") from exc
 
 
 def _class_order(req):
@@ -776,7 +777,7 @@ def _get_cim(lyr):
         try:
             return lyr.getDefinition(ver), ver
         except Exception:
-            continue
+            continue  # try the older CIM version; None, None when neither is readable
     return None, None
 
 
@@ -971,7 +972,7 @@ def _handle_model(action, req):
             if arcpy.CheckExtension(ext) == "Available":
                 arcpy.CheckOutExtension(ext)
         except Exception:
-            pass
+            pass  # best effort: a tool that needs a missing licence fails with its own error
     prev_ow = arcpy.env.overwriteOutput
     arcpy.env.overwriteOutput = overwrite
     try:
@@ -1006,7 +1007,7 @@ def _locked_output_hint(m, outputs):
             if lyr.supports("DATASOURCE") and norm(lyr.dataSource) in wanted:
                 used.append(lyr.name)
         except Exception:
-            continue
+            continue  # hint only: a layer with a broken source cannot be the locked output
     if not used:
         return ""
     names = ", ".join(f"'{n}'" for n in used)
@@ -1197,7 +1198,7 @@ def _handle_request(req):
                     if e and e.XMax > e.XMin and e.YMax > e.YMin:
                         exts.append(e)
                 except Exception:
-                    pass
+                    pass  # layers without an extent (basemaps, tables); none at all is an error below
             if not exts:
                 return {"ok": False, "error": "No valid layer extents found for full-extent zoom."}
             xmin = min(e.XMin for e in exts)
@@ -1522,10 +1523,11 @@ def _handle_request(req):
         if limit is not None:
             try:
                 lim_n = int(limit)
-                if lim_n > 0:
-                    values = values[:lim_n]
-            except Exception:
-                pass
+            except (TypeError, ValueError):
+                return {"ok": False, "error": f"Atlas limit must be a whole number above 0, not '{limit}'."}
+            if lim_n <= 0:
+                return {"ok": False, "error": f"Atlas limit must be a whole number above 0, not {lim_n}."}
+            values = values[:lim_n]
         if not values:
             return {"ok": False, "error": f"No matching non-empty values found in field '{actual_field}' of '{lyr.name}'."}
 
@@ -1612,24 +1614,20 @@ def _handle_request(req):
                 except Exception as page_exc:
                     errors.append({"value": val_txt, "error": str(page_exc)})
         finally:
-            try:
-                if lyr.supports("DEFINITIONQUERY"):
-                    lyr.definitionQuery = orig_defq
-            except Exception:
-                pass
-            try:
-                arcpy.management.SelectLayerByAttribute(lyr, "CLEAR_SELECTION")
-            except Exception:
-                pass
-            try:
-                mf.camera.setExtent(orig_ext)
-            except Exception:
-                pass
-            for el, txt in orig_texts:
+            # every step is tried; one that fails is reported, as the map is left changed
+            def _restore(what, fn):
                 try:
-                    el.text = txt
-                except Exception:
-                    pass
+                    fn()
+                except Exception as exc:
+                    errors.append({"value": None, "error": f"Could not restore {what}: {exc}"})
+
+            _restore(f"the definition query of '{lyr.name}'",
+                     lambda: lyr.supports("DEFINITIONQUERY") and setattr(lyr, "definitionQuery", orig_defq))
+            _restore(f"the selection of '{lyr.name}'",
+                     lambda: arcpy.management.SelectLayerByAttribute(lyr, "CLEAR_SELECTION"))
+            _restore("the map frame extent", lambda: mf.camera.setExtent(orig_ext))
+            for el, txt in orig_texts:
+                _restore(f"the text of '{el.name}'", lambda el=el, txt=txt: setattr(el, "text", txt))
 
         return {
             "ok": len(errors) == 0,
@@ -1685,7 +1683,7 @@ def _handle_request(req):
                 if arcpy.CheckExtension(ext) == "Available":
                     arcpy.CheckOutExtension(ext)
             except Exception:
-                pass
+                pass  # best effort: a tool that needs a missing licence fails with its own error
         fn = getattr(arcpy, tool, None) or getattr(arcpy.gp, tool, None)
         if fn is None or not callable(fn) or isinstance(fn, type):
             return {"ok": False, "error": f"Unknown ArcPy tool: {tool}"}
@@ -1749,7 +1747,7 @@ def _ensure_local_token():
         if os.path.getsize(tok_path) == 0 and time.time() - os.path.getmtime(tok_path) > 10:
             os.remove(tok_path)
     except OSError:
-        pass
+        pass  # no token file yet (or it just went away): it is created below
     if not os.path.isfile(tok_path):
         try:
             if not os.path.isdir(tok_dir):
@@ -1803,11 +1801,13 @@ def _restrict_to_current_user(path):
             _icacls("/inheritance:r")
         with open(path, "r") as fh:
             fh.read()
-    except Exception:
+    except Exception as exc:
+        print(f"[GeoKit Pro Bridge] WARNING: could not limit {path} to the current user ({exc}); "
+              f"it keeps the folder's default access. Run `geokit doctor` to check it.")
         try:
             _icacls("/reset")
-        except Exception:
-            pass
+        except Exception as reset_exc:
+            print(f"[GeoKit Pro Bridge] WARNING: could not reset the access of {path}: {reset_exc}")
 
 
 def _verify_local_token(req_token):
@@ -1887,8 +1887,8 @@ def stop_bridge():
     if srv is not None:
         try:
             srv.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[GeoKit Pro Bridge] WARNING: the listening socket did not close cleanly: {exc}")
     print("[GeoKit Pro Bridge] Stopped.")
 
 

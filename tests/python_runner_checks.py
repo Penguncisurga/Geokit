@@ -2549,6 +2549,41 @@ def check_flood_edge_helpers():
     print("[OK] flood-inundation edge check (M1) in the Pro and ArcMap runners")
 
 
+def check_m4_bridge_no_silent_excepts():
+    """MRRpy idea M4: no `except` in the Pro bridge swallows an error without a stated reason;
+    an unreadable geometry type and a bad atlas limit fail instead of being ignored."""
+    import re
+    import types
+    rel = "scripts/arcgis_pro_live_bridge.py"
+    src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+    lines = src.splitlines()
+    silent = re.compile(r"\s*(pass|continue|return None|return \"\"|return)\s*$")
+    bare = []
+    for i, line in enumerate(lines[:-1]):
+        if re.match(r"\s*except(\s.*)?:\s*$", line) and silent.match(lines[i + 1]):
+            bare.append(i + 2)
+    # The fingerprint returns None on an unreadable file by design (documented, OSError only).
+    allowed = {i + 2 for i, line in enumerate(lines[:-1]) if line.strip() == "except (IOError, OSError):"}
+    left = [n for n in bare if n not in allowed]
+    assert not left, f"silent except without a reason at lines {left}"
+
+    tree = ast.parse(src)
+    keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_shape_type"]
+    def _boom(_src):
+        raise RuntimeError("ERROR 000732")
+    ns = {"arcpy": types.SimpleNamespace(Describe=_boom)}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+    lyr = types.SimpleNamespace(name="Sungai", dataSource="x.shp", supports=lambda _k: True)
+    try:
+        ns["_shape_type"](lyr)
+        raise AssertionError("_shape_type swallowed a Describe error")
+    except RuntimeError as exc:
+        assert "geometry type of 'Sungai'" in str(exc), exc
+    assert "Atlas limit must be a whole number above 0" in src
+    assert src.count("Could not restore") == 1 and "_restore(" in src
+    print("[OK] M4: Pro bridge has no silent except; geometry type and atlas limit fail loudly")
+
+
 def check_t12_t13_t14_live_bridge_fixes():
     """T12: .gpkg single/multi-layer resolution on live add.
     T13: literal layer names with '/' match before group-path splitting; ambiguity refused.
@@ -2772,4 +2807,5 @@ if __name__ == "__main__":
     check_model_overlay_runner_helpers()
     check_t12_t13_t14_live_bridge_fixes()
     check_flood_edge_helpers()
+    check_m4_bridge_no_silent_excepts()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")
