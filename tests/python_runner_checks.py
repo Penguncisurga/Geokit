@@ -360,6 +360,8 @@ def check_pyflakes_and_runner_stubs():
     # Execute cmd_flatten_2d, cmd_hydro_flood_inundation, and cmd_exposure with a stubbed arcpy
     from contextlib import contextmanager
 
+    import numpy as np  # the flood statistics and edge check need it (CI installs it)
+
     @contextmanager
     def _runner_with_stub(rel_path):
         class _Res:
@@ -385,24 +387,6 @@ def check_pyflakes_and_runner_stubs():
                 return _FakeRaster(1.0)
             def save(self, path):
                 open(path, "wb").write(b"TIF")
-
-        class _FakeArray:
-            """Just enough of a numpy array for the flood statistics (CI has no numpy)."""
-            def __init__(self, vals):
-                self.vals = list(vals)
-                self.size = len(self.vals)
-            def __gt__(self, x):
-                return [v > x for v in self.vals]
-            def __ge__(self, x):
-                return _FakeArray(v >= x for v in self.vals)
-            def __getitem__(self, mask):
-                return _FakeArray(v for v, keep in zip(self.vals, mask) if keep)
-            def sum(self):
-                return sum(self.vals)
-            def mean(self):
-                return sum(self.vals) / len(self.vals)
-            def max(self):
-                return max(self.vals)
 
         class _FakeCursor:
             def __init__(self, rows):
@@ -480,7 +464,8 @@ def check_pyflakes_and_runner_stubs():
         stub_arcpy.GetRasterProperties_management = lambda _p, prop: _Res("10.0" if "CELL" in prop else "0.5")
         stub_arcpy.RasterToPolygon_conversion = lambda _r, out, *_a: None
         stub_arcpy.FeatureToRaster_conversion = lambda _f, _fld, out, *_a: open(out, "wb").write(b"TIF")
-        stub_arcpy.RasterToNumPyArray = lambda _p, nodata_to_value=None: _FakeArray([0.5, 0.25])
+        # numpy as in ArcGIS Pro / ArcMap (installed in CI); the same 1 x 2 grid for every raster
+        stub_arcpy.RasterToNumPyArray = lambda _p, nodata_to_value=None: np.array([[0.5, 0.25]])
         stub_arcpy.GetCount_management = lambda _p: _Res("1")
         stub_arcpy.Dissolve_management = lambda _i, out: open(out, "wb").write(b"SHP")
         stub_arcpy.AddField_management = lambda *_a, **_kw: None
@@ -547,6 +532,8 @@ def check_pyflakes_and_runner_stubs():
             assert rc == 0 and os.path.exists(os.path.join(flood_dir, "depth_0_5m.tif")), f"{rel} flood failed"
             summary = open(os.path.join(flood_dir, "inundation_summary.md"), encoding="utf-8").read()
             assert "connected to --sea" in summary and "| 0.50 | 0.02 | 0.38 | 0.50 |" in summary, summary
+            # M1: the stub grid is sea everywhere, and sea cells are never reported as an edge
+            assert "touch the edge" not in summary, summary
             # Safe Mode check: second run without overwrite must return non-zero
             rc_dup = mod.cmd_hydro_flood_inundation(dict(flood))
             assert rc_dup != 0, f"{rel} flood Safe Mode did not block overwrite"
@@ -2527,6 +2514,41 @@ def check_model_overlay_runner_helpers():
     print("[OK] model overlay runner rules (ranges, top inclusive, rounding, classes) match the Rust golden values")
 
 
+def check_flood_edge_helpers():
+    """MRRpy idea M1: flooded cells that are not sea but touch DEM NoData, --aoi or the raster
+    border are reported, in the Pro and the ArcMap runner alike."""
+    import numpy as np
+    for rel in ("scripts/arcpy_runner.py", "scripts/arcmap_runner.py"):
+        src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
+        tree = ast.parse(src)
+        names = ("_flood_edge_mask", "_flood_edge")
+        keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        assert len(keep) == 2, rel
+        ns = {"NODATA_DEPTH": -9999.0}
+        exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+        nd = -9999.0
+        # 5 x 5: sea in the left column, DEM NoData at (2, 4); water from the sea to column 2.
+        sea = np.zeros((5, 5), dtype=bool)
+        sea[:, 0] = True
+        no_dem = np.zeros((5, 5), dtype=bool)
+        no_dem[2, 4] = True
+        depth = np.full((5, 5), nd)
+        depth[1:4, 0:3] = 0.4
+        outside = ns["_flood_edge_mask"](no_dem, sea)
+        # sea cells never count; (1..3, 1..2) touch no edge and (3, 3) is dry -> nothing
+        assert ns["_flood_edge"](depth, outside, sea) == (0, []), rel
+        depth[2, 3] = 0.1  # next to the NoData cell
+        assert ns["_flood_edge"](depth, outside, sea) == (1, ["DEM NoData or --aoi edge"]), rel
+        depth[4, 1] = 0.2  # bottom row
+        assert ns["_flood_edge"](depth, outside, sea) == (2, ["bottom row", "DEM NoData or --aoi edge"]), rel
+        try:
+            ns["_flood_edge_mask"](no_dem, sea[:4])
+            raise AssertionError("grid mismatch accepted")
+        except RuntimeError as exc:
+            assert "does not match" in str(exc)
+    print("[OK] flood-inundation edge check (M1) in the Pro and ArcMap runners")
+
+
 def check_t12_t13_t14_live_bridge_fixes():
     """T12: .gpkg single/multi-layer resolution on live add.
     T13: literal layer names with '/' match before group-path splitting; ambiguity refused.
@@ -2749,4 +2771,5 @@ if __name__ == "__main__":
     check_insar_runner_helpers()
     check_model_overlay_runner_helpers()
     check_t12_t13_t14_live_bridge_fixes()
+    check_flood_edge_helpers()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

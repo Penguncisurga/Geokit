@@ -4521,12 +4521,12 @@ def _flood_sea_seed(sea, dem_path, work_dir):
     oid = arcpy.Describe(sea).OIDFieldName
     arcpy.FeatureToRaster_conversion(sea, oid, seed_tif, dem_path)
     # object IDs start at 0 in a shapefile, so NoData is read as -1
-    cells = int((arcpy.RasterToNumPyArray(seed_tif, nodata_to_value=-1) >= 0).sum())
-    if cells == 0:
+    sea_cells = arcpy.RasterToNumPyArray(seed_tif, nodata_to_value=-1) >= 0
+    if int(sea_cells.sum()) == 0:
         raise RuntimeError(
             "--sea '%s' does not overlap the DEM: draw the sea, the shoreline or a water point "
             "inside the DEM extent." % sea)
-    return Raster(seed_tif)
+    return Raster(seed_tif), sea_cells
 
 
 def _flood_depth(dem_r, seed, level):
@@ -4545,6 +4545,36 @@ def _flood_stats(depth_tif):
     if wet.size == 0:
         return 0, 0.0, 0.0
     return int(wet.size), float(wet.mean()), float(wet.max())
+
+
+def _flood_edge_mask(no_dem, sea):
+    """Cells whose terrain is unknown and that are not sea: DEM NoData (or outside --aoi), with a
+    ring of such cells around the raster. Returned with that ring (one cell larger each side)."""
+    import numpy
+    if no_dem.shape != sea.shape:
+        raise RuntimeError("The --sea grid %s does not match the DEM grid %s."
+                           % (sea.shape, no_dem.shape))
+    return numpy.pad(no_dem & ~sea, 1, mode="constant", constant_values=True)
+
+
+def _flood_edge(depth, outside, sea):
+    """(cells, places) of flooded cells that are not sea but touch `outside` (8 neighbours):
+    there the flood may be held back by the edge of the data, not by the terrain (MRRpy idea M1)."""
+    import numpy
+    wet = (depth > NODATA_DEPTH + 1.0) & ~sea
+    rows, cols = wet.shape
+    near = numpy.zeros(wet.shape, dtype=bool)
+    for dy in (0, 1, 2):
+        for dx in (0, 1, 2):
+            near |= outside[dy:dy + rows, dx:dx + cols]
+    hit = wet & near
+    border = numpy.zeros(wet.shape, dtype=bool)
+    border[0, :] = border[-1, :] = border[:, 0] = border[:, -1] = True
+    places = [name for name, cells in (
+        (u"top row", hit[0, :]), (u"bottom row", hit[-1, :]),
+        (u"left column", hit[:, 0]), (u"right column", hit[:, -1]),
+        (u"DEM NoData or --aoi edge", hit & ~border)) if cells.any()]
+    return int(hit.sum()), places
 
 
 def _flood_polygon(depth_r, tag, poly_shp, level, is_projected):
@@ -4578,15 +4608,22 @@ def _flood_scenario(ctx, level):
     depth_r = _flood_depth(ctx["dem_r"], ctx["seed"], level)
     depth_r.save(depth_tif)
     cells, mean_d, max_d = _flood_stats(depth_tif)
+    depth = arcpy.RasterToNumPyArray(depth_tif, nodata_to_value=NODATA_DEPTH)
+    edge_cells, edge_places = _flood_edge(depth, ctx["outside"], ctx["sea_cells"])
     poly_written, poly_ha = None, None
     if ctx["polygons"] and cells:
         poly_ha = _flood_polygon(depth_r, tag, poly_shp, level, ctx["is_projected"])
         poly_written = poly_shp
     area_ha = cells * ctx["cell_ha"] if ctx["cell_ha"] else poly_ha
     note = None if cells else u"No cell at or below +%.2f m is connected to the sea." % level
+    if edge_cells:
+        note = (u"+%.2f m: %d flooded cell(s) touch the edge of the data (%s), not the sea; the "
+                u"flood may go on beyond the DEM or --aoi there." % (
+                    level, edge_cells, u", ".join(edge_places)))
     return {"level_m": level, "depth_raster": depth_tif, "polygon": poly_written,
             "flooded_cells": cells, "area_ha": None if area_ha is None else round(area_ha, 4),
-            "mean_depth_m": round(mean_d, 3), "max_depth_m": round(max_d, 3), "note": note}
+            "mean_depth_m": round(mean_d, 3), "max_depth_m": round(max_d, 3),
+            "edge_cells": edge_cells, "edge_places": edge_places, "note": note}
 
 
 def _flood_num(value):
@@ -4598,12 +4635,12 @@ def _flood_summary_text(ext, dem_path, sea, scenarios):
         return _flood_text(json.dumps({"dem": dem_path, "sea": sea, "method": FLOOD_METHOD,
                                        "scenarios": scenarios}, indent=2))
     if ext == ".csv":
-        lines = [u"level_m,area_ha,mean_depth_m,max_depth_m,flooded_cells,depth_raster,polygon"]
+        lines = [u"level_m,area_ha,mean_depth_m,max_depth_m,flooded_cells,depth_raster,polygon,edge_cells"]
         for s in scenarios:
-            lines.append(u"%s,%s,%s,%s,%s,%s,%s" % (
+            lines.append(u"%s,%s,%s,%s,%s,%s,%s,%s" % (
                 s["level_m"], u"" if s["area_ha"] is None else s["area_ha"], s["mean_depth_m"],
                 s["max_depth_m"], s["flooded_cells"], _flood_text(s["depth_raster"]),
-                _flood_text(s["polygon"])))
+                _flood_text(s["polygon"]), s["edge_cells"]))
         return u"\n".join(lines) + u"\n"
     lines = [u"# Coastal / Rob Flood Inundation Summary", u"",
              u"- Method: %s" % FLOOD_METHOD, u"- Sea: %s" % _flood_text(sea), u"",
@@ -4665,7 +4702,7 @@ def cmd_hydro_flood_inundation(payload):
     if not os.path.exists(out_dir):
         os.makedirs(out_dir)
     checkout_spatial_analyst()
-    from arcpy.sa import ExtractByMask, Raster
+    from arcpy.sa import ExtractByMask, IsNull, Raster
     sr = getattr(arcpy.Describe(dem_path), "spatialReference", None)
     is_projected = bool(sr and getattr(sr, "type", "") == "Projected")
     cell_x = float(arcpy.GetRasterProperties_management(dem_path, "CELLSIZEX").getOutput(0))
@@ -4678,9 +4715,12 @@ def cmd_hydro_flood_inundation(payload):
         arcpy.env.snapRaster, arcpy.env.extent, arcpy.env.outputCoordinateSystem = dem_path, dem_path, sr
         dem_r = Raster(dem_path)
         ctx = {"out_dir": out_dir, "dem_r": ExtractByMask(dem_r, aoi) if aoi else dem_r,
-               "seed": _flood_sea_seed(sea, dem_path, work_dir), "is_projected": is_projected,
+               "is_projected": is_projected,
                "polygons": bool(payload.get("polygons", True)),
                "cell_ha": (cell_x * cell_y) / 10000.0 if is_projected else None}
+        ctx["seed"], ctx["sea_cells"] = _flood_sea_seed(sea, dem_path, work_dir)
+        no_dem = arcpy.RasterToNumPyArray(IsNull(ctx["dem_r"])) == 1
+        ctx["outside"] = _flood_edge_mask(no_dem, ctx["sea_cells"])
         scenarios = [_flood_scenario(ctx, float(lv)) for lv in levels]
     finally:
         for key, value in zip(env_keys, saved_env):
