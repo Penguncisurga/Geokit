@@ -1,0 +1,486 @@
+def cmd_info(payload):
+    items = collect_datasets(payload["input"], include_rasters=True)
+    results = []
+    for ds_path, kind in items:
+        desc = arcpy.Describe(ds_path)
+        sr = getattr(desc, "spatialReference", None)
+        entry = {
+            "name": os.path.basename(ds_path),
+            "path": ds_path,
+            "kind": kind,
+            "crs": sr.name if sr else "Unknown",
+            "epsg": sr.factoryCode if (sr and getattr(sr, "factoryCode", 0)) else None,
+        }
+        if kind == "vector":
+            entry["geometry_type"] = getattr(desc, "shapeType", "Unknown")
+            entry["feature_count"] = int(arcpy.management.GetCount(ds_path)[0])
+            entry["fields"] = [f.name for f in arcpy.ListFields(ds_path)]
+        else:
+            entry["band_count"] = getattr(desc, "bandCount", None)
+            entry["pixel_type"] = getattr(desc, "pixelType", None)
+        results.append(entry)
+
+    if payload.get("json"):
+        print(json.dumps(results, indent=2))
+        return 0
+
+    if not results:
+        print("No GIS datasets found.")
+        return 0
+
+    for item in results:
+        epsg_str = f"EPSG:{item['epsg']}" if item["epsg"] else "No EPSG"
+        if item["kind"] == "vector":
+            print(
+                f"- {item['name']} [{item['geometry_type']}] | {item['feature_count']} features | "
+                f"{item['crs']} ({epsg_str})"
+            )
+            print(f"    Fields: {', '.join(item['fields'])}")
+        else:
+            print(
+                f"- {item['name']} [Raster, {item['band_count']} band(s)] | "
+                f"{item['crs']} ({epsg_str})"
+            )
+    return 0
+
+
+def cmd_project(payload):
+    items = collect_datasets(payload["input"], include_rasters=True)
+    if not items:
+        print("No datasets found to project.")
+        return 0
+    sr = arcpy.SpatialReference(int(payload["epsg"]))
+    ctype = ensure_output_container(payload["out"], len(items) > 1)
+    failures = 0
+    for idx, (src, kind) in enumerate(items, 1):
+        try:
+            dst = resolve_out_target(src, kind, payload["out"], ctype)
+            if kind == "vector":
+                arcpy.management.Project(src, dst, sr)
+            else:
+                arcpy.management.ProjectRaster(src, dst, sr)
+            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} -> {dst}")
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+    print(f"Summary: {len(items) - failures} succeeded, {failures} failed.")
+    return 1 if failures else 0
+
+
+def cmd_clip(payload):
+    items = collect_datasets(payload["input"], include_rasters=True)
+    if not items:
+        print("No datasets found to clip.")
+        return 0
+    aoi = payload["aoi"]
+    ctype = ensure_output_container(payload["out"], len(items) > 1)
+    failures = 0
+    for idx, (src, kind) in enumerate(items, 1):
+        try:
+            dst = resolve_out_target(src, kind, payload["out"], ctype)
+            if kind == "vector":
+                arcpy.analysis.Clip(src, aoi, dst)
+            else:
+                arcpy.management.Clip(
+                    in_raster=src,
+                    rectangle="#",
+                    out_raster=dst,
+                    in_template_dataset=aoi,
+                    clipping_geometry="ClippingGeometry",
+                    maintain_clipping_extent="NO_MAINTAIN_EXTENT",
+                )
+            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} -> {dst}")
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+    print(f"Summary: {len(items) - failures} succeeded, {failures} failed.")
+    return 1 if failures else 0
+
+
+def cmd_merge(payload):
+    items = [p for p, kind in collect_datasets(payload["input"], include_rasters=False) if kind == "vector"]
+    if len(items) < 2:
+        print("Need at least 2 vector datasets to merge.", file=sys.stderr)
+        return 1
+    ensure_output_container(payload["out"], is_batch=False)
+    arcpy.management.Merge(items, payload["out"])
+    print(f"OK Merged {len(items)} dataset(s) -> {payload['out']}")
+    return 0
+
+
+def cmd_pack(payload):
+    include_rasters = bool(payload.get("include_rasters", False))
+    items = collect_datasets(payload["input"], include_rasters=include_rasters)
+    if not items:
+        print("No datasets found to pack.")
+        return 0
+    out_gdb = payload["out"]
+    if not out_gdb.lower().endswith(".gdb"):
+        out_gdb = out_gdb + ".gdb"
+    ensure_output_container(out_gdb, is_batch=True)
+    failures = 0
+    for idx, (src, kind) in enumerate(items, 1):
+        name = sanitize_gdb_name(src)
+        try:
+            if kind == "vector":
+                arcpy.conversion.FeatureClassToFeatureClass(src, out_gdb, name)
+            else:
+                arcpy.conversion.RasterToGeodatabase(src, out_gdb)
+            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} -> {out_gdb}\\{name}")
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+    print(f"Summary: {len(items) - failures} packed, {failures} failed.")
+    return 1 if failures else 0
+
+
+def cmd_unpack(payload):
+    items = [p for p, kind in collect_datasets(payload["input"], include_rasters=False) if kind == "vector"]
+    if not items:
+        print("No feature classes found to unpack.")
+        return 0
+    out_dir = payload["out"]
+    os.makedirs(out_dir, exist_ok=True)
+    failures = 0
+    for idx, src in enumerate(items, 1):
+        name = os.path.basename(src)
+        try:
+            arcpy.conversion.FeatureClassToShapefile(src, out_dir)
+            print(f"[{idx}/{len(items)}] OK   {name} -> {out_dir}\\{name}.shp")
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {name}: {exc}", file=sys.stderr)
+    print(f"Summary: {len(items) - failures} unpacked, {failures} failed.")
+    return 1 if failures else 0
+
+
+def cmd_repair(payload):
+    items = [p for p, kind in collect_datasets(payload["input"], include_rasters=False) if kind == "vector"]
+    if not items:
+        print("No vector datasets found to repair.")
+        return 0
+    failures = 0
+    for idx, src in enumerate(items, 1):
+        try:
+            arcpy.management.RepairGeometry(src, "DELETE_NULL")
+            print(f"[{idx}/{len(items)}] OK   Repaired {os.path.basename(src)}")
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+    print(f"Summary: {len(items) - failures} repaired, {failures} failed.")
+    return 1 if failures else 0
+
+
+def cmd_buffer(payload):
+    items = [p for p, kind in collect_datasets(payload["input"], include_rasters=False) if kind == "vector"]
+    if not items:
+        print("No vector datasets found to buffer.")
+        return 0
+    ctype = ensure_output_container(payload["out"], len(items) > 1)
+    dissolve_opt = "ALL" if payload.get("dissolve") else "NONE"
+    failures = 0
+    for idx, src in enumerate(items, 1):
+        try:
+            dst = resolve_out_target(src, "vector", payload["out"], ctype)
+            arcpy.analysis.Buffer(src, dst, payload["dist"], dissolve_option=dissolve_opt)
+            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} -> {dst}")
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+    print(f"Summary: {len(items) - failures} buffered, {failures} failed.")
+    return 1 if failures else 0
+
+
+def cmd_dissolve(payload):
+    items = [p for p, kind in collect_datasets(payload["input"], include_rasters=False) if kind == "vector"]
+    if not items:
+        print("No vector datasets found to dissolve.")
+        return 0
+    fields = [f.strip() for f in payload["field"].split(",") if f.strip()]
+    ctype = ensure_output_container(payload["out"], len(items) > 1)
+    failures = 0
+    for idx, src in enumerate(items, 1):
+        try:
+            dst = resolve_out_target(src, "vector", payload["out"], ctype)
+            arcpy.management.Dissolve(src, dst, fields)
+            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} -> {dst}")
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+    print(f"Summary: {len(items) - failures} dissolved, {failures} failed.")
+    return 1 if failures else 0
+
+
+def cmd_calc_geom(payload):
+    items = [p for p, kind in collect_datasets(payload["input"], include_rasters=False) if kind == "vector"]
+    if not items:
+        print("No vector datasets found for geometry calculation.")
+        return 0
+    unit_req = (payload.get("unit") or "").lower()
+    custom_field = payload.get("field")
+    failures = 0
+    for idx, src in enumerate(items, 1):
+        try:
+            shape_type = arcpy.Describe(src).shapeType
+            if shape_type == "Polygon":
+                unit = unit_req or "ha"
+                area_map = {
+                    "ha": ("HECTARES", "AREA_HA"),
+                    "m2": ("SQUARE_METERS", "AREA_M2"),
+                    "km2": ("SQUARE_KILOMETERS", "AREA_KM2"),
+                }
+                if unit not in area_map:
+                    raise ValueError(f"Unsupported polygon unit '{unit}'. Use ha, m2, or km2.")
+                arc_unit, default_field = area_map[unit]
+                field_name = custom_field or default_field
+                arcpy.management.CalculateGeometryAttributes(
+                    src, [[field_name, "AREA_GEODESIC"]], area_unit=arc_unit
+                )
+            elif shape_type == "Polyline":
+                unit = unit_req or "km"
+                len_map = {
+                    "km": ("KILOMETERS", "LEN_KM"),
+                    "m": ("METERS", "LEN_M"),
+                }
+                if unit not in len_map:
+                    raise ValueError(f"Unsupported line unit '{unit}'. Use km or m.")
+                arc_unit, default_field = len_map[unit]
+                field_name = custom_field or default_field
+                arcpy.management.CalculateGeometryAttributes(
+                    src, [[field_name, "LENGTH_GEODESIC"]], length_unit=arc_unit
+                )
+            else:
+                print(f"[{idx}/{len(items)}] SKIP {os.path.basename(src)} (geometry type: {shape_type})")
+                continue
+            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} -> calculated {field_name}")
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+    print(f"Summary: {len(items) - failures} processed, {failures} failed.")
+    return 1 if failures else 0
+
+
+def collect_aprx_files(input_path: str):
+    if os.path.isfile(input_path):
+        return [input_path] if input_path.lower().endswith(".aprx") else []
+    aprx_files = []
+    for root, dirs, files in os.walk(input_path):
+        dirs[:] = [d for d in dirs if not d.lower().endswith(".gdb")]
+        for fname in sorted(files):
+            if fname.lower().endswith(".aprx"):
+                aprx_files.append(os.path.join(root, fname))
+    return aprx_files
+
+
+def cmd_layout_list(payload):
+    aprx_files = collect_aprx_files(payload["input"])
+    results = []
+    for aprx_path in aprx_files:
+        aprx = arcpy.mp.ArcGISProject(aprx_path)
+        for lyt in aprx.listLayouts():
+            results.append(
+                {
+                    "project": os.path.basename(aprx_path),
+                    "project_path": aprx_path,
+                    "layout": lyt.name,
+                    "page_width": lyt.pageWidth,
+                    "page_height": lyt.pageHeight,
+                    "page_units": lyt.pageUnits,
+                }
+            )
+    if payload.get("json"):
+        print(json.dumps(results, indent=2))
+        return 0
+    if not results:
+        print("No layouts found.")
+        return 0
+    for item in results:
+        print(
+            f"- [{item['project']}] {item['layout']} "
+            f"({item['page_width']} x {item['page_height']} {item['page_units']})"
+        )
+    return 0
+
+
+def cmd_layout_export(payload):
+    aprx_files = collect_aprx_files(payload["input"])
+    if not aprx_files:
+        print("No .aprx files found to export.")
+        return 0
+    out_dir = payload["out"]
+    os.makedirs(out_dir, exist_ok=True)
+    fmt = (payload.get("format") or "pdf").lower()
+    dpi = int(payload.get("dpi") or 300)
+    filt = (payload.get("filter") or "").lower()
+
+    exported = 0
+    failures = 0
+    multi_project = len(aprx_files) > 1
+    overwrite = _is_overwrite(payload)
+    used_files = set()
+
+    for aprx_path in aprx_files:
+        proj_stem = sanitize_gdb_name(aprx_path)
+        aprx = arcpy.mp.ArcGISProject(aprx_path)
+        for lyt in aprx.listLayouts():
+            if filt and filt not in lyt.name.lower():
+                continue
+            lyt_stem = sanitize_gdb_name(lyt.name)
+            base_name = f"{proj_stem}__{lyt_stem}" if multi_project else lyt_stem
+            ext = "jpg" if fmt == "jpeg" else fmt
+            out_file = _unique_output_path(os.path.join(out_dir, f"{base_name}.{ext}"), used_files)
+            err = _check_safe_output(out_file, [aprx_path], overwrite)
+            if err:
+                failures += 1
+                print(f"[ERR] {os.path.basename(aprx_path)} :: {lyt.name}: {err}", file=sys.stderr)
+                continue
+            try:
+                if ext == "pdf":
+                    lyt.exportToPDF(out_file, resolution=dpi)
+                elif ext == "png":
+                    lyt.exportToPNG(out_file, resolution=dpi)
+                elif ext == "jpg":
+                    lyt.exportToJPEG(out_file, resolution=dpi)
+                exported += 1
+                print(f"[OK]  {os.path.basename(aprx_path)} :: {lyt.name} -> {out_file}")
+            except Exception as exc:
+                failures += 1
+                print(
+                    f"[ERR] {os.path.basename(aprx_path)} :: {lyt.name}: {exc}",
+                    file=sys.stderr,
+                )
+
+    print(f"Summary: {exported} layout(s) exported ({dpi} DPI, {fmt.upper()}), {failures} failed.")
+    return 1 if failures else 0
+
+
+def cmd_map_broken_links(payload):
+    aprx_files = collect_aprx_files(payload["input"])
+    broken = []
+    for aprx_path in aprx_files:
+        aprx = arcpy.mp.ArcGISProject(aprx_path)
+        for m in aprx.listMaps():
+            for lyr in m.listLayers():
+                if getattr(lyr, "isBroken", False):
+                    ds = ""
+                    try:
+                        ds = lyr.dataSource
+                    except Exception:
+                        ds = "(unavailable)"
+                    broken.append(
+                        {
+                            "project": os.path.basename(aprx_path),
+                            "project_path": aprx_path,
+                            "map": m.name,
+                            "layer": lyr.longName,
+                            "data_source": ds,
+                        }
+                    )
+    if payload.get("json"):
+        print(json.dumps(broken, indent=2))
+        return 0
+    if not broken:
+        print("All layers have valid data sources! No broken links found.")
+        return 0
+    for item in broken:
+        print(
+            f"[BROKEN] {item['project']} | Map: {item['map']} | "
+            f"Layer: {item['layer']} | Source: {item['data_source']}"
+        )
+    print(f"Summary: {len(broken)} broken layer(s) found across {len(aprx_files)} project(s).")
+    return 0
+
+
+def cmd_map_fix_links(payload):
+    aprx_path = payload["input"]
+    find_str = payload["find"]
+    replace_str = payload["replace"]
+    out_path = payload.get("out")
+
+    aprx = arcpy.mp.ArcGISProject(aprx_path)
+    aprx.updateConnectionProperties(find_str, replace_str)
+
+    if out_path:
+        parent = os.path.dirname(out_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        aprx.saveACopy(out_path)
+        print(f"OK Updated connection properties and saved copy -> {out_path}")
+    else:
+        aprx.save()
+        print(f"OK Updated connection properties and saved -> {aprx_path}")
+    return 0
+
+
+def cmd_intersect(payload):
+    items = [p for p, kind in collect_datasets(payload["input"], include_rasters=False) if kind == "vector"]
+    if not items:
+        print("No vector datasets found to intersect.")
+        return 0
+    overlay = payload["overlay"]
+    ctype = ensure_output_container(payload["out"], len(items) > 1)
+    failures = 0
+    for idx, src in enumerate(items, 1):
+        try:
+            dst = resolve_out_target(src, "vector", payload["out"], ctype)
+            arcpy.analysis.Intersect([src, overlay], dst)
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+        else:
+            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} x {os.path.basename(overlay)} -> {dst}")
+    print(f"Summary: {len(items) - failures} intersected, {failures} failed.")
+    return 1 if failures else 0
+
+
+def cmd_erase(payload):
+    items = [p for p, kind in collect_datasets(payload["input"], include_rasters=False) if kind == "vector"]
+    if not items:
+        print("No vector datasets found to erase.")
+        return 0
+    mask = payload["overlay"]
+    ctype = ensure_output_container(payload["out"], len(items) > 1)
+    failures = 0
+    for idx, src in enumerate(items, 1):
+        try:
+            dst = resolve_out_target(src, "vector", payload["out"], ctype)
+            arcpy.analysis.Erase(src, mask, dst)
+            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} - {os.path.basename(mask)} -> {dst}")
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+    print(f"Summary: {len(items) - failures} erased, {failures} failed.")
+    return 1 if failures else 0
+
+
+def cmd_spatial_join(payload):
+    items = [p for p, kind in collect_datasets(payload["input"], include_rasters=False) if kind == "vector"]
+    if not items:
+        print("No vector datasets found for spatial join.")
+        return 0
+    join_fc = payload["overlay"]
+    match_map = {
+        "intersect": "INTERSECT",
+        "within": "WITHIN",
+        "contains": "CONTAINS",
+        "closest": "CLOSEST",
+    }
+    raw_match = (payload.get("match_option") or "intersect").lower()
+    if raw_match not in match_map:
+        print(f"Unsupported match option '{raw_match}'. Use intersect, within, contains, or closest.", file=sys.stderr)
+        return 1
+    match_opt = match_map[raw_match]
+    ctype = ensure_output_container(payload["out"], len(items) > 1)
+    failures = 0
+    for idx, src in enumerate(items, 1):
+        try:
+            dst = resolve_out_target(src, "vector", payload["out"], ctype)
+            arcpy.analysis.SpatialJoin(src, join_fc, dst, match_option=match_opt)
+            print(f"[{idx}/{len(items)}] OK   {os.path.basename(src)} + {os.path.basename(join_fc)} ({match_opt}) -> {dst}")
+        except Exception as exc:
+            failures += 1
+            print(f"[{idx}/{len(items)}] ERR  {os.path.basename(src)}: {exc}", file=sys.stderr)
+    print(f"Summary: {len(items) - failures} joined, {failures} failed.")
+    return 1 if failures else 0
+
+
