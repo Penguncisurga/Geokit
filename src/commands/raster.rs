@@ -521,6 +521,11 @@ pub fn run(
             if !input.exists() {
                 bail!("Input point dataset does not exist: {}", input.display());
             }
+            if let Some(m) = mask.as_deref() {
+                if !m.exists() && !super::gp::is_gdb_member(m) {
+                    bail!("Mask does not exist: {}", m.display());
+                }
+            }
             if resolved == ResolvedBackend::Gdal {
                 bail!("`geokit raster interpolate` requires ArcGIS Pro or ArcMap 10.x Spatial Analyst.");
             }
