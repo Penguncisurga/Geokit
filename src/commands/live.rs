@@ -14,6 +14,8 @@ use crate::engine::abs_string;
 const ARCMAP_ADDIN_BYTES: &[u8] = include_bytes!("../../addin/arcmap/geokit-arcmap.esriaddin");
 const PRO_BRIDGE_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_live_bridge.py");
 const PRO_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_perkabig.py");
+const PRO_PERKABIG_GEOMETRY_SCRIPT: &str =
+    include_str!("../../scripts/arcgis_pro_layout_perkabig_geometry.py");
 const PRO_ESRI_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_esri.py");
 const PRO_SNI_LAYOUT_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_sni.py");
 const PRO_SNI_SPECS_SCRIPT: &str = include_str!("../../scripts/arcgis_pro_layout_sni_specs.py");
@@ -290,7 +292,7 @@ pub enum LiveCommand {
         /// Renderer mode: auto, unique (N categories), graduated (numeric breaks), single, stretch, or raster
         #[arg(long, default_value = "auto")]
         mode: String,
-        /// Color preset: hazard, hazard5, hazard-pastel, viridis, blue, earth, terrain, gray, category, klhk (23-class Indonesian Land Cover), stream, road, boundary, point
+        /// Color preset: hazard, hazard5, hazard-pastel, viridis, blue, earth, terrain, gray, category, klhk (23-class Indonesian Land Cover), stream, road, boundary, point, or colorbrewer-<scheme> (ColorBrewer 2.0, e.g. colorbrewer-ylorrd, colorbrewer-blues, colorbrewer-set2: the palette made for the layer's class count; graduated and unique modes)
         #[arg(long, default_value = "hazard")]
         preset: String,
         /// Custom comma-separated hex color stops (e.g. "#2E7D32,#81C784,#FFF176,#FFA726,#D32F2F")
@@ -432,8 +434,8 @@ pub struct LayoutArgs {
     /// Paper size. perkabig: a4 (default, 29.7x21.0 cm), a3, a2 (ArcGIS Pro only), a1 or a0; PerKaBIG 3/2016 itself sets A0 and A1 landscape only. rbi, klhk and geologi: sni (default: the size the standard sets, e.g. 82.5x52.5 cm for RBI 1:25.000, 80x60 cm for KLHK 1:50.000, 65x100 cm portrait for geologi) or an A size (portrait for geologi)
     #[arg(long, value_parser = ["sni", "a4", "a3", "a2", "a1", "a0"])]
     paper: Option<String>,
-    /// Page orientation for perkabig template; portrait (ArcGIS Pro only, not in PerKaBIG 3/2016) puts the information panel below the map in three columns
-    #[arg(long, default_value = "landscape", value_parser = ["landscape", "portrait"])]
+    /// Page orientation for perkabig template; portrait (ArcGIS Pro only, not in PerKaBIG 3/2016) puts the information panel below the map in three columns; auto (ArcGIS Pro only) takes the one that shows the map area at the larger scale (a tie keeps landscape)
+    #[arg(long, default_value = "landscape", value_parser = ["landscape", "portrait", "auto"])]
     orientation: String,
     /// Map type title text (e.g. "PETA KERAWANAN BENCANA")
     #[arg(long)]
@@ -459,9 +461,12 @@ pub struct LayoutArgs {
     /// Optional footer note / disclaimer (defaults to official PerKaBIG disclaimer)
     #[arg(long)]
     note: Option<String>,
-    /// Optional PNG logo path for the institution block (ArcMap add-in; on Pro, the klhk template)
+    /// Optional PNG logo for the institution block (perkabig on ArcGIS Pro and ArcMap: 1.5 cm wide on A1 and 3 cm on A0 by PerKaBIG 3/2016 Tabel D-1; on Pro also the klhk template)
     #[arg(long)]
     logo: Option<PathBuf>,
+    /// perkabig on A2, A3 or A4: logo width in mm (required with --logo there: PerKaBIG sets it for A1 and A0 only)
+    #[arg(long, requires = "logo")]
+    logo_width_mm: Option<f64>,
     /// Optional context polygon shapefile (e.g. Province boundaries) to build an automatic DIAGRAM LOKASI inset map with red extent box!
     #[arg(long)]
     inset_layer: Option<PathBuf>,
@@ -567,7 +572,7 @@ pub(crate) fn check_target_support(
 /// A2 and portrait PerKaBIG layouts exist in the ArcGIS Pro generator only (owner decision
 /// 2026-12-04); the ArcMap add-in would draw them as A4 landscape.
 fn perkabig_needs_pro(paper: &str, orientation: &str) -> bool {
-    paper == "a2" || orientation == "portrait"
+    paper == "a2" || orientation != "landscape"
 }
 
 fn check_perkabig_engine(ping: &Value, paper: &str, orientation: &str) -> Result<()> {
@@ -647,6 +652,16 @@ fn check_perkabig_result(res: &Value, paper: &str, orientation: &str) -> Result<
         return Ok(());
     }
     let got = res.get("paper").and_then(Value::as_str).unwrap_or("");
+    if orientation == "auto" && res.get("orientation_auto").is_none_or(Value::is_null) {
+        bail!(
+            "The bridge did not pick the orientation: its geokit_pro_layout.py is older than this GeoKit. Run `geokit live install-pro-bridge` and rerun."
+        );
+    }
+    let orientation = res
+        .get("orientation")
+        .and_then(Value::as_str)
+        .filter(|_| orientation == "auto")
+        .unwrap_or(orientation);
     let want = format!("{} {}", paper.to_uppercase(), {
         let mut c = orientation.chars();
         c.next()
@@ -659,6 +674,29 @@ fn check_perkabig_result(res: &Value, paper: &str, orientation: &str) -> Result<
         );
     }
     Ok(())
+}
+
+/// Adds the PerKaBIG adaptation note (paper or orientation outside A0/A1 landscape) to the
+/// layout result's warnings; the layout itself is kept.
+fn add_perkabig_note(res: &mut Value, paper: &str) {
+    if res.get("ok").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let orientation = res
+        .get("orientation")
+        .and_then(Value::as_str)
+        .unwrap_or("landscape")
+        .to_string();
+    let Some(note) = super::live_carto::perkabig_adaptation_note(paper, &orientation) else {
+        return;
+    };
+    let Some(obj) = res.as_object_mut() else {
+        return;
+    };
+    let warnings = obj.entry("warnings").or_insert_with(|| json!([]));
+    if let Some(list) = warnings.as_array_mut() {
+        list.push(json!(note));
+    }
 }
 
 pub(crate) fn send_live_request(port: u16, payload: &Value) -> Result<Value> {
@@ -979,6 +1017,10 @@ fn install_pro_bridge(out: Option<&Path>) -> Result<()> {
     std::fs::write(&layout_path, PRO_LAYOUT_SCRIPT)
         .with_context(|| format!("Failed to write {}", layout_path.display()))?;
     for (file, src) in [
+        (
+            "geokit_pro_layout_perkabig_geometry.py",
+            PRO_PERKABIG_GEOMETRY_SCRIPT,
+        ),
         ("geokit_pro_layout_esri.py", PRO_ESRI_LAYOUT_SCRIPT),
         ("geokit_pro_layout_sni.py", PRO_SNI_LAYOUT_SCRIPT),
         ("geokit_pro_layout_sni_specs.py", PRO_SNI_SPECS_SCRIPT),
@@ -1620,6 +1662,18 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
             port,
         } => {
             validate_raster_stretch_args(&mode, min, max, midpoint)?;
+            super::live_carto::check_style_colors(
+                colors.as_deref(),
+                color.as_deref(),
+                outline_color.as_deref(),
+            )?;
+            let brewer = super::live_carto::colorbrewer_colors(
+                &preset,
+                &mode,
+                colors.as_deref(),
+                classes_count,
+            )?;
+            let colors = brewer.unwrap_or_else(|| json!(colors));
             send_live_request(
                 port,
                 &json!({
@@ -1671,6 +1725,7 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                 edition,
                 note,
                 logo,
+                logo_width_mm,
                 inset_layer,
                 inset_petunjuk,
                 zoom_layer,
@@ -1704,6 +1759,20 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                 check_sni_request(tpl.as_deref().unwrap_or_default(), scale, &orientation)?;
             }
             let pk_paper = paper.clone().unwrap_or_else(|| "a4".to_string());
+            let logo_width_cm = if perkabig {
+                super::live_carto::perkabig_logo_width_cm(
+                    logo.as_deref(),
+                    logo_width_mm,
+                    &pk_paper,
+                )?
+            } else if logo_width_mm.is_some() {
+                bail!("--logo-width-mm is for --template perkabig.");
+            } else {
+                None
+            };
+            if !perkabig && orientation == "auto" {
+                bail!("--orientation auto is for --template perkabig.");
+            }
             if (perkabig && perkabig_needs_pro(&pk_paper, &orientation)) || esri || sni {
                 let ping =
                     send_live_request_with_timeout(port, &json!({ "action": "ping" }), None)?;
@@ -1731,6 +1800,7 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                     "edition": edition,
                     "note": note,
                     "logo": logo.as_deref().map(abs_string),
+                    "logo_width_cm": logo_width_cm,
                     "inset_layer": inset_layer.as_deref().map(abs_string),
                     "inset_petunjuk": inset_petunjuk.as_deref().map(abs_string),
                     "zoom_layer": zoom_layer,
@@ -1750,8 +1820,10 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                     "section_image": section_image.as_deref().map(abs_string),
                 }),
             )?;
+            let mut res = res;
             if perkabig {
                 check_perkabig_result(&res, &pk_paper, &orientation)?;
+                add_perkabig_note(&mut res, &pk_paper);
             }
             if esri {
                 check_esri_result(&res)?;

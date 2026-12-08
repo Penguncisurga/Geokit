@@ -45,6 +45,7 @@ def check_syntax():
         PRO_RUNNER,
         "scripts/arcgis_pro_live_bridge.py",
         "scripts/arcgis_pro_layout_perkabig.py",
+        "scripts/arcgis_pro_layout_perkabig_geometry.py",
         "addin/arcmap/build_addin.py",
     ]
     for rel in py3_files:
@@ -319,6 +320,7 @@ def check_pyflakes_and_runner_stubs():
         ("scripts/arcmap_runner.py", True),
         ("scripts/arcgis_pro_live_bridge.py", False),
         ("scripts/arcgis_pro_layout_perkabig.py", False),
+        ("scripts/arcgis_pro_layout_perkabig_geometry.py", False),
         ("addin/arcmap/Install/geokit_addin.py", True),
         ("addin/arcmap/Install/com_core.py", True),
         ("addin/arcmap/Install/symbology.py", True),
@@ -2670,7 +2672,7 @@ def check_t12_t13_t14_live_bridge_fixes():
         "scripts/arcgis_pro_live_bridge.py",
         ("_split_gpkg_path", "_gpkg_datasets", "_resolve_gpkg_target",
          "_group_parts", "_long_name", "_find_layer", "_find_layer_exact",
-         "_parse_hex_strict", "_resolve_stretch_stops", "_build_raster_stretch_ramp",
+         "_resolve_stretch_stops", "_build_raster_stretch_ramp",
          "_apply_raster_stretch_cim", "_sample_palette", "_parse_hex", "_shape_type",
          "_style_class_symbol", "_class_order", "_feature_class_rank", "_match_klhk_rgba",
          "_item_key", "_class_colors"),
@@ -2836,6 +2838,79 @@ def check_t12_t13_t14_live_bridge_fixes():
     print("[OK] T12/T13/T14 live bridge fixes: .gpkg resolution, '/' layer names, Pro CIM raster stretch")
 
 
+def _ast_funcs(rel, names, ns=None):
+    """Top-level functions `names` of a script, without running the rest of it."""
+    tree = ast.parse(open(os.path.join(ROOT, rel), "r", encoding="utf-8").read())
+    keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    assert len(keep) == len(names), (rel, names)
+    ns = {} if ns is None else ns
+    exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+    return ns
+
+
+def check_k1_cartography():
+    """PR-K1: hex colors are refused instead of turning blue, ColorBrewer palettes are taken for
+    the exact class count (Pro bridge and ArcMap add-in), the PerKaBIG logo is sized from its
+    width and the PNG, and --orientation auto takes the larger scale."""
+    import importlib.util
+    import tempfile
+
+    def raises(fn, *a):
+        try:
+            fn(*a)
+        except ValueError as exc:
+            return str(exc)
+        raise AssertionError("no ValueError from %s%r" % (fn.__name__, a))
+
+    by_count = {"3": ["#FFEDA0", "#FEB24C", "#F03B20"], "4": ["#FFFFB2", "#FECC5C", "#FD8D3C", "#E31A1C"]}
+    pro = _ast_funcs("scripts/arcgis_pro_live_bridge.py",
+                     ("_parse_hex", "_colorbrewer_palette", "_resolve_stretch_stops", "_sample_palette"),
+                     {"PALETTES": {}})
+    assert pro["_parse_hex"]("#0f0") == [0, 255, 0, 100]
+    for bad in ("#GG0000", "12345", "", "blue"):
+        assert "Invalid hex color" in raises(pro["_parse_hex"], bad)
+    assert pro["_sample_palette"]("colorbrewer-ylorrd", 3, by_count) == [
+        [255, 237, 160, 100], [254, 178, 76, 100], [240, 59, 32, 100]]
+    assert "3 to 4 classes; the layer has 6" in raises(pro["_sample_palette"], "x", 6, by_count)
+    assert "classed maps" in raises(pro["_resolve_stretch_stops"], "x", by_count)
+
+    am = _ast_funcs("addin/arcmap/Install/symbology.py",
+                    ("parse_hex_color", "colorbrewer_palette", "sample_palette"), {"PALETTES": {}})
+    for bad in ("#-10000", "# 1 2 3", "#12345"):
+        assert "Invalid hex color" in raises(am["parse_hex_color"], bad)
+    assert am["sample_palette"]("x", 4, by_count)[3] == (227, 26, 28)
+    assert "the layer has 2" in raises(am["sample_palette"], "x", 2, by_count)
+
+    spec = importlib.util.spec_from_file_location(
+        "gk_pk_geo", os.path.join(ROOT, "scripts", "arcgis_pro_layout_perkabig_geometry.py"))
+    geo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(geo)
+    tall, wide = (0.0, 0.0, 1000.0, 3000.0), (0.0, 0.0, 3000.0, 1000.0)
+    assert geo.pick_orientation(tall, "a3", "utm")[0] == "portrait"
+    assert geo.pick_orientation(wide, "a3", "utm")[0] == "landscape"
+    o, r = geo.pick_orientation(tall, "a3", "utm")
+    assert r["portrait"] < r["landscape"]
+    am_lay = _ast_funcs("addin/arcmap/Install/layout_perkabig.py", ("png_size",))
+    with tempfile.TemporaryDirectory() as tmp:
+        png = os.path.join(tmp, "logo.png")
+        with open(png, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + (200).to_bytes(4, "big")
+                     + (100).to_bytes(4, "big") + b"rest")
+        jpg = os.path.join(tmp, "logo.jpg")
+        with open(jpg, "wb") as fh:
+            fh.write(b"\xff\xd8\xff\xe0" + b"\x00" * 30)
+        for mod in (geo.png_size, am_lay["png_size"]):
+            assert mod(png) == (200, 100)
+            assert "PNG" in raises(mod, jpg)
+    g = geo.page_geometry("a1", "utm")
+    low = geo.lower_sections(g, True)
+    x1, y1, x2, y2 = geo.logo_box(g, low, 1.5, (200, 100))
+    assert abs((x2 - x1) - 1.5) < 1e-9 and abs((y2 - y1) - 0.75) < 1e-9
+    assert abs(x1 - (g["x_info"][0] + g["pad"])) < 1e-9
+    assert "tall" in raises(geo.logo_box, g, low, 1.5, (100, 1000))
+    print("[OK] K1: strict hex, exact ColorBrewer palettes, PerKaBIG logo size and auto orientation")
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -2876,4 +2951,5 @@ if __name__ == "__main__":
     check_benchmark_runner_helpers()
     check_flood_edge_helpers()
     check_m4_bridge_no_silent_excepts()
+    check_k1_cartography()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

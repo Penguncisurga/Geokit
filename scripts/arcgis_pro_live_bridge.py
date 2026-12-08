@@ -171,15 +171,7 @@ HAZARD_RANK = {
 
 
 def _parse_hex(h):
-    s = (h or "").strip().lstrip("#")
-    if len(s) == 3:
-        s = "".join(c * 2 for c in s)
-    if len(s) != 6:
-        return [30, 136, 229, 100]
-    return [int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), 100]
-
-
-def _parse_hex_strict(h):
+    """RGBA of #RRGGBB or #RGB; anything else is refused (it used to turn blue silently)."""
     s = (h or "").strip().lstrip("#")
     if len(s) == 3:
         s = "".join(c * 2 for c in s)
@@ -188,10 +180,24 @@ def _parse_hex_strict(h):
     return [int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), 100]
 
 
+def _colorbrewer_palette(by_count, n):
+    """The ColorBrewer palette made for exactly `n` classes (`by_count`: class count -> hex list,
+    sent by GeoKit for --preset colorbrewer-<scheme>); no interpolation."""
+    key = str(n)
+    if key not in by_count:
+        ns = sorted(int(k) for k in by_count)
+        raise ValueError(f"This ColorBrewer scheme has palettes for {ns[0]} to {ns[-1]} classes; "
+                         f"the layer has {n}.")
+    return [_parse_hex(c) for c in by_count[key]]
+
+
 def _resolve_stretch_stops(preset, custom_colors=None):
     """Resolve ordered RGBA stops for continuous raster stretch."""
+    if isinstance(custom_colors, dict):
+        raise ValueError("ColorBrewer schemes are made for classed maps; use --mode graduated or "
+                         "unique, not a continuous stretch.")
     if custom_colors:
-        stops = [_parse_hex_strict(c) for c in str(custom_colors).split(",") if c.strip()]
+        stops = [_parse_hex(c) for c in str(custom_colors).split(",") if c.strip()]
         if len(stops) < 2:
             raise ValueError("Custom --colors for raster stretch must contain at least 2 hex colors.")
         return stops
@@ -281,6 +287,8 @@ def _match_klhk_rgba(label, idx):
 
 
 def _sample_palette(preset, n, custom_colors=None, labels=None):
+    if isinstance(custom_colors, dict):
+        return _colorbrewer_palette(custom_colors, n)
     if custom_colors:
         stops = [_parse_hex(c) for c in custom_colors.split(",") if c.strip()]
     else:
