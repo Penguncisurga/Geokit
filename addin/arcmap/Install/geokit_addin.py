@@ -709,6 +709,7 @@ def _handle_command_on_ui_thread(req):
                     edition=edition or "Edisi 1 - Tahun 2026",
                     note=note or "",
                     logo_path=logo_path if (logo_path and os.path.exists(logo_path)) else "",
+                    logo_width_cm=req.get("logo_width_cm") or 0.0,
                     has_inset=has_inset,
                     has_petunjuk=has_petunjuk,
                     paper=paper,

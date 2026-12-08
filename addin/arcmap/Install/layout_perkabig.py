@@ -191,6 +191,19 @@ def _add_hline(gc, x1, x2, y, width=0.7, rgb=(30, 30, 30), name="geokit_sep"):
     _add_rect(gc, x1, y - 0.005, x2, y + 0.005, fill_rgb=rgb, outline_rgb=rgb, outline_width=width, hollow=False, name=name)
 
 
+def png_size(path):
+    """(width, height) in pixels from a PNG header."""
+    import struct
+    with open(path, "rb") as fh:
+        head = fh.read(24)
+    if head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        raise ValueError("--logo must be a PNG file: %s" % path)
+    w, h = struct.unpack(">II", head[16:24])
+    if not w or not h:
+        raise ValueError("--logo has no pixels: %s" % path)
+    return w, h
+
+
 def _add_picture(gc, xmin, ymin, xmax, ymax, img_path, name="logo_instansi"):
     try:
         pe = _co(CLSID_PngPictureElement, IID_IPictureElement)
@@ -425,7 +438,7 @@ def _select_scalebar_division(scale_val, slot_cm):
 def build_perkabig_layout(mxdoc, title="PETA TEMATIK WILAYAH", subtitle="", region="",
                           sheet_number="", source="Sumber: Analisis Spasial GeoKit",
                           author="Laboratorium SIG / Penyusun", edition="Edisi 1 - Tahun 2026",
-                          note="", logo_path="", has_inset=False, has_petunjuk=False, paper="a4",
+                          note="", logo_path="", logo_width_cm=0.0, has_inset=False, has_petunjuk=False, paper="a4",
                           crs_text="", utm_zone="", scale_val=0, span_meters=40000.0,
                           hide_legend_names=None, add_grid=True, grid_mode="utm", north_style="big"):
     """
@@ -809,9 +822,18 @@ def build_perkabig_layout(mxdoc, title="PETA TEMATIK WILAYAH", subtitle="", regi
     text_x = ix
     max_ch = 34
     if logo_path:
-        lsz = 1.06 * s
-        _add_picture(gc, ix, y_org_upper_mid - lsz / 2.0, ix + lsz, y_org_upper_mid + lsz / 2.0, logo_path, name="logo_instansi")
-        text_x = ix + lsz + 0.22 * s
+        # Width from GeoKit: PerKaBIG 3/2016 Tabel D-1 no. 11 (1.5 cm A1, 3 cm A0) or --logo-width-mm.
+        lw = _to_float(logo_width_cm, 0.0)
+        if lw <= 0.0:
+            raise ValueError("--logo needs its width from GeoKit (logo_width_cm): update GeoKit and rerun.")
+        px_w, px_h = png_size(logo_path)
+        lh = lw * px_h / float(px_w)
+        room = (cur_y - y_ed_sep) - 0.20 * s
+        if lh > room:
+            raise ValueError("The logo would be %.2f cm tall at %.2f cm wide; the institution band has "
+                             "%.2f cm. Use a wider PNG or a smaller --logo-width-mm." % (lh, lw, room))
+        _add_picture(gc, ix, y_org_upper_mid - lh / 2.0, ix + lw, y_org_upper_mid + lh / 2.0, logo_path, name="logo_instansi")
+        text_x = ix + lw + 0.22 * s
         max_ch = 25
     _add_text(gc, text_x, cur_y - 0.18 * s, "DIBUAT DAN DITERBITKAN OLEH:", size=6.8 * s, rgb=(0, 0, 0), halign=0, valign=0, name="lbl_instansi_hdr", bold=True)
     _add_text(gc, text_x, cur_y - 0.56 * s, _wrap_text(author or "Laboratorium SIG / Penyusun", max_chars=max_ch), size=6.8 * s, rgb=(20, 25, 30), halign=0, valign=0, name="lbl_instansi")

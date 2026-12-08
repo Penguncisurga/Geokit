@@ -343,12 +343,15 @@ geokit live style overlay_skor --field TOTAL_SKOR --mode graduated --classes-cou
 geokit live style sungai --preset stream --width 1.4
 geokit live style batas_kab --preset boundary --outline-style admin-kab --outline-width 1.6
 geokit live style dem_kendal --mode raster --preset terrain
+geokit live style kepadatan --field KELAS --mode graduated --classes-count 6 --preset colorbrewer-ylorrd   # ColorBrewer 2.0: the palette made for 6 classes
 geokit live order sungai --position top
 geokit live labels "Batas Administrasi Desa" --show true --field NAMOBJ --halo true --font-size 8.5
 # Full 7-section PerKaBIG No. 3/2016 Pro layout (A4/A3/A1/A0, A2 and --orientation portrait on Pro, dual official insets, Indonesian 'U' North Arrow, RBI dual-grid blue ticks!)
 geokit live layout --template perkabig --paper a4 --title "PETA KERAWANAN BENCANA" --region "WILAYAH STUDI" --author "Laboratorium SIG" --inset-petunjuk ./batas_kabupaten.shp --inset-layer ./batas_provinsi.shp --grid-mode dual --north-style big --source "1. DEM SRTM 30m & Pengolahan GeoKit" --zoom-layer batas_studi --hide-legend "hillshade,Basemap" --grid true
 geokit live select "Batas Administrasi Desa" --where "KELAS = 'Hutan'"
 geokit live export --out ./peta_perkabig.png --dpi 300
+# A1 with the institution logo (1.5 cm wide on A1, 3 cm on A0; A2-A4 need --logo-width-mm) and the orientation that shows the area at the larger scale (Pro)
+geokit live layout --template perkabig --paper a1 --orientation auto --logo ./logo.png --title "PETA DESA" --zoom-layer batas_desa
 # A layout template from your own ArcGIS Pro install (not bundled with GeoKit; an unknown name lists the available ones)
 geokit live layout --template esri --esri-name "Title Bar A4 Landscape" --map Map3 --title "PETA LOKASI" --zoom-layer batas_studi
 # RBI sheet (SNI 6502, 1:10.000-1:250.000) and KLHK map (Perdirjen PKTL P.6/2017) on the official paper size

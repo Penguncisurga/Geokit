@@ -693,7 +693,7 @@ fn tool_definitions() -> Value {
                     "map": { "type": "string", "description": "ArcGIS Pro: exact map name to work on instead of the active map (any action; create-layout puts it in the new map frame)" },
                     "layout": { "type": "string", "description": "ArcGIS Pro: exact layout name for atlas, layout and export instead of the active layout" },
                     "activate": { "type": "boolean", "description": "Open the new map or layout view (for create-map, create-layout)" },
-                    "orientation": { "type": "string", "enum": ["landscape", "portrait"], "description": "Page orientation for create-layout and the perkabig layout (default landscape; perkabig portrait is ArcGIS Pro only)" },
+                    "orientation": { "type": "string", "enum": ["landscape", "portrait", "auto"], "description": "Page orientation for create-layout and the perkabig layout (default landscape; perkabig portrait and auto are ArcGIS Pro only; auto takes the orientation that shows the map at the larger scale)" },
                     "margin_mm": { "type": "number", "description": "Page margin around the map frame in mm (for create-layout, default 10)" },
                     "group": { "type": "string", "description": "Group layer path, nested with '/' e.g. '02 Turunan/Indeks Satelit' (for group; for add puts the new layer in it). Created if missing in ArcGIS Pro; ArcMap needs it to exist" },
                     "layers": { "type": "array", "items": { "type": "string" }, "description": "Exact TOC layer names to move into the group (for group)" },
@@ -701,7 +701,7 @@ fn tool_definitions() -> Value {
                     "show": { "type": "boolean", "description": "True/false toggle (for visible or labels)" },
                     "field": { "type": "string", "description": "Field name e.g. KELAS_RWN or NAMOBJ (for style or labels; omit for single-symbol or raster)" },
                     "mode": { "type": "string", "enum": ["auto", "unique", "graduated", "single", "stretch", "raster"], "description": "Renderer mode (for style; 'stretch' requires min and max)" },
-                    "preset": { "type": "string", "enum": ["hazard", "hazard5", "hazard-pastel", "viridis", "blue", "earth", "terrain", "gray", "category", "klhk", "stream", "road", "boundary", "point"], "description": "Modern cartographic palette or single-symbol preset (for style)" },
+                    "preset": { "type": "string", "description": "Palette or single-symbol preset (for style): hazard, hazard5, hazard-pastel, viridis, blue, earth, terrain, gray, category, klhk, stream, road, boundary, point, or colorbrewer-<scheme> (ColorBrewer 2.0, e.g. colorbrewer-ylorrd, colorbrewer-blues, colorbrewer-set2; graduated and unique modes)" },
                     "colors": { "type": "string", "description": "Custom comma-separated hex color stops e.g. '#2E7D32,#FFF176,#D32F2F' (for style)" },
                     "color": { "type": "string", "description": "Single hex color e.g. '#0288D1' (for single/stream/road/boundary/point)" },
                     "classes_count": { "type": "integer", "description": "Number of numeric classes for graduated mode (default: 5)" },
@@ -731,7 +731,8 @@ fn tool_definitions() -> Value {
                     "author": { "type": "string", "description": "Map author / publisher / institution name (PerKaBIG Section 5)" },
                     "edition": { "type": "string", "description": "Edition & year text (default: 'Edisi 1 - Tahun 2026')" },
                     "note": { "type": "string", "description": "Footer disclaimer/note text" },
-                    "logo": { "type": "string", "description": "Optional PNG logo path for institution block" },
+                    "logo": { "type": "string", "description": "Optional PNG logo path for institution block (perkabig: 1.5 cm wide on A1, 3 cm on A0)" },
+                    "logo_width_mm": { "type": "number", "description": "perkabig on A2, A3 or A4: logo width in mm, required there with logo" },
                     "inset_layer": { "type": "string", "description": "Optional context polygon shapefile (e.g. Province boundaries) to build an automatic DIAGRAM LOKASI inset map with red extent box" },
                     "inset_petunjuk": { "type": "string", "description": "Optional local context polygon shapefile (e.g. Regency/District boundaries) to build dual official PerKaBIG insets (PETUNJUK LETAK PETA + DIAGRAM LOKASI)" },
                     "grid": { "type": "boolean", "description": "Attach grid/graticule to MapFrame (for perkabig layout)" },
@@ -2625,6 +2626,9 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(nt) = str_arg(args, "note") {
                 cli_args.extend(["--note".into(), nt.into()]);
+            }
+            if let Some(w) = args.get("logo_width_mm").and_then(Value::as_f64) {
+                cli_args.push(format!("--logo-width-mm={w}"));
             }
             if let Some(lg) = str_arg(args, "logo") {
                 cli_args.extend(["--logo".into(), lg.into()]);

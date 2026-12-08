@@ -6,241 +6,60 @@ Installed next to the Pro bridge as `geokit_pro_layout.py` and called by its
 generator (`addin/arcmap/Install/layout_perkabig.py`): the same page geometry, the
 7-section information panel, UTM / DMS / dual grids and two insets.
 
-The first half is plain Python (page geometry, intervals, texts) so it can be tested
-without arcpy; the second half builds the layout in the current project.
+The plain Python part (page geometry, intervals, texts, logo and orientation rules) lives in
+geokit_pro_layout_perkabig_geometry.py, so it can be tested without arcpy; this file builds the
+layout in the current project.
 """
 
-# (width, height) in cm as landscape, and the size factor against A4. PerKaBIG 3/2016 sets A0 and
-# A1 landscape only; A4, A3, A2 and portrait are GeoKit additions (owner decisions 2026-12-04).
-PAPER_SPECS = {
-    "a4": (29.7, 21.0, 1.000),
-    "a3": (42.0, 29.7, 1.414),
-    "a2": (59.4, 42.0, 2.000),
-    "a1": (84.1, 59.4, 2.828),
-    "a0": (118.9, 84.1, 4.000),
-}
-# 1:2.500, 1:5.000 and 1:10.000 are the PerKaBIG 3/2016 scales (Lampiran I Tabel 1-2); the rest
-# are GeoKit's own steps for maps outside the regulation.
-STD_SCALES = [2500, 5000, 10000, 25000, 50000, 75000, 100000, 125000, 150000, 200000, 250000,
-              300000, 350000, 400000, 500000, 750000, 1000000]
+import importlib.util
+import os
+
+
+def _sibling(names):
+    here = os.path.dirname(os.path.abspath(__file__))
+    for n in names:
+        path = os.path.join(here, n)
+        if os.path.exists(path):
+            spec = importlib.util.spec_from_file_location(os.path.splitext(n)[0], path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise RuntimeError("%s is missing next to the bridge: run `geokit live install-pro-bridge` again."
+                       % names[0])
+
+
+# Installed name first, then the repository name (for the checks).
+_geo = _sibling(("geokit_pro_layout_perkabig_geometry.py", "arcgis_pro_layout_perkabig_geometry.py"))
+PAPER_SPECS = _geo.PAPER_SPECS
+STD_SCALES = _geo.STD_SCALES
+INSET_DIAGRAM = _geo.INSET_DIAGRAM
+INSET_PETUNJUK = _geo.INSET_PETUNJUK
+wrap_text = _geo.wrap_text
+nice_grid_interval = _geo.nice_grid_interval
+nice_dms_interval = _geo.nice_dms_interval
+snap_scale = _geo.snap_scale
+select_scalebar_division = _geo.select_scalebar_division
+scalebar_label_frequency = _geo.scalebar_label_frequency
+scale_text = _geo.scale_text
+is_utm = _geo.is_utm
+projection_text = _geo.projection_text
+paper_label = _geo.paper_label
+page_geometry = _geo.page_geometry
+lower_sections = _geo.lower_sections
+inset_boxes = _geo.inset_boxes
+padded_extent = _geo.padded_extent
+fit_extent_to_frame = _geo.fit_extent_to_frame
+frame_scale = _geo.frame_scale
+fit_ratio = _geo.fit_ratio
+pick_orientation = _geo.pick_orientation
+png_size = _geo.png_size
+logo_box = _geo.logo_box
+scale_props = _geo.scale_props
+
 LAYOUT_PREFIX = "GeoKit PerKaBIG"
-INSET_DIAGRAM = "GeoKit - Diagram Lokasi"
-INSET_PETUNJUK = "GeoKit - Petunjuk Letak Peta"
 MAIN_FRAME = "Peta Utama"
 DEFAULT_NOTE = "CATATAN: Batas wilayah administrasi pada peta ini bukan referensi resmi penegasan batas."
 
-
-# --------------------------------------------------------------------------- pure helpers
-
-def wrap_text(text, max_chars=26):
-    """Greedy word wrap; existing line breaks are kept."""
-    out = []
-    for para in str(text or "").split("\n"):
-        cur = ""
-        for w in para.split():
-            if not cur:
-                cur = w
-            elif len(cur) + 1 + len(w) <= max_chars:
-                cur = cur + " " + w
-            else:
-                out.append(cur)
-                cur = w
-        out.append(cur)
-    return "\n".join(out).strip("\n")
-
-
-def nice_grid_interval(scale):
-    """UTM grid interval (m) for a map scale, as in the ArcMap generator."""
-    for limit, step in ((3500, 250.0), (7500, 500.0), (15000, 1000.0), (35000, 2000.0),
-                        (75000, 5000.0), (150000, 10000.0), (350000, 20000.0)):
-        if scale <= limit:
-            return step
-    return 50000.0
-
-
-def nice_dms_interval(scale):
-    """Graticule interval (degrees) for a map scale, as in the ArcMap generator."""
-    if not scale or scale <= 0:
-        return 10.0 / 60.0
-    for limit, step in ((3500, 5.0 / 3600.0), (7500, 10.0 / 3600.0), (15000, 20.0 / 3600.0),
-                        (35000, 1.0 / 60.0), (75000, 2.0 / 60.0), (150000, 5.0 / 60.0),
-                        (400000, 10.0 / 60.0)):
-        if scale <= limit:
-            return step
-    return 30.0 / 60.0
-
-
-def snap_scale(scale):
-    """Next standard scale at or above `scale`."""
-    return next((s for s in STD_SCALES if s >= scale), STD_SCALES[-1])
-
-
-def select_scalebar_division(scale, slot_cm):
-    """(use_metres, division, bar_cm): a round division whose 2-division bar fills ~54% of the slot."""
-    if not scale or scale <= 0:
-        return False, 5.0, min(slot_cm * 0.65, 3.0)
-    use_m = scale <= 35000
-    cands = [10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 250.0, 500.0, 1000.0] if use_m else \
-        [0.5, 1.0, 2.0, 2.5, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0]
-    unit_cm = 100.0 if use_m else 100000.0
-    best = None
-    for d in cands:
-        bar_cm = (2.0 * d * unit_cm) / scale
-        if bar_cm > slot_cm * 0.78:
-            continue
-        score = abs(bar_cm - slot_cm * 0.54)
-        if best is None or score < best[0]:
-            best = (score, d, bar_cm)
-    if best is None:
-        d = cands[0]
-        return use_m, d, min(slot_cm * 0.72, (2.0 * d * unit_cm) / scale)
-    return use_m, best[1], best[2]
-
-
-def scalebar_label_frequency(slot_cm, s):
-    """Labels only on the divisions when the scale bar slot is narrower than the landscape panel's
-    (the portrait info column): the midpoint label would run into its neighbours. None keeps the
-    style's own frequency."""
-    return "Divisions" if slot_cm < 5.0 * s else None
-
-
-def scale_text(scale):
-    return "SKALA 1 : %s" % "{:,}".format(int(round(scale))).replace(",", ".") if scale else "SKALA 1 : -"
-
-
-def is_utm(sr_name):
-    up = (sr_name or "").replace("_", " ").upper()
-    return "UTM" in up and "ZONE" in up
-
-
-def projection_text(sr_name, datum_name, grid_mode):
-    """Section 4 rows (label, value) from the map's spatial reference. A metric grid on a CRS
-    that is not UTM is labelled "Grid Proyeksi", not UTM (owner decision 2026-12-04)."""
-    name = (sr_name or "").replace("_", " ").strip()
-    if is_utm(sr_name):
-        proj = "UTM Zona " + name.upper().split("ZONE")[-1].strip()
-    else:
-        proj = name or "-"
-    datum = (datum_name or "").replace("D_", "", 1).replace("_", " ").strip() or "-"
-    metric = "Grid UTM" if is_utm(sr_name) else "Grid Proyeksi"
-    grid = {"dual": metric + " & Gratikul Geografi", "dms": "Gratikul Geografi (DMS)",
-            "none": "-"}.get(grid_mode, metric + " (Meter)")
-    return [("Proyeksi", proj), ("Sistem Grid", grid), ("Datum Horizontal", datum)]
-
-
-def paper_label(paper, orientation):
-    pw, ph, _ = PAPER_SPECS[paper]
-    if orientation == "portrait":
-        pw, ph = ph, pw
-    return "%s %s (%.1f x %.1f cm)" % (paper.upper(), orientation.capitalize(), pw, ph)
-
-
-def page_geometry(paper, grid_mode, orientation="landscape"):
-    """Page, frames and panel sections in cm (origin bottom-left).
-
-    Landscape is the ArcMap generator's geometry: the panel on the right, its sections stacked.
-    Portrait (no PerKaBIG rule; owner decision 2026-12-04): the map face on top at full width and
-    the panel below in three columns: x_info (header, north and scale, projection, publisher),
-    x_legend (KETERANGAN) and x_side (insets, source, note)."""
-    key = (paper or "a4").lower()
-    if key not in PAPER_SPECS:
-        raise ValueError("Unknown paper %r: use a4, a3, a2, a1 or a0." % paper)
-    pw, ph, s = PAPER_SPECS[key]
-    portrait = (orientation or "landscape").lower() == "portrait"
-    if portrait:
-        pw, ph = ph, pw
-    m_out, m_in, gap_p = 0.50 * s, 0.72 * s, 0.30 * s
-    if portrait:
-        px, py, pw_p, ph_p = m_in, m_in, pw - 2.0 * m_in, 8.20 * s
-        nx, ny, nw, nh = m_in, py + ph_p + gap_p, pw - 2.0 * m_in, ph - 2.0 * m_in - ph_p - gap_p
-    else:
-        pw_p = 8.00 * s
-        px, py, ph_p = pw - m_in - pw_p, m_in, ph - 2.0 * m_in
-        nx, ny, nw, nh = m_in, m_in, px - gap_p - m_in, ph - 2.0 * m_in
-    m_grid = ((1.35 if grid_mode == "dual" else 1.08) if grid_mode != "none" else 0.0) * s
-    g = {"page": (pw, ph), "s": s, "pad": 0.25 * s, "portrait": portrait,
-         "outer": (m_out, m_out, pw - m_out, ph - m_out),
-         "neat": (nx, ny, nx + nw, ny + nh),
-         "map": (nx + m_grid, ny + m_grid, nx + nw - m_grid, ny + nh - m_grid),
-         "panel": (px, py, px + pw_p, py + ph_p)}
-    top = py + ph_p
-    g["header"] = (top - 2.45 * s, top)
-    g["north_scale"] = (g["header"][0] - 1.95 * s, g["header"][0])
-    if portrait:
-        col = pw_p / 3.0
-        g["x_info"], g["x_legend"], g["x_side"] = (px, px + col), (px + col, px + 2.0 * col), \
-            (px + 2.0 * col, px + pw_p)
-        g["insets"] = (py + 2.65 * s, top)
-    else:
-        g["x_info"] = g["x_legend"] = g["x_side"] = (px, px + pw_p)
-        g["insets"] = (g["north_scale"][0] - 2.85 * s, g["north_scale"][0])
-    return g
-
-
-def lower_sections(g, has_insets):
-    """Projection, institution and footer bands; they start below the insets (or the scale)."""
-    s = g["s"]
-    # Portrait keeps the insets in their own column, so the info column never moves down.
-    top = g["insets"][0] if has_insets and not g["portrait"] else g["north_scale"][0]
-    proj = (top - 1.48 * s, top)
-    org = (proj[0] - 1.90 * s, proj[0])
-    py = g["panel"][1]
-    foot = (py, py + 2.65 * s)
-    if g["portrait"] and not has_insets:
-        foot = (py, g["panel"][3])  # source and note fill the side column from its top
-    legend = (py + 0.16 * s, g["panel"][3] - 0.18 * s) if g["portrait"] else \
-        (foot[1] + 0.16 * s, org[0] - 0.18 * s)
-    return {"projection": proj, "org": org, "edition_sep": org[0] + 0.44 * s,
-            "footer": foot, "note_sep": py + 1.02 * s, "legend": legend}
-
-
-def inset_boxes(g, has_petunjuk, has_diagram):
-    """[(frame name, title, (x1, y1, x2, y2))] for the inset band."""
-    s, pad = g["s"], g["pad"]
-    px1, px2 = g["x_side"]
-    bot, top = g["insets"]
-    y1, y2 = bot + 0.14 * s, top - 0.46 * s
-    if has_petunjuk and has_diagram:
-        half = (px2 - px1 - 2.0 * pad - 0.22 * s) / 2.0
-        xl = px1 + pad
-        return [(INSET_PETUNJUK, "PETUNJUK LETAK PETA", (xl, y1, xl + half, y2)),
-                (INSET_DIAGRAM, "DIAGRAM LOKASI", (xl + half + 0.22 * s, y1, px2 - pad, y2))]
-    if has_petunjuk or has_diagram:
-        name, title = (INSET_PETUNJUK, "PETUNJUK LETAK PETA") if has_petunjuk else \
-            (INSET_DIAGRAM, "DIAGRAM LOKASI")
-        return [(name, title, (px1 + pad + 0.15 * s, y1, px2 - pad - 0.15 * s, top - 0.48 * s))]
-    return []
-
-
-def padded_extent(xmin, ymin, xmax, ymax, frac=0.08):
-    dx, dy = (xmax - xmin) * frac, (ymax - ymin) * frac
-    return xmin - dx, ymin - dy, xmax + dx, ymax + dy
-
-
-def fit_extent_to_frame(ext, frame_w, frame_h):
-    """Grow the extent around its center to the frame's aspect ratio (nothing gets cut)."""
-    xmin, ymin, xmax, ymax = ext
-    w, h = xmax - xmin, ymax - ymin
-    cx, cy = (xmin + xmax) / 2.0, (ymin + ymax) / 2.0
-    aspect = frame_w / frame_h
-    if w / h < aspect:
-        w = h * aspect
-    else:
-        h = w / aspect
-    return cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0
-
-
-def frame_scale(ext_w_m, frame_w_cm):
-    return ext_w_m / (frame_w_cm / 100.0)
-
-
-def scale_props(obj, names, factor):
-    """Multiply the set numeric attributes `names` of a CIM object by the paper factor: the Pro
-    styles size legends and scale bars for A4, so larger paper needs them grown to match."""
-    for n in names:
-        v = getattr(obj, n, None)
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
-            setattr(obj, n, v * factor)
 
 
 # --------------------------------------------------------------------------- CIM helpers
@@ -654,9 +473,16 @@ def _lower_texts(page, g, low, opts):
         vals.elementPositionX, vals.elementPositionY = ix + keys.elementWidth + gap, p_mid
     page.line(px1, p_bot, px2, p_bot, 0.7, "garis_proyeksi")
     o_bot, o_top = low["org"]
-    page.text(ix, o_top - 0.18 * s, "DIBUAT DAN DITERBITKAN OLEH:", 6.8, "lbl_instansi_hdr", True)
-    max_w = px2 - px1 - 2.0 * pad
-    page.wrapped(ix, o_top - 0.56 * s, opts["author"], 6.8, "lbl_instansi", max_w)
+    tx = ix
+    if opts.get("logo_box"):
+        x1, y1, x2, y2 = opts["logo_box"]
+        pic = page.aprx.createPictureElement(page.lyt, page.arcpy.Point(x1, y1), opts["logo"], "logo_instansi")
+        pic.elementWidth, pic.elementHeight = x2 - x1, y2 - y1
+        pic.elementPositionX, pic.elementPositionY = x1, y1
+        tx = x2 + 0.22 * s
+    page.text(tx, o_top - 0.18 * s, "DIBUAT DAN DITERBITKAN OLEH:", 6.8, "lbl_instansi_hdr", True)
+    max_w = px2 - pad - tx
+    page.wrapped(tx, o_top - 0.56 * s, opts["author"], 6.8, "lbl_instansi", max_w)
     page.line(px1, low["edition_sep"], px2, low["edition_sep"], 0.55, "garis_edisi")
     page.text(cx, (o_bot + low["edition_sep"]) / 2.0, "%s  |  Hak cipta dilindungi UU" % opts["edition"], 5.9,
               "lbl_hak_cipta", h="Center", v="Center")
@@ -685,6 +511,16 @@ def _main_extent(arcpy, mf, main_map, opts):
         return None
     return padded_extent(min(e.XMin for e in exts), min(e.YMin for e in exts),
                          max(e.XMax for e in exts), max(e.YMax for e in exts))
+
+
+def _probe_extent(arcpy, aprx, main_map, opts):
+    """Extent the main frame would show, from a throwaway layout (for --orientation auto)."""
+    lyt = _new_layout(aprx, "%s - probe" % LAYOUT_PREFIX, 10.0, 10.0)
+    try:
+        mf = lyt.createMapFrame(arcpy.Extent(0.0, 0.0, 10.0, 10.0), main_map, "probe")
+        return _main_extent(arcpy, mf, main_map, opts)
+    finally:
+        aprx.deleteItem(lyt)
 
 
 def _new_layout(aprx, name, pw, ph):
@@ -740,19 +576,31 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
     grid_mode = (opts.get("grid_mode") or "utm").lower() if opts.get("grid", True) else "none"
     north_style = (opts.get("north_style") or "big").lower()
     orientation = (opts.get("orientation") or "landscape").lower()
-    if orientation not in ("landscape", "portrait"):
-        raise ValueError("Unknown orientation %r: use landscape or portrait." % orientation)
+    if orientation not in ("landscape", "portrait", "auto"):
+        raise ValueError("Unknown orientation %r: use landscape, portrait or auto." % orientation)
     sr = main_map.spatialReference
     warnings = []
+    logo_px = png_size(opts["logo"]) if opts.get("logo") else None
+    if logo_px and not opts.get("logo_width_cm"):
+        raise ValueError("--logo needs its width from GeoKit (logo_width_cm): update GeoKit and rerun.")
     if grid_mode in ("utm", "dual") and getattr(sr, "type", "") != "Projected":
         warnings.append("Map is not in a projected CRS: UTM grid replaced by a DMS graticule.")
         grid_mode = "dms"
     if grid_mode in ("utm", "dual") and not is_utm(sr.name):
         warnings.append("PerKaBIG 3/2016 uses UTM; the map CRS is %s, so the grid shows its projected "
                         "metres and is labelled 'Grid Proyeksi', not UTM." % sr.name)
-    if opts.get("logo"):
-        warnings.append("--logo is not supported by the ArcGIS Pro generator yet; the logo was left out.")
+    auto = None
+    if orientation == "auto":
+        ext = _probe_extent(arcpy, aprx, main_map, opts)
+        if ext is None:
+            raise ValueError("--orientation auto needs a layer or view extent to compare; the map is empty.")
+        orientation, ratios = pick_orientation(ext, paper, grid_mode)
+        auto = {"chosen": orientation,
+                "portrait_vs_landscape_scale": ratios["portrait"] / ratios["landscape"]}
     g = page_geometry(paper, grid_mode, orientation)
+    if logo_px:
+        has_insets = bool(opts.get("inset_petunjuk") or opts.get("inset_layer"))
+        opts["logo_box"] = logo_box(g, lower_sections(g, has_insets), float(opts["logo_width_cm"]), logo_px)
     lyt = _new_layout(aprx, "%s - %s" % (LAYOUT_PREFIX, main_map.name), *g["page"])
     page = _Page(arcpy, aprx, lyt, g["s"])
     mf, ext, scale = _main_frame(arcpy, lyt, main_map, g, grid_mode, opts)
@@ -775,6 +623,8 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
         "edition": opts.get("edition") or "Edisi 1 - Tahun 2026",
         "source": opts.get("source") or "1. Pengolahan Data Spasial GeoKit.",
         "note": opts.get("note") or DEFAULT_NOTE,
+        "logo": opts.get("logo"),
+        "logo_box": opts.get("logo_box"),
     })
     px1, px2 = g["x_legend"]
     hidden = _legend(page, mf, px1 + g["pad"], low["legend"][0], px2 - g["pad"], low["legend"][1],
@@ -784,4 +634,5 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
             "paper": paper_label(paper, orientation), "orientation": orientation, "scale": int(round(scale)),
             "crs": sr.name, "grid": grid_mode != "none", "grid_mode": grid_mode, "north_style": north_style,
             "inset": INSET_DIAGRAM in made, "inset_petunjuk": INSET_PETUNJUK in made,
-            "inset_maps": made, "hidden_legend_items": hidden, "warnings": warnings}
+            "inset_maps": made, "hidden_legend_items": hidden, "warnings": warnings,
+            "logo_width_cm": float(opts["logo_width_cm"]) if logo_px else None, "orientation_auto": auto}

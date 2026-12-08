@@ -280,12 +280,26 @@ def parse_hex_color(hex_str):
     s = hex_str.strip().lstrip("#")
     if len(s) == 3:
         s = "".join(c * 2 for c in s)
-    if len(s) != 6:
-        raise ValueError("Invalid hex color: %s" % hex_str)
+    # int(x, 16) also takes "-1" or " 1", so the digits are checked first.
+    if len(s) != 6 or any(c not in "0123456789abcdefABCDEF" for c in s):
+        raise ValueError("Invalid hex color: %s (expected #RRGGBB or #RGB)" % hex_str)
     return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
 
 
+def colorbrewer_palette(by_count, count):
+    """The ColorBrewer palette made for exactly `count` classes (`by_count`: class count -> hex
+    list, sent by GeoKit for --preset colorbrewer-<scheme>); no interpolation."""
+    key = str(count)
+    if key not in by_count:
+        ns = sorted(int(k) for k in by_count)
+        raise ValueError("This ColorBrewer scheme has palettes for %d to %d classes; the layer has %d."
+                         % (ns[0], ns[-1], count))
+    return [parse_hex_color(c) for c in by_count[key]]
+
+
 def sample_palette(preset, count, custom_colors=None, class_labels=None):
+    if isinstance(custom_colors, dict):
+        return colorbrewer_palette(custom_colors, count)
     if custom_colors:
         stops = [parse_hex_color(c) for c in custom_colors.split(",") if c.strip()]
     else:
@@ -639,6 +653,11 @@ def apply_raster_stretch(mxdoc, lyr, preset="terrain", custom_colors=None, trans
     if not raster.value:
         _release(rl)
         raise RuntimeError("Could not retrieve raster object from layer.")
+    if isinstance(custom_colors, dict):
+        _release(raster)
+        _release(rl)
+        raise ValueError("ColorBrewer schemes are made for classed maps; use --mode graduated or "
+                         "unique, not a continuous stretch.")
 
     stops = sample_palette(preset, 5, custom_colors=custom_colors)
     ramp = make_multipart_ramp(stops)
