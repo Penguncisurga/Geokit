@@ -233,10 +233,10 @@ def _handle_command_on_ui_thread(req):
             "error": "live model-info / model-run are ArcGIS Pro only. For ArcMap run `geokit --engine arcmap gp model-info` / `gp model-run` (headless).",
         }
 
-    if action in ("create_map", "create_layout", "activate_view"):
+    if action in ("create_map", "create_layout", "activate_view", "set_map_crs"):
         return {
             "ok": False,
-            "error": "create-map, create-layout and activate are ArcGIS Pro only (an ArcMap .mxd has data frames and one layout).",
+            "error": "create-map, map-crs, create-layout and activate are ArcGIS Pro only (an ArcMap .mxd has data frames and one layout).",
         }
 
     if action == "list_layers":

@@ -65,6 +65,17 @@ def snap_scale(scale):
     return next((s for s in STD_SCALES if s >= scale), STD_SCALES[-1])
 
 
+def scale_snap_warning(fitted):
+    """Warning when the scale that fits the map lies outside STD_SCALES, so snap_scale changes the view; else None."""
+    if fitted < STD_SCALES[0]:
+        return ("The map fits the frame at 1:%d, larger than the largest standard scale 1:%d: it is shown at "
+                "1:%d and fills only part of the frame." % (round(fitted), STD_SCALES[0], STD_SCALES[0]))
+    if fitted > STD_SCALES[-1]:
+        return ("The map needs 1:%d to fit the frame, smaller than the smallest standard scale 1:%d: it is "
+                "shown at 1:%d and cropped." % (round(fitted), STD_SCALES[-1], STD_SCALES[-1]))
+    return None
+
+
 def select_scalebar_division(scale, slot_cm):
     """(use_metres, division, bar_cm): a round division whose 2-division bar fills ~54% of the slot."""
     if not scale or scale <= 0:

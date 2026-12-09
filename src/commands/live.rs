@@ -178,6 +178,17 @@ pub enum LiveCommand {
         /// Open the new map's view and make it active
         #[arg(long)]
         activate: bool,
+        /// Coordinate system of the new map as an EPSG/Esri WKID, e.g. 32748 (UTM 48S); without it Pro uses its basemap's Web Mercator
+        #[arg(long)]
+        crs: Option<u32>,
+        #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
+        port: u16,
+    },
+    /// ArcGIS Pro: set the coordinate system of --map (or the active map); layers are projected on the fly
+    MapCrs {
+        /// EPSG/Esri WKID, e.g. 32748 for WGS 84 / UTM zone 48S
+        #[arg(long)]
+        crs: u32,
         #[arg(long, env = "GEOKIT_LIVE_PORT", default_value_t = 9877)]
         port: u16,
     },
@@ -1577,11 +1588,15 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
         LiveCommand::CreateMap {
             name,
             activate,
+            crs,
             port,
         } => send_live_request(
             port,
-            &json!({ "action": "create_map", "name": name, "activate": activate }),
+            &json!({ "action": "create_map", "name": name, "activate": activate, "crs": crs }),
         )?,
+        LiveCommand::MapCrs { crs, port } => {
+            send_live_request(port, &json!({ "action": "set_map_crs", "crs": crs }))?
+        }
         LiveCommand::CreateLayout {
             name,
             paper,
