@@ -518,7 +518,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle", "rainfall", "musle", "design-storm", "unit-hydrograph", "channel"] },
+                    "action": { "type": "string", "enum": ["delineate", "basin", "flood-inundation", "water-balance", "cn", "usle", "rainfall", "musle", "soil-k", "design-storm", "unit-hydrograph", "channel"] },
                     "dem": { "type": "string", "description": "Input DEM raster path (required for delineate, basin, flood-inundation)" },
                     "out": { "type": "string", "description": "Output directory (required for delineate, basin, flood-inundation). For water-balance and cn: optional .csv/.md/.json report or folder" },
                     "input": { "type": "string", "description": "Monthly CSV with MONTH or DATE, P_MM, PET_MM, RAIN_DAYS (Mock), optional DAYS_IN_MONTH (for water-balance). For cn: polygon .shp/.geojson in a projected metric CRS, .csv with an area column in hectares, or an integer land-cover raster .tif/.img (ArcGIS Pro, needs hsg_layer)" },
@@ -612,7 +612,18 @@ fn tool_definitions() -> Value {
                     "p_field": { "type": "string", "description": "Conservation practice P attribute 0-1 (for usle)" },
                     "solum_field": { "type": "string", "description": "Soil depth attribute in cm; gives the erosion hazard class TBE (for usle)" },
                     "subbasin_field": { "type": "string", "description": "Sub-catchment attribute for sediment yield (for usle; default all units as one)" },
-                    "id_field": { "type": "string", "description": "Unit id attribute for the report (for usle)" },
+                    "id_field": { "type": "string", "description": "Unit id attribute for the report (for usle); sample name column (for soil-k)" },
+                    "k_method": { "type": "string", "enum": ["nomograph", "rusle2"], "description": "soil-k: standard nomograph (RUSLE2 Eqs. 4.1-4.9) or RUSLE2 modified structure subfactor (Eq. 4.10), required. input is a soil CSV or soil polygon .shp; out of the same type gets K_US and K_SI" },
+                    "sand_field": { "type": "string", "description": "soil-k: sand % column (default SAND)" },
+                    "silt_field": { "type": "string", "description": "soil-k: silt % column (default SILT)" },
+                    "clay_field": { "type": "string", "description": "soil-k: clay % column (default CLAY)" },
+                    "vfs_field": { "type": "string", "description": "soil-k: very fine sand % column (optional; else Eq. 4.11 from sand)" },
+                    "om_field": { "type": "string", "description": "soil-k: organic matter % column (this or orgc_field)" },
+                    "orgc_field": { "type": "string", "description": "soil-k: organic carbon % column, OM = 1.72 x C (this or om_field)" },
+                    "structure": { "type": "integer", "description": "soil-k: structure class 1-4 for every sample (this or structure_field)" },
+                    "structure_field": { "type": "string", "description": "soil-k: structure class column" },
+                    "permeability": { "type": "integer", "description": "soil-k: profile permeability class 1-6 for every sample (this or permeability_field)" },
+                    "permeability_field": { "type": "string", "description": "soil-k: permeability class column" },
                     "sdr": { "type": "string", "enum": ["vanoni", "boyce", "usda"], "description": "Sediment delivery ratio formula; no sediment yield without it (for usle)" },
                     "bulk_density": { "type": "number", "description": "Soil bulk density g/cm3 for soil loss in mm/yr (default 1.2, for usle with sdr)" },
                     "method": { "type": "string", "enum": ["mock", "thornthwaite"], "description": "Water-balance method (for water-balance)" },
@@ -1167,6 +1178,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
                         | "usle"
                         | "rainfall"
                         | "musle"
+                        | "soil-k"
                         | "design-storm"
                         | "unit-hydrograph"
                         | "channel"
@@ -2115,6 +2127,44 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             for key in ["durations_h", "col_year", "col_value", "out"] {
                 if let Some(v) = str_arg(args, key) {
                     cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+        }
+        "geokit_hydro" if str_arg(args, "action") == Some("soil-k") => {
+            let (Some(input), Some(method)) = (str_arg(args, "input"), str_arg(args, "k_method"))
+            else {
+                return (
+                    "Missing required arguments for soil-k: input, k_method".into(),
+                    true,
+                );
+            };
+            cli_args.extend([
+                "hydro".into(),
+                "soil-k".into(),
+                input.into(),
+                "--method".into(),
+                method.into(),
+                "--json".into(),
+            ]);
+            for key in [
+                "sand_field",
+                "silt_field",
+                "clay_field",
+                "vfs_field",
+                "om_field",
+                "orgc_field",
+                "structure_field",
+                "permeability_field",
+                "id_field",
+                "out",
+            ] {
+                if let Some(v) = str_arg(args, key) {
+                    cli_args.extend([format!("--{}", key.replace('_', "-")), v.into()]);
+                }
+            }
+            for key in ["structure", "permeability"] {
+                if let Some(v) = args.get(key).and_then(|v| v.as_u64()) {
+                    cli_args.extend([format!("--{key}"), v.to_string()]);
                 }
             }
         }

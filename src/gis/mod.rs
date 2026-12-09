@@ -1,4 +1,5 @@
 pub mod bundle;
+pub mod dbf_append;
 pub mod gcp;
 pub mod scanner;
 pub mod sensors;

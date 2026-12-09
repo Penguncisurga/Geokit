@@ -187,6 +187,8 @@ pub enum HydroCommand {
     Rainfall(Box<super::rainfall_report::RainfallArgs>),
     /// MUSLE sediment yield per storm event (Williams 1975, SI form as in SWAT): from runoff depth Q, peak discharge qp and catchment K, LS, C, P (native)
     Musle(Box<super::musle::MusleArgs>),
+    /// Soil erodibility K from texture by the standard or the RUSLE2 modified nomograph (RUSLE2 Science Doc. Eqs. 4.1-4.11), per soil sample of a CSV or soil polygon of a shapefile; adds K_US and K_SI (native)
+    SoilK(Box<super::soil_k::SoilKArgs>),
     /// Design rainfall from annual maximum daily rainfall by SNI 2415:2016: six distributions fitted, Chi-Square and K-S tested, the chosen one gives R24 per return period and Mononobe intensities (native)
     DesignStorm(Box<super::design_storm_cli::DesignStormArgs>),
     /// Synthetic unit hydrograph for 1 mm by SNI 2415:2016 (SCS, Nakayasu, Snyder-Alexeyev, ITB-1, ITB-2) with a volume check that fails by default, and the flood hydrograph of an effective-rain hyetograph (native)
@@ -381,6 +383,7 @@ pub fn run(
         HydroCommand::Usle(args) => return run_usle(*args, override_propy, cfg, backend),
         HydroCommand::Rainfall(args) => return super::rainfall_report::run(*args),
         HydroCommand::Musle(args) => return super::musle::run(*args),
+        HydroCommand::SoilK(args) => return super::soil_k::run(*args),
         HydroCommand::DesignStorm(args) => return super::design_storm_cli::run(*args),
         HydroCommand::UnitHydrograph(args) => return super::unit_hydrograph_cli::run(*args),
         HydroCommand::Channel(args) => return super::channel_cli::run(*args),
@@ -394,6 +397,7 @@ pub fn run(
         | HydroCommand::Usle(_)
         | HydroCommand::Rainfall(_)
         | HydroCommand::Musle(_)
+        | HydroCommand::SoilK(_)
         | HydroCommand::DesignStorm(_)
         | HydroCommand::UnitHydrograph(_)
         | HydroCommand::Channel(_) => {

@@ -58,6 +58,8 @@ pub mod raster_criteria;
 pub mod report;
 pub mod sanitize;
 pub mod shoreline_geom;
+pub mod soil_k;
+pub mod soil_k_io;
 pub mod survey;
 pub mod toolbox;
 pub mod topo;
