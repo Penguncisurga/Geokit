@@ -2296,6 +2296,31 @@ def check_pro_perkabig_layout_pure_helpers():
     # The bridge finds the main map of a GeoKit PerKaBIG layout view by this name prefix.
     bridge = open(os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"), encoding="utf-8").read()
     assert 'PERKABIG_LAYOUT_PREFIX = "%s - "' % lay.LAYOUT_PREFIX in bridge, "bridge PerKaBIG prefix drifted"
+
+    # Text sizes (owner decision D1, 2026-12-09): Tabel D-1 on A1/A0, never the paper factor.
+    assert lay.text_pt("lbl_judul", 11.0, "a1") == 18.0 and lay.text_pt("lbl_judul", 11.0, "a0") == 36.0
+    assert lay.text_pt("lbl_hak_cipta", 5.9, "a0") == 9.0 and lay.text_pt("skala_batang", 10.0, "a1") == 7.0
+    # A4-A2: A4 size times the paper factor, capped at the A1 size.
+    assert lay.text_pt("skala_angka", 9.6, "a4") == 9.6
+    assert abs(lay.text_pt("lbl_nama_wilayah", 12.6, "a3") - 12.6 * 1.414) < 1e-9
+    assert lay.text_pt("skala_angka", 9.6, "a3") == 13.0 and lay.text_pt("lbl_proyeksi", 7.2, "a4") == 7.0
+    # Texts outside Tabel D-1 keep the paper factor everywhere.
+    assert abs(lay.text_pt("lbl_subjudul", 7.2, "a1") - 7.2 * 2.828) < 1e-9
+    # The generator's sizes are the ones `geokit qa --profile perkabig` checks.
+    rs = open(os.path.join(ROOT, "src", "commands", "qa_profiles.rs"), encoding="utf-8").read()
+    audit = {}
+    for names, a1, a0 in re.findall(r'names: &\[([^\]]*)\],\s*a1: \(([\d.]+), [\d.]+\),\s*a0: \(([\d.]+), [\d.]+\)',
+                                     rs):
+        for n in re.findall(r'"(\w+)"', names):
+            audit[n] = (float(a1), float(a0))
+    hi = {n: (float(a1), float(a0)) for names, a1, a0 in re.findall(
+        r'names: &\[([^\]]*)\],\s*a1: \([\d.]+, ([\d.]+)\),\s*a0: \([\d.]+, ([\d.]+)\)', rs) for n in
+        re.findall(r'"(\w+)"', names)}
+    sb = re.search(r"D1_SCALEBAR: \(f64, f64\) = \(([\d.]+), ([\d.]+)\)", rs)
+    audit["skala_batang"] = hi["skala_batang"] = (float(sb.group(1)), float(sb.group(2)))
+    assert set(audit) == set(lay._geo.D1_TEXT_PT), (sorted(audit), sorted(lay._geo.D1_TEXT_PT))
+    for n, (a1, a0) in lay._geo.D1_TEXT_PT.items():
+        assert audit[n][0] <= a1 <= hi[n][0] and audit[n][1] <= a0 <= hi[n][1], (n, a1, a0, audit[n], hi[n])
     print("[OK] Pro PerKaBIG layout helpers (geometry, scales, texts, legend rules)")
 
 

@@ -347,8 +347,8 @@ fn pk_elements(f: &Facts) -> Vec<Check> {
         (
             4,
             "Nomor Lembar Peta",
-            named(&["lbl_nomor_lembar", "lbl_subjudul"]),
-            "lbl_nomor_lembar, or lbl_subjudul where GeoKit puts --sheet-number",
+            named(&["lbl_nomor_lembar"]),
+            "lbl_nomor_lembar (GeoKit's --sheet-number)",
         ),
         (
             5,

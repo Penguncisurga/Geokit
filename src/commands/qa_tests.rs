@@ -245,6 +245,25 @@ fn perkabig_failures() {
 }
 
 #[test]
+fn perkabig_subtitle_is_not_a_sheet_number() {
+    // Owner decision D2 (2026-12-09): GeoKit writes --sheet-number to lbl_nomor_lembar only, so a
+    // subtitle no longer counts as Nomor Lembar Peta.
+    let mut v = perkabig_facts();
+    for e in v["elements"].as_array_mut().unwrap() {
+        if e["name"] == "lbl_nomor_lembar" {
+            e["name"] = json!("lbl_subjudul");
+        }
+    }
+    let c = run("perkabig", None, v, None);
+    let fail = statuses(&c, Status::Fail);
+    assert!(
+        fail.iter()
+            .any(|m| m.starts_with("1 of 15") && m.contains("no. 4 Nomor Lembar Peta")),
+        "{fail:?}"
+    );
+}
+
+#[test]
 fn perkabig_text_sizes_and_accuracy() {
     let mut v = perkabig_facts();
     v["texts"][0]["size_pt"] = json!(33.4);

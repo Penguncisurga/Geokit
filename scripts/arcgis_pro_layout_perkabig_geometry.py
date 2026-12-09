@@ -18,6 +18,26 @@ PAPER_SPECS = {
 # are GeoKit's own steps for maps outside the regulation.
 STD_SCALES = [2500, 5000, 10000, 25000, 50000, 75000, 100000, 125000, 150000, 200000, 250000,
               300000, 350000, 400000, 500000, 750000, 1000000]
+# PerKaBIG 3/2016 Lampiran D Tabel D-1 text sizes (pt) as (A1, A0), by GeoKit element name; the
+# same numbers `geokit qa --profile perkabig` checks (src/commands/qa_profiles.rs, D1_SIZES and
+# D1_SCALEBAR). The title is a range (14-18 / 32-36): GeoKit takes the top of it.
+D1_TEXT_PT = {
+    "lbl_judul": (18.0, 36.0),
+    "skala_angka": (13.0, 26.0),
+    "skala_batang": (7.0, 14.0),
+    "lbl_nomor_lembar": (13.0, 26.0),
+    "lbl_nama_wilayah": (25.0, 50.0),
+    "arah_utara_u": (10.0, 18.0),
+    "lbl_edisi": (8.0, 16.0),
+    "lbl_proyeksi": (7.0, 14.0),
+    "lbl_proyeksi_nilai": (7.0, 14.0),
+    "lbl_instansi_hdr": (6.0, 12.0),
+    "lbl_instansi": (6.0, 12.0),
+    "lbl_hak_cipta": (6.0, 9.0),
+    "lbl_sumber_hdr": (9.0, 18.0),
+    "lbl_sumber_riwayat": (9.0, 18.0),
+    "lbl_catatan": (9.0, 18.0),
+}
 INSET_DIAGRAM = "GeoKit - Diagram Lokasi"
 INSET_PETUNJUK = "GeoKit - Petunjuk Letak Peta"
 
@@ -37,6 +57,24 @@ def wrap_text(text, max_chars=26):
                 cur = w
         out.append(cur)
     return "\n".join(out).strip("\n")
+
+
+def text_pt(name, a4_pt, paper):
+    """Printed size (pt) of the text element `name`, whose A4 size is `a4_pt`.
+
+    A1 and A0 take the Tabel D-1 size. A4, A3 and A2 are GeoKit adaptations: the A4 size times the
+    paper factor, but no larger than the A1 size (owner decision D1, 2026-12-09). A text that
+    Tabel D-1 does not list (subtitle, legend, inset titles) keeps the paper factor on every paper."""
+    key = (paper or "a4").lower()
+    factor = PAPER_SPECS[key][2]
+    d1 = D1_TEXT_PT.get(name)
+    if d1 is None:
+        return a4_pt * factor
+    if key == "a1":
+        return d1[0]
+    if key == "a0":
+        return d1[1]
+    return min(a4_pt * factor, d1[0])
 
 
 def nice_grid_interval(scale):
