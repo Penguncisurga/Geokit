@@ -1506,8 +1506,8 @@ def check_t1_t2_pro_style_and_geojson():
     rel = "scripts/arcgis_pro_live_bridge.py"
     tree = ast.parse(open(os.path.join(ROOT, rel), "r", encoding="utf-8").read())
     keep = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in (
-        "_parse_hex", "_style_class_symbol")) or (isinstance(n, ast.Assign) and any(
-        getattr(t, "id", "") == "PRO_MARKERS" for t in n.targets))]
+        "_parse_hex", "_style_class_symbol", "_apply_blend")) or (isinstance(n, ast.Assign) and any(
+        getattr(t, "id", "") in ("PRO_MARKERS", "BLEND_MODES") for t in n.targets))]
     ns = {}
     exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
 
@@ -2726,10 +2726,10 @@ def check_t12_t13_t14_live_bridge_fixes():
         ("_split_gpkg_path", "_gpkg_datasets", "_resolve_gpkg_target",
          "_group_parts", "_long_name", "_find_layer", "_find_layer_exact",
          "_resolve_stretch_stops", "_build_raster_stretch_ramp",
-         "_apply_raster_stretch_cim", "_sample_palette", "_parse_hex", "_shape_type",
+         "_apply_raster_stretch_cim", "_apply_blend", "_sample_palette", "_parse_hex", "_shape_type",
          "_style_class_symbol", "_class_order", "_feature_class_rank", "_match_klhk_rgba",
          "_item_key", "_class_colors"),
-        {"os": os, "re": re, "math": __import__("math"), "PALETTES": {
+        {"os": os, "re": re, "math": __import__("math"), "BLEND_MODES": {"normal": "Alpha", "multiply": "Multiply"}, "PALETTES": {
             "hazard-pastel": [[82, 183, 136, 100], [183, 228, 199, 100], [255, 230, 109, 100], [244, 162, 97, 100], [230, 57, 70, 100]],
             "viridis": [[68, 1, 84, 100], [59, 82, 139, 100], [33, 145, 140, 100], [94, 201, 98, 100], [253, 231, 37, 100]],
             "terrain": [[46, 125, 50, 100], [139, 195, 74, 100], [255, 238, 88, 100], [245, 124, 0, 100], [121, 85, 72, 100], [245, 245, 245, 100]],
@@ -2830,10 +2830,13 @@ def check_t12_t13_t14_live_bridge_fixes():
             "max": 10,
             "midpoint": 0,
             "transparency": 25,
+            "blend": "multiply",
         },
         None,
     )
     assert res["ok"] and res["mode"] == "stretch", res
+    # --blend multiply: the layer's CIM blending mode (Pro's default is "Alpha", i.e. normal).
+    assert cim_doc.blendingMode == "Multiply" and res["blend"] == "multiply", res
     assert res["weights"] == [130.0, 10.0], res
     assert saved_cims and cim_doc.colorizer.stretchType == "MinimumMaximum"
     assert cim_doc.colorizer.useCustomStretchMinMax is True
@@ -2841,6 +2844,12 @@ def check_t12_t13_t14_live_bridge_fixes():
     assert cim_doc.colorizer.colorRamp.weights == [130.0, 10.0]
     assert len(cim_doc.colorizer.colorRamp.colorRamps) == 2
     assert r_lyr.transparency == 25
+    assert pro["handle_style"]("style_layer", {"layer": "laju_vertikal", "mode": "stretch", "colors": "#B2182B,#2166AC",
+                                               "min": 0, "max": 1, "blend": "normal"}, None)["blend"] == "normal"
+    assert cim_doc.blendingMode == "Alpha"
+    bad = pro["handle_style"]("style_layer", {"layer": "laju_vertikal", "mode": "stretch", "colors": "#B2182B,#2166AC",
+                                              "min": 0, "max": 1, "blend": "screen"}, None)
+    assert not bad["ok"] and "normal or multiply" in bad["error"], bad
 
     # Preset without midpoint gives equal weights
     res_eq = pro["handle_style"](
