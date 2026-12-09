@@ -821,6 +821,15 @@ def _view_label(av):
     return type(av).__name__
 
 
+def _spatial_ref(wkid):
+    """arcpy.SpatialReference for a WKID; ValueError naming the code when Pro does not know it."""
+    try:
+        return arcpy.SpatialReference(int(wkid))
+    except Exception as exc:  # arcpy raises RuntimeError, int() TypeError/ValueError
+        raise ValueError(f"Unknown coordinate system WKID '{wkid}' ({exc}). Use an EPSG/Esri code, "
+                         "for example 32748 for WGS 84 / UTM zone 48S.")
+
+
 def _handle_views(action, req):
     """create_map, create_layout, activate_view (ArcGIS Pro 3.0+ for openView)."""
     aprx = _current_project()
@@ -839,10 +848,16 @@ def _handle_views(action, req):
     if _named(maps, name) is not None or _named(layouts, name) is not None:
         return {"ok": False, "error": f"A map or layout named '{name}' already exists; choose another name."}
     if action == "create_map":
+        try:
+            sr = _spatial_ref(req["crs"]) if req.get("crs") is not None else None
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         new_m = aprx.createMap(name, "MAP")
+        if sr is not None:
+            new_m.spatialReference = sr
         if req.get("activate"):
             new_m.openView()
-        return {"ok": True, "created": "map", "name": new_m.name}
+        return {"ok": True, "created": "map", "name": new_m.name, "crs": new_m.spatialReference.name}
     paper = (req.get("paper") or "a4").lower()
     if paper not in PAPER_MM:
         return {"ok": False, "error": f"Unknown paper '{paper}' (use a4, a3, a2, a1 or a0)."}
@@ -995,7 +1010,9 @@ def _handle_model(action, req):
     try:
         res = getattr(tb, want)(**kwargs)
     except Exception as exc:
-        return {"ok": False, "error": f"Model '{want}' failed: {arcpy.GetMessages(2) or exc}" + _locked_output_hint(m, outputs)}
+        msg = f"{arcpy.GetMessages(2) or ''} {exc}"
+        return {"ok": False, "error": f"Model '{want}' failed: {arcpy.GetMessages(2) or exc}"
+                + _locked_output_hint(m, outputs) + _current_project_hint(msg)}
     finally:
         arcpy.env.overwriteOutput = prev_ow
     outs = [str(res.getOutput(i)) for i in range(res.outputCount)]
@@ -1010,6 +1027,15 @@ def _handle_model(action, req):
     return {"ok": True, "tool": want, "outputs": [o for o in outs if o], "messages": res.getMessages(),
             "map": m.name if m is not None else None, "added": added, "not_added": not_added,
             "layers_resolved": resolved}
+
+
+def _current_project_hint(message):
+    """A script tool that opens ArcGISProject("CURRENT") fails off Pro's main thread, as model-run runs it."""
+    if not re.search(r"\bCURRENT\b", message):
+        return ""
+    return (" The tool opens arcpy.mp.ArcGISProject('CURRENT'), which only works when it runs from Pro's own "
+            "Geoprocessing pane, not through the GeoKit bridge. Run it from Pro, or give the tool the .aprx path "
+            "as a parameter (save the project first) instead of 'CURRENT'.")
 
 
 def _locked_output_hint(m, outputs):
@@ -1058,6 +1084,16 @@ def _handle_request(req):
     if action in ("model_info", "model_run"):
         return _handle_model(action, req)
     aprx, m = _get_aprx_and_map(req)
+
+    if action == "set_map_crs":
+        try:
+            sr = _spatial_ref(req.get("crs"))
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        old = m.spatialReference.name
+        m.spatialReference = sr
+        return {"ok": True, "map": m.name, "crs": m.spatialReference.name,
+                "wkid": m.spatialReference.factoryCode, "previous": old}
 
     if action == "list_layers":
         items = []
@@ -1114,7 +1150,15 @@ def _handle_request(req):
         if gpkg_target is not None:
             path = gpkg_target
         if path.lower().endswith(".lyrx"):
-            lyr = m.addLayer(arcpy.mp.LayerFile(path), "TOP")[0]
+            bad_lyrx = (f"Layer file '{path}' holds no usable layer (empty or broken .lyrx). Write it again "
+                        "from a layer with Layer.saveACopy, or add the data source itself.")
+            try:
+                added = m.addLayer(arcpy.mp.LayerFile(path), "TOP")
+            except Exception as exc:  # Pro raises with an empty message for an empty file
+                return {"ok": False, "error": f"{bad_lyrx} ArcGIS Pro: {str(exc) or type(exc).__name__}"}
+            if not added:
+                return {"ok": False, "error": bad_lyrx}
+            lyr = added[0]
         else:
             lyr = m.addDataFromPath(path)
         if grp is not None and hasattr(lyr, "longName"):
@@ -1865,7 +1909,7 @@ def _client_worker(conn):
         try:
             resp = _handle_request(req)
         except Exception as exc:
-            resp = {"ok": False, "error": str(exc), "trace": traceback.format_exc()}
+            resp = {"ok": False, "error": str(exc) or type(exc).__name__, "trace": traceback.format_exc()}
         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
     finally:
         conn.close()

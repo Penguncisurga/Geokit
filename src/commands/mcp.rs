@@ -651,7 +651,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "geokit_live",
-            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, add-manifest layer trees, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge). ArcGIS Pro only: create-map, create-layout (page + one map frame), activate a map/layout view, and `map` / `layout` to target a map or layout by name instead of the active one. ArcGIS Pro only: model-info / model-run list and run the ModelBuilder models and script tools of a toolbox (toolbox path in `path`, tool name in `tool`, named `params`; outputs are added to the map). Over MCP a toolbox must be listed in GEOKIT_MCP_TRUSTED_TOOLBOXES.",
+            "description": "Control an open ArcMap 10.1-10.8 OR ArcGIS Pro 2.x/3.x window in real time via the GeoKit Live-UI TCP bridge. Supports full ArcToolbox discovery (tools/tool-usage) and execution (run-gp with auto extension checkout), plus live cartography (add, add-manifest layer trees, group, remove, visible, zoom, select, clear-selection, layer-info, definition-query, symbology, style, rename, order, layout, labels, export, atlas batch map series per region/feature, save, install-addin, install-pro-bridge). ArcGIS Pro only: create-map (optional crs WKID), map-crs (set a map's coordinate system), create-layout (page + one map frame), activate a map/layout view, and `map` / `layout` to target a map or layout by name instead of the active one. ArcGIS Pro only: model-info / model-run list and run the ModelBuilder models and script tools of a toolbox (toolbox path in `path`, tool name in `tool`, named `params`; outputs are added to the map). Over MCP a toolbox must be listed in GEOKIT_MCP_TRUSTED_TOOLBOXES.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -685,6 +685,7 @@ fn tool_definitions() -> Value {
                             "install-addin",
                             "install-pro-bridge",
                             "create-map",
+                            "map-crs",
                             "create-layout",
                             "activate"
                         , "model-info", "model-run"]
@@ -693,6 +694,7 @@ fn tool_definitions() -> Value {
                     "map": { "type": "string", "description": "ArcGIS Pro: exact map name to work on instead of the active map (any action; create-layout puts it in the new map frame)" },
                     "layout": { "type": "string", "description": "ArcGIS Pro: exact layout name for atlas, layout and export instead of the active layout" },
                     "activate": { "type": "boolean", "description": "Open the new map or layout view (for create-map, create-layout)" },
+                    "crs": { "type": "integer", "description": "ArcGIS Pro: EPSG/Esri WKID of the map's coordinate system, e.g. 32748 for UTM 48S (for map-crs, required; for create-map, optional)" },
                     "orientation": { "type": "string", "enum": ["landscape", "portrait", "auto"], "description": "Page orientation for create-layout and the perkabig layout (default landscape; perkabig portrait and auto are ArcGIS Pro only; auto takes the orientation that shows the map at the larger scale)" },
                     "margin_mm": { "type": "number", "description": "Page margin around the map frame in mm (for create-layout, default 10)" },
                     "group": { "type": "string", "description": "Group layer path, nested with '/' e.g. '02 Turunan/Indeks Satelit' (for group; for add puts the new layer in it). Created if missing in ArcGIS Pro; ArcMap needs it to exist" },
@@ -2476,6 +2478,9 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if bool_arg(args, "activate") {
                 cli_args.push("--activate".into());
+            }
+            if let Some(crs) = args.get("crs").and_then(|v| v.as_u64()) {
+                cli_args.extend(["--crs".into(), crs.to_string()]);
             }
             if let Some(o) = str_arg(args, "orientation") {
                 cli_args.extend(["--orientation".into(), o.into()]);
