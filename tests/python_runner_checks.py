@@ -2682,7 +2682,7 @@ def check_t12_t13_t14_live_bridge_fixes():
         ("_split_gpkg_path", "_gpkg_datasets", "_resolve_gpkg_target",
          "_group_parts", "_long_name", "_find_layer", "_find_layer_exact",
          "_resolve_stretch_stops", "_build_raster_stretch_ramp",
-         "_apply_raster_stretch_cim", "_sample_palette", "_parse_hex", "_shape_type",
+         "_apply_raster_stretch_cim", "_stretch_classes", "_sample_palette", "_parse_hex", "_shape_type",
          "_style_class_symbol", "_class_order", "_feature_class_rank", "_match_klhk_rgba",
          "_item_key", "_class_colors"),
         {"os": os, "re": re, "math": __import__("math"), "PALETTES": {
@@ -2765,6 +2765,9 @@ def check_t12_t13_t14_live_bridge_fixes():
     saved_cims = []
     CIMRasterStretchColorizer = type("CIMRasterStretchColorizer", (), {})
     col_obj = CIMRasterStretchColorizer()
+    # Pro draws a MinimumMaximum stretch from stretchStats (the dataset's own min/max), not from
+    # customStretchMin/Max: the requested bounds must go there too (found 2026-12-09, 0 rendered blue).
+    col_obj.stretchStats = types.SimpleNamespace(min=-159.5, max=110.8)
     cim_doc = types.SimpleNamespace(colorizer=col_obj)
     r_lyr = types.SimpleNamespace(
         name="laju_vertikal",
@@ -2794,6 +2797,12 @@ def check_t12_t13_t14_live_bridge_fixes():
     assert saved_cims and cim_doc.colorizer.stretchType == "MinimumMaximum"
     assert cim_doc.colorizer.useCustomStretchMinMax is True
     assert cim_doc.colorizer.customStretchMin == -130.0 and cim_doc.colorizer.customStretchMax == 10.0
+    stats = cim_doc.colorizer.stretchStats
+    assert (stats.min, stats.max) == (-130.0, 10.0) and cim_doc.colorizer.statsType == "GlobalStats"
+    # Legend labels come from stretchClasses: the requested bounds, and the midpoint when given.
+    classes = [(c.value, c.label) for c in cim_doc.colorizer.stretchClasses]
+    assert classes == [(-130.0, "-130"), (0.0, "0"), (10.0, "10")], classes
+    assert pro["_stretch_classes"](0.0, 2.5, None) == [(0.0, "0"), (1.25, ""), (2.5, "2.5")]
     assert cim_doc.colorizer.colorRamp.weights == [130.0, 10.0]
     assert len(cim_doc.colorizer.colorRamp.colorRamps) == 2
     assert r_lyr.transparency == 25
