@@ -251,7 +251,7 @@ pub enum LiveCommand {
     },
     /// Export the currently open ArcMap view/layout directly to PNG, JPG, or PDF
     Export {
-        /// Output image or PDF path
+        /// Output path; its extension sets the format: .pdf, .png or .jpg (.jpeg)
         #[arg(short, long)]
         out: PathBuf,
         /// Resolution in DPI (default: 300 — print-ready cartographic standard)
@@ -537,7 +537,7 @@ pub struct LayoutArgs {
     /// figure with --out: export DPI (default: the journal's minimum for --artwork; lower is refused)
     #[arg(long)]
     dpi: Option<u32>,
-    /// figure: text size in pt (default: the journal's minimum; required when the catalog gives none)
+    /// figure: text size in pt (default: the journal's catalog size, e.g. Nature 7 pt within 5-7; required when the catalog gives none)
     #[arg(long)]
     font_pt: Option<f64>,
     /// figure: panel label in the top left corner, in the journal's form (e.g. a for Nature, (a) for IOP)
@@ -1650,10 +1650,13 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
         LiveCommand::Activate { name, port } => {
             send_live_request(port, &json!({ "action": "activate_view", "name": name }))?
         }
-        LiveCommand::Export { out, dpi, port } => send_live_request(
-            port,
-            &json!({ "action": "export_view", "out": abs_string(&out), "dpi": dpi }),
-        )?,
+        LiveCommand::Export { out, dpi, port } => {
+            let format = super::live_carto::export_format(&out)?;
+            send_live_request(
+                port,
+                &json!({ "action": "export_view", "out": abs_string(&out), "dpi": dpi, "format": format }),
+            )?
+        }
         LiveCommand::Save { out, port } => {
             // Safe Mode (audit T6): a copy never replaces an existing file without --overwrite.
             if let Some(o) = out.as_deref() {
@@ -1694,6 +1697,7 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
             port,
         } => {
             validate_raster_stretch_args(&mode, min, max, midpoint)?;
+            super::live_carto::check_style_preset(&preset)?;
             super::live_carto::check_style_colors(
                 colors.as_deref(),
                 color.as_deref(),

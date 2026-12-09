@@ -1498,6 +1498,33 @@ def check_t7_t8_t9_layer_names_and_groups():
     print("[OK] T7/T8/T9 live layers: exact names or group paths, duplicates refused, group all-or-nothing, add on top")
 
 
+def check_style_presets_match_bridges():
+    """D4: `live style --preset` is checked in Rust against STYLE_PRESETS; every palette either
+    bridge has must be in that list, or a valid preset would be refused."""
+    rs = open(os.path.join(ROOT, "src", "commands", "live_carto.rs"), encoding="utf-8").read()
+    listed = set(re.findall(r'"([\w-]+)"', re.search(r"STYLE_PRESETS: \[&str; \d+\] = \[(.*?)\];", rs, re.S).group(1)))
+    for rel in ("scripts/arcgis_pro_live_bridge.py", "addin/arcmap/Install/symbology.py"):
+        tree = ast.parse(open(os.path.join(ROOT, rel), encoding="utf-8").read())
+        pal = next(n.value for n in tree.body if isinstance(n, ast.Assign)
+                   and any(getattr(t, "id", "") == "PALETTES" for t in n.targets))
+        keys = {k.value for k in pal.keys}
+        assert keys <= listed, (rel, sorted(keys - listed))
+    print("[OK] live style presets match both bridges")
+
+
+def check_pro_export_format():
+    """D5: the Pro bridge writes JPEG for .jpg and refuses extensions it cannot write."""
+    rel = "scripts/arcgis_pro_live_bridge.py"
+    tree = ast.parse(open(os.path.join(ROOT, rel), encoding="utf-8").read())
+    keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "export_format"]
+    ns = {"os": os}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
+    f = ns["export_format"]
+    assert f("C:/x/peta.JPG") == "jpg" and f("peta.jpeg") == "jpg" and f("peta.pdf") == "pdf"
+    assert f("peta.png", "png") == "png" and f("peta.tif") is None and f("peta") is None
+    print("[OK] Pro live export format from the extension")
+
+
 def check_t1_t2_pro_style_and_geojson():
     """T1: in single-symbol mode the Pro bridge gives points `marker` and `size`, lines
     `width`, polygons the outline. T2: `add` refuses .geojson with a clear message."""
@@ -2171,7 +2198,7 @@ def check_pro_esri_layout_pure_helpers():
     name = esri.layout_name("Summary A4 Portrait", "Map - 3")
     assert name == "GeoKit Esri - Summary A4 Portrait - Map - 3"
     # Only fields the template has an element for are filled; the rest are reported.
-    upd, skipped = esri.text_updates({"title": "PETA X", "author": "Satrio", "source": None},
+    upd, skipped = esri.text_updates({"title": "PETA X", "author": "Penyusun", "source": None},
                                      ["Map Title", "Service Layer Credits", "Year"])
     assert upd == [("Map Title", "PETA X")] and skipped == ["author"], (upd, skipped)
     upd, skipped = esri.text_updates({"title": "T", "author": "A", "source": "S"},
@@ -3012,6 +3039,8 @@ if __name__ == "__main__":
     check_s8_exclusive_bind()
     check_t6_live_save_copy()
     check_t4_t5_live_checks()
+    check_style_presets_match_bridges()
+    check_pro_export_format()
     check_t1_t2_pro_style_and_geojson()
     check_t7_t8_t9_layer_names_and_groups()
     check_bridge_version_parity()

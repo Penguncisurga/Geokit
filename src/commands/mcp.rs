@@ -720,7 +720,7 @@ fn tool_definitions() -> Value {
                     "width_mm": { "type": "number", "description": "figure: page width in mm; required for journals the catalog gives no column width (tf, mdpi, forum-geografi, ijg, mgi, jil)" },
                     "height_mm": { "type": "number", "description": "figure: page height in mm (default: from the map shape; checked against the journal maximum)" },
                     "artwork": { "type": "string", "enum": ["halftone", "combination", "line"], "description": "figure with out: artwork type, picks the journal's minimum DPI; required with out" },
-                    "font_pt": { "type": "number", "description": "figure: text size in pt (default: the journal minimum; required when the catalog gives none)" },
+                    "font_pt": { "type": "number", "description": "figure: text size in pt (default: the journal's catalog size, e.g. Nature 7 pt within 5-7; required when the catalog gives none)" },
                     "panel": { "type": "string", "description": "figure: panel label in the journal's form, e.g. a (Nature) or (a) (IOP)" },
                     "legend": { "type": "boolean", "description": "figure: add a legend in the bottom right corner of the map" },
                     "unit_layer": { "type": "string", "description": "geologi: map layer of the geological units, listed under item 5 (Uraian satuan); the other layers go to item 6" },

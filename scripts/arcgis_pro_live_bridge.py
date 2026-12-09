@@ -170,6 +170,15 @@ HAZARD_RANK = {
 }
 
 
+def export_format(out_path, requested=None):
+    """pdf, png or jpg for `live export`: the format GeoKit sends, else the extension; None for any
+    other extension (a .jpg used to get PNG bytes)."""
+    ext = os.path.splitext(out_path or "")[1].lstrip(".").lower()
+    fmt = (requested or ext).lower()
+    fmt = "jpg" if fmt == "jpeg" else fmt
+    return fmt if fmt in ("pdf", "png", "jpg") else None
+
+
 def _parse_hex(h):
     """RGBA of #RRGGBB or #RGB; anything else is refused (it used to turn blue silently)."""
     s = (h or "").strip().lstrip("#")
@@ -1457,23 +1466,22 @@ def _handle_request(req):
             av = _map_view(aprx, m)
         else:
             av = aprx.activeView
+        fmt = export_format(out_path, req.get("format"))
+        if fmt is None:
+            return {"ok": False, "error": "--out must end in .pdf, .png or .jpg; got '%s'." % out_path}
+        export = {"pdf": "exportToPDF", "png": "exportToPNG", "jpg": "exportToJPEG"}[fmt]
         # MapView is not exported as arcpy.mp.MapView (it lives in arcpy._mp): check by name.
         if type(av).__name__ == "MapView":
             # MapView exports need an explicit pixel size (Layout exports do not).
             width = int(req.get("width") or 1920 * dpi / 96)
             height = int(req.get("height") or 1080 * dpi / 96)
-            if out_path.lower().endswith(".pdf"):
-                av.exportToPDF(out_path, width, height, resolution=dpi)
-            else:
-                av.exportToPNG(out_path, width, height, resolution=dpi)
+            getattr(av, export)(out_path, width, height, resolution=dpi)
         elif hasattr(av, "exportToPNG"):
-            if out_path.lower().endswith(".pdf"):
-                av.exportToPDF(out_path, resolution=dpi)
-            else:
-                av.exportToPNG(out_path, resolution=dpi)
+            getattr(av, export)(out_path, resolution=dpi)
         else:
             return {"ok": False, "error": "The active view is neither a map nor a layout: open one, or pass --map or --layout."}
-        return {"ok": True, "exported": out_path, "dpi": dpi, "view": getattr(av, "name", None) or m.name}
+        return {"ok": True, "exported": out_path, "format": fmt, "dpi": dpi,
+                "view": getattr(av, "name", None) or m.name}
 
     if action == "atlas_export":
         layer_name = (req.get("layer") or "").strip()

@@ -9,6 +9,26 @@ use super::colorbrewer::SCHEMES;
 use crate::engine::preflight::{suggest_closest, Issues};
 
 const COLORBREWER_PREFIX: &str = "colorbrewer-";
+/// `live style --preset` names both bridges know (Pro `PALETTES` and its single-symbol presets,
+/// ArcMap `symbology.PALETTES`); colorbrewer-<scheme> is checked by `colorbrewer_colors`.
+const STYLE_PRESETS: [&str; 16] = [
+    "hazard",
+    "hazard5",
+    "hazard-pastel",
+    "viridis",
+    "blue",
+    "earth",
+    "terrain",
+    "gray",
+    "category",
+    "klhk",
+    "lulc-klhk",
+    "tutupan-lahan",
+    "stream",
+    "road",
+    "boundary",
+    "point",
+];
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MM_PER_CM: f64 = 10.0;
 
@@ -49,6 +69,41 @@ pub fn check_style_colors(
         }
     }
     issues.finish()
+}
+
+/// `live export --out`: the format its extension names (pdf, png or jpg). Any other extension is
+/// refused; the Pro bridge used to write PNG bytes into a .jpg (owner decision D5, 2026-12-09).
+pub fn export_format(out: &Path) -> Result<&'static str> {
+    let ext = out
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "pdf" => Ok("pdf"),
+        "png" => Ok("png"),
+        "jpg" | "jpeg" => Ok("jpg"),
+        _ => bail!(
+            "--out must end in .pdf, .png or .jpg; got '{}'.",
+            out.display()
+        ),
+    }
+}
+
+/// `live style --preset` must be a known name (owner decision D4, 2026-12-09): the Pro bridge
+/// used to draw an unknown one as hazard-pastel without a word.
+pub fn check_style_preset(preset: &str) -> Result<()> {
+    let key = preset.trim().to_ascii_lowercase();
+    if key.starts_with(COLORBREWER_PREFIX) || STYLE_PRESETS.contains(&key.as_str()) {
+        return Ok(());
+    }
+    let hint = suggest_closest(&key, &STYLE_PRESETS)
+        .map(|s| format!(" Did you mean '{s}'?"))
+        .unwrap_or_default();
+    bail!(
+        "Unknown --preset '{preset}'.{hint} Presets: {}, or colorbrewer-<scheme>.",
+        STYLE_PRESETS.join(", ")
+    );
 }
 
 /// `--preset colorbrewer-<scheme>`: the scheme's palettes by class count (`{"3": [...], ...}`),
@@ -195,6 +250,39 @@ mod tests {
         assert!(colorbrewer_colors("hazard", "graduated", None, 5)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn export_format_from_extension() {
+        assert_eq!(export_format(Path::new("a/peta.JPEG")).unwrap(), "jpg");
+        assert_eq!(export_format(Path::new("peta.pdf")).unwrap(), "pdf");
+        assert_eq!(export_format(Path::new("peta.png")).unwrap(), "png");
+        for bad in ["peta.tif", "peta"] {
+            let e = export_format(Path::new(bad)).unwrap_err().to_string();
+            assert!(e.contains("must end in .pdf, .png or .jpg"), "{e}");
+        }
+    }
+
+    #[test]
+    fn unknown_style_preset_is_refused() {
+        for ok in [
+            "hazard",
+            "HAZARD-PASTEL",
+            "point",
+            "tutupan-lahan",
+            "colorbrewer-blues",
+        ] {
+            assert!(check_style_preset(ok).is_ok(), "{ok}");
+        }
+        let e = check_style_preset("hazrd").unwrap_err().to_string();
+        assert!(
+            e.contains("Unknown --preset 'hazrd'. Did you mean 'hazard'?"),
+            "{e}"
+        );
+        assert!(!check_style_preset("zzzzzz")
+            .unwrap_err()
+            .to_string()
+            .contains("Did you mean"));
     }
 
     #[test]
