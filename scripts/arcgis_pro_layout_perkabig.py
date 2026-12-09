@@ -35,6 +35,9 @@ STD_SCALES = _geo.STD_SCALES
 INSET_DIAGRAM = _geo.INSET_DIAGRAM
 INSET_PETUNJUK = _geo.INSET_PETUNJUK
 wrap_text = _geo.wrap_text
+credits_text = _geo.credits_text
+credits_font_factor = _geo.credits_font_factor
+credits_lines_fit = _geo.credits_lines_fit
 nice_grid_interval = _geo.nice_grid_interval
 nice_dms_interval = _geo.nice_dms_interval
 snap_scale = _geo.snap_scale
@@ -57,6 +60,7 @@ pick_orientation = _geo.pick_orientation
 png_size = _geo.png_size
 logo_box = _geo.logo_box
 scale_props = _geo.scale_props
+text_pt = _geo.text_pt
 
 LAYOUT_PREFIX = "GeoKit PerKaBIG"
 MAIN_FRAME = "Peta Utama"
@@ -166,22 +170,43 @@ _ANCHORS = {
 
 
 class _Page(object):
-    """Element factory for one layout; every element gets a name so a rerun can find it."""
+    """Element factory for one layout; every element gets a name so a rerun can find it.
 
-    def __init__(self, arcpy, aprx, layout, s):
-        self.arcpy, self.aprx, self.lyt, self.s = arcpy, aprx, layout, s
+    With `paper` (the PerKaBIG layout), a text size is its A4 size passed through text_pt (Tabel
+    D-1 on A1/A0); without it (rbi, klhk, geologi), every text is its A4 size times `s`."""
 
-    def text(self, x, y, txt, size, name, bold=False, h="Left", v="Top", color=(0, 0, 0)):
-        el = self.aprx.createTextElement(self.lyt, self.arcpy.Point(x, y), "POINT", txt, size * self.s,
-                                         name=name)
+    def __init__(self, arcpy, aprx, layout, s, paper=None):
+        self.arcpy, self.aprx, self.lyt, self.s, self.paper = arcpy, aprx, layout, s, paper
+
+    def pt(self, name, a4_pt):
+        """Printed size (pt) of text `name` whose A4 size is `a4_pt`."""
+        return text_pt(name, a4_pt, self.paper) if self.paper else a4_pt * self.s
+
+    def _style_text(self, el, size, bold, h, v, color):
         d = el.getDefinition("V3")
         sym = d.graphic.symbol.symbol
         sym.fontFamilyName = "Arial"
         sym.fontStyleName = "Bold" if bold else "Regular"
         sym.horizontalAlignment, sym.verticalAlignment = h, v
-        sym.height = size * self.s
+        sym.height = size
         sym.symbol.symbolLayers[0].color.values = [color[0], color[1], color[2], 100]
         el.setDefinition(d)
+        return el
+
+    def paragraph(self, x1, y1, x2, y2, txt, size, name, factor=1.0):
+        """Top-left text that Pro wraps inside the box; for dynamic text, whose length is unknown.
+        `factor` shrinks the printed size of `name` (A4 size `size`)."""
+        pts = [(x1, y1), (x1, y2), (x2, y2), (x2, y1), (x1, y1)]
+        box = self.arcpy.Polygon(self.arcpy.Array([self.arcpy.Point(x, y) for x, y in pts]))
+        size = self.pt(name, size) * factor
+        el = self.aprx.createTextElement(self.lyt, box, "POLYGON", txt, size, name=name)
+        return self._style_text(el, size, False, "Left", "Top", (0, 0, 0))
+
+    def text(self, x, y, txt, size, name, bold=False, h="Left", v="Top", color=(0, 0, 0)):
+        size = self.pt(name, size)
+        el = self.aprx.createTextElement(self.lyt, self.arcpy.Point(x, y), "POINT", txt, size,
+                                         name=name)
+        self._style_text(el, size, bold, h, v, color)
         # A point text is placed by its element anchor (bottom-left by default): anchor it
         # where its alignment says, then put that anchor on (x, y).
         el.setAnchor(_ANCHORS[(v, h)])
@@ -262,7 +287,7 @@ def _scale_bar(page, mf, scale, x1, x2, y_bot, y_top):
                     "labelGap", "unitLabelGap"), s)
     for ref in (d.labelSymbol, d.unitLabelSymbol):
         if ref is not None and ref.symbol is not None:
-            scale_props(ref.symbol, ("height",), s)
+            ref.symbol.height = page.pt("skala_batang", ref.symbol.height)
     freq = scalebar_label_frequency(x2 - x1, s)
     label = d.labelSymbol.symbol if d.labelSymbol is not None else None
     if not freq and label is not None and scalebar_midpoint_crowded(bar_cm, div, label.height):
@@ -413,7 +438,8 @@ def _set_grids(arcpy, layout, grids):
 
 # --------------------------------------------------------------------------- sections
 
-def _header(page, g, title, subtitle, region):
+def _header(page, g, title, subtitle, region, mid_name="lbl_subjudul"):
+    """`subtitle` is the middle line: the sheet number (mid_name lbl_nomor_lembar) or the subtitle."""
     s = page.s
     px1, px2 = g["x_info"]
     cx = (px1 + px2) / 2.0
@@ -423,7 +449,7 @@ def _header(page, g, title, subtitle, region):
     if region and subtitle:
         page.fit_width(page.text(cx, top - 0.18 * s, wrap_text(title.upper(), 26), 11.0, "lbl_judul", True,
                                  "Center", "Top"), max_w)
-        page.text(cx, mid - 0.08 * s, wrap_text(subtitle, 48), 7.2, "lbl_subjudul", True, "Center", "Center")
+        page.text(cx, mid - 0.08 * s, wrap_text(subtitle, 48), 7.2, mid_name, True, "Center", "Center")
         page.fit_width(page.text(cx, bot + 0.18 * s, region.upper(), 12.6, "lbl_nama_wilayah", True,
                                  "Center", "Bottom"), max_w)
     elif region:
@@ -434,7 +460,7 @@ def _header(page, g, title, subtitle, region):
     elif subtitle:
         page.fit_width(page.text(cx, top - 0.32 * s, wrap_text(title.upper(), 24), 12.2, "lbl_judul", True,
                                  "Center", "Top"), max_w)
-        page.text(cx, bot + 0.28 * s, wrap_text(subtitle, 46), 7.6, "lbl_subjudul", True, "Center", "Bottom")
+        page.text(cx, bot + 0.28 * s, wrap_text(subtitle, 46), 7.6, mid_name, True, "Center", "Bottom")
     else:
         page.fit_width(page.text(cx, mid, wrap_text(title.upper(), 22), 12.8, "lbl_judul", True, "Center",
                                  "Center"), max_w)
@@ -457,10 +483,23 @@ def _north_and_scale(page, g, mf, scale, north_style):
     page.line(px1, bot, px2, bot, 0.7, "garis_skala")
 
 
+def _edition_row(page, x1, x2, y, edition):
+    """Edisi left and Hak cipta right, each its own element (Tabel D-1 no. 7 and 12 differ in size);
+    both shrink by one factor when they do not fit side by side."""
+    ed = page.text(x1, y, edition, 5.9, "lbl_edisi", v="Center")
+    hc = page.text(x2, y, "Hak cipta dilindungi UU", 5.9, "lbl_hak_cipta", h="Right", v="Center")
+    gap = 0.3 * page.s
+    if ed.elementWidth + gap + hc.elementWidth > x2 - x1:
+        f = (x2 - x1 - gap) / (ed.elementWidth + hc.elementWidth)
+        for el, x in ((ed, x1), (hc, x2)):
+            el.textSize = el.textSize * f
+            el.elementPositionX, el.elementPositionY = x, y
+
+
 def _lower_texts(page, g, low, opts):
     s, pad = page.s, g["pad"]
     px1, px2 = g["x_info"]
-    ix, cx = px1 + pad, (px1 + px2) / 2.0
+    ix = px1 + pad
     p_bot, p_top = low["projection"]
     # Two columns, so the colons line up in a proportional font.
     rows, p_mid = opts["projection"], (p_bot + p_top) / 2.0
@@ -489,17 +528,43 @@ def _lower_texts(page, g, low, opts):
     max_w = px2 - pad - tx
     page.wrapped(tx, o_top - 0.56 * s, opts["author"], 6.8, "lbl_instansi", max_w)
     page.line(px1, low["edition_sep"], px2, low["edition_sep"], 0.55, "garis_edisi")
-    page.text(cx, (o_bot + low["edition_sep"]) / 2.0, "%s  |  Hak cipta dilindungi UU" % opts["edition"], 5.9,
-              "lbl_hak_cipta", h="Center", v="Center")
+    _edition_row(page, ix, px2 - pad, (o_bot + low["edition_sep"]) / 2.0, opts["edition"])
     page.line(px1, o_bot, px2, o_bot, 0.7, "garis_instansi")
     px1, px2 = g["x_side"]
     ix, max_w = px1 + pad, px2 - px1 - 2.0 * pad
     f_top = low["footer"][1]
     page.line(px1, f_top, px2, f_top, 0.7, "garis_legenda")
     page.text(ix, f_top - 0.14 * s, "SUMBER DATA DAN RIWAYAT PETA:", 6.5, "lbl_sumber_hdr", True)
-    page.wrapped(ix, f_top - 0.48 * s, opts["source"], 6.1, "lbl_sumber_riwayat", max_w)
+    src = page.wrapped(ix, f_top - 0.48 * s, opts["source"], 6.1, "lbl_sumber_riwayat", max_w)
+    warning = None
+    if opts.get("credits"):
+        warning = _credits(page, ix, max_w, src, low["note_sep"], opts["credits"])
     page.line(px1, low["note_sep"], px2, low["note_sep"], 0.55, "garis_catatan")
     page.wrapped(ix, low["note_sep"] - 0.12 * s, opts["note"], 5.4, "lbl_catatan", max_w)
+    return warning
+
+
+def _credits(page, ix, max_w, src, note_sep, txt):
+    """Basemap credits below the source lines, same font and margin; shrunk only if they do not fit.
+
+    Pro measures dynamic text as resolved, so a one-line probe gives the credits' real length.
+    When they do not fit even at the smallest font, nothing is added (Pro then keeps drawing
+    them in the map frame) and a warning is returned.
+    """
+    s, size = page.s, 6.1
+    top, bot = src.elementPositionY - src.elementHeight, note_sep + 0.08 * s
+    name = "lbl_sumber_peta_dasar"
+    probe = page.text(ix, top, txt, size, name)
+    width = probe.elementWidth
+    page.lyt.deleteElement(probe)
+    # Line pitch of the source lines above: same font and size, so the same pitch.
+    line_h = src.elementHeight / (src.text.count("\n") + 1)
+    f = credits_font_factor(width, line_h, max_w, top - bot)
+    if not credits_lines_fit(width * f, line_h * f, max_w, top - bot):
+        return ("Basemap credits do not fit the SUMBER DATA box below the source text, even at %.1f pt: "
+                "they stay in the map frame. Shorten the source text to move them." % (page.pt(name, size) * f))
+    page.paragraph(ix, bot, ix + max_w, top, txt, size, name, f)
+    return None
 
 
 def _main_extent(arcpy, mf, main_map, opts):
@@ -516,6 +581,12 @@ def _main_extent(arcpy, mf, main_map, opts):
         return None
     return padded_extent(min(e.XMin for e in exts), min(e.YMin for e in exts),
                          max(e.XMax for e in exts), max(e.YMax for e in exts))
+
+
+def _has_service_layer(main_map):
+    """True when the map has a basemap or web layer, i.e. service layer credits to show."""
+    return any(x.isBasemapLayer or getattr(x, "isWebLayer", False)
+               for x in main_map.listLayers() if not x.isGroupLayer)
 
 
 def _probe_extent(arcpy, aprx, main_map, opts):
@@ -610,7 +681,7 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
         has_insets = bool(opts.get("inset_petunjuk") or opts.get("inset_layer"))
         opts["logo_box"] = logo_box(g, lower_sections(g, has_insets), float(opts["logo_width_cm"]), logo_px)
     lyt = _new_layout(aprx, "%s - %s" % (LAYOUT_PREFIX, main_map.name), *g["page"])
-    page = _Page(arcpy, aprx, lyt, g["s"])
+    page = _Page(arcpy, aprx, lyt, g["s"], paper)
     mf, ext, scale = _main_frame(arcpy, lyt, main_map, g, grid_mode, opts, warnings)
 
     page.box(*g["outer"], width=1.4, name="bingkai_luar")
@@ -619,13 +690,17 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
     if g["portrait"]:
         for i, x in enumerate((g["x_info"][1], g["x_legend"][1])):
             page.line(x, g["panel"][1], x, g["panel"][3], 0.7, "garis_kolom_%d" % (i + 1))
-    _header(page, g, opts.get("title") or "PETA TEMATIK WILAYAH", opts.get("sheet_number") or
-            opts.get("subtitle") or "", opts.get("region") or "")
+    sheet = (opts.get("sheet_number") or "").strip()
+    if not sheet:
+        warnings.append("No --sheet-number: the layout has no Nomor Lembar Peta (PerKaBIG 3/2016 "
+                        "Tabel D-1 no. 4), so `geokit qa --profile perkabig` reports it missing.")
+    _header(page, g, opts.get("title") or "PETA TEMATIK WILAYAH", sheet or opts.get("subtitle") or "",
+            opts.get("region") or "", "lbl_nomor_lembar" if sheet else "lbl_subjudul")
     _north_and_scale(page, g, mf, scale, north_style)
     made, any_inset = _insets(arcpy, page, g, mf, ext, sr, opts, warnings)
 
     low = lower_sections(g, any_inset)
-    _lower_texts(page, g, low, {
+    credits_note = _lower_texts(page, g, low, {
         "projection": projection_text(sr.name, getattr(getattr(sr, "GCS", None), "datumName", ""), grid_mode),
         "author": opts.get("author") or "Laboratorium SIG / Penyusun",
         "edition": opts.get("edition") or "Edisi 1 - Tahun 2026",
@@ -633,7 +708,10 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
         "note": opts.get("note") or DEFAULT_NOTE,
         "logo": opts.get("logo"),
         "logo_box": opts.get("logo_box"),
+        "credits": credits_text(lyt.name) if _has_service_layer(main_map) else None,
     })
+    if credits_note:
+        warnings.append(credits_note)
     px1, px2 = g["x_legend"]
     hidden = _legend(page, mf, px1 + g["pad"], low["legend"][0], px2 - g["pad"], low["legend"][1],
                      opts.get("hide_legend") or [])
