@@ -343,6 +343,11 @@ pub enum LiveCommand {
         /// Layer transparency percentage 0-100 (e.g. 30 to blend over hillshade/basemap)
         #[arg(long)]
         transparency: Option<u8>,
+        /// ArcGIS Pro: layer blend mode. multiply darkens by the layers below, so a coloured raster
+        /// over a hillshade keeps its legend colours on flat ground and shows relief on slopes;
+        /// normal resets it
+        #[arg(long, value_parser = ["normal", "multiply"])]
+        blend: Option<String>,
         /// Optional comma-separated ordered class names (e.g. "Sangat Rendah,Rendah,Sedang,Tinggi,Sangat Tinggi")
         #[arg(long)]
         classes: Option<String>,
@@ -679,6 +684,28 @@ fn check_sni_result(res: &Value, template: &str) -> Result<()> {
 }
 
 /// A bridge older than the Esri importer treats `--template esri` as a plain text update.
+/// `live style --blend` sets a CIM layer property: ArcGIS Pro only.
+fn check_blend_engine(ping: &Value) -> Result<()> {
+    let app = ping
+        .get("app")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown app");
+    if app != "ArcGIS Pro" {
+        bail!("--blend is ArcGIS Pro only; the running bridge is {app}.");
+    }
+    Ok(())
+}
+
+/// An older Pro bridge styles the layer but ignores --blend.
+fn check_blend_result(res: &Value) -> Result<()> {
+    if res.get("ok").and_then(Value::as_bool) == Some(true) && res.get("blend").is_none() {
+        bail!(
+            "The bridge styled the layer but did not set --blend: it is older than this GeoKit. Run `geokit live install-pro-bridge`, restart the bridge in ArcGIS Pro and rerun."
+        );
+    }
+    Ok(())
+}
+
 fn check_esri_result(res: &Value) -> Result<()> {
     if res.get("ok").and_then(Value::as_bool) == Some(true) && res.get("template").is_none() {
         bail!(
@@ -1702,6 +1729,7 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
             marker,
             hollow,
             transparency,
+            blend,
             classes,
             min,
             max,
@@ -1709,6 +1737,11 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
             port,
         } => {
             validate_raster_stretch_args(&mode, min, max, midpoint)?;
+            if blend.is_some() {
+                let ping =
+                    send_live_request_with_timeout(port, &json!({ "action": "ping" }), None)?;
+                check_blend_engine(&ping)?;
+            }
             super::live_carto::check_style_colors(
                 colors.as_deref(),
                 color.as_deref(),
@@ -1721,7 +1754,7 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                 classes_count,
             )?;
             let colors = brewer.unwrap_or_else(|| json!(colors));
-            send_live_request(
+            let res = send_live_request(
                 port,
                 &json!({
                     "action": "style_layer",
@@ -1741,12 +1774,17 @@ pub fn run(cmd: LiveCommand, map: Option<String>, layout: Option<String>) -> Res
                     "marker": marker,
                     "hollow": hollow,
                     "transparency": transparency.map(|t| t.min(100)),
+                    "blend": blend,
                     "classes": classes,
                     "min": min,
                     "max": max,
                     "midpoint": midpoint,
                 }),
-            )?
+            )?;
+            if blend.is_some() {
+                check_blend_result(&res)?;
+            }
+            res
         }
         LiveCommand::Order {
             layer,
@@ -1993,6 +2031,21 @@ mod tests {
         assert_eq!(code_fingerprint("a\r\nb\n"), "78ed6781f136a14e");
         assert_eq!(code_fingerprint("a\r\nb\n"), code_fingerprint("a\nb\n"));
         assert_eq!(code_fingerprint(""), "cbf29ce484222325");
+    }
+
+    #[test]
+    fn style_blend_needs_the_pro_bridge_and_a_current_one() {
+        assert!(check_blend_engine(&json!({ "app": "ArcGIS Pro" })).is_ok());
+        let e = check_blend_engine(&json!({ "app": "ArcMap" }))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("--blend") && e.contains("ArcMap"), "{e}");
+        // An older bridge styles the layer but ignores the blend mode.
+        let old = json!({ "ok": true, "engine": "ArcGIS Pro CIM", "layer": "x" });
+        let e = check_blend_result(&old).unwrap_err().to_string();
+        assert!(e.contains("install-pro-bridge"), "{e}");
+        assert!(check_blend_result(&json!({ "ok": true, "blend": "multiply" })).is_ok());
+        assert!(check_blend_result(&json!({ "ok": false, "error": "x" })).is_ok());
     }
 
     #[test]

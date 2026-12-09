@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **`live style --blend normal|multiply` (ArcGIS Pro)**: sets the layer's blend mode (CIM `blendingMode`). With `multiply` a coloured raster over a hillshade keeps its legend colours on flat ground and shows the relief on slopes, without the washed-out colours of `--transparency`; `normal` resets it. Also in the MCP `geokit_live` style action. ArcMap is refused, and a Pro bridge older than this GeoKit is reported instead of styling the layer without the blend mode.
 - **Map standard audit (`geokit qa --profile perkabig|figure`, PR-K3, ArcGIS Pro)**: audits one layout of an `.aprx` (`--project`, `--layout` when it has more than one). The project is opened read only and never saved; the layout is read from a scratch `.pagx` export. Each finding is FAIL (a number or rule of the source is broken), WARN (a recommendation, an adaptation, or a polygon that needs a label), INFO (not measurable, or no number in the source) or PASS, with its source; `--out` writes Markdown and/or JSON, and `--strict` fails the command on any FAIL.
   - `perkabig` (PerKaBIG 3/2016 Peta Desa):
     - scale 1:2.500, 1:5.000 or 1:10.000;

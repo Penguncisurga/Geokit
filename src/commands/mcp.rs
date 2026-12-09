@@ -753,6 +753,7 @@ fn tool_definitions() -> Value {
                     "marker": { "type": "string", "enum": ["circle", "square", "diamond", "cross", "x"], "description": "Marker shape for points" },
                     "hollow": { "type": "boolean", "description": "Hollow polygon fill (outline only)" },
                     "transparency": { "type": "integer", "description": "Transparency 0-100 (for style)" },
+                    "blend": { "type": "string", "enum": ["normal", "multiply"], "description": "ArcGIS Pro layer blend mode (for style): multiply shows a hillshade below through a coloured raster" },
                     "classes": { "type": "string", "description": "Optional comma-separated ordered class names (for style)" },
                     "min": { "type": "number", "description": "Minimum stretch value for continuous raster symbology (for style --mode stretch/raster)" },
                     "max": { "type": "number", "description": "Maximum stretch value for continuous raster symbology (for style --mode stretch/raster)" },
@@ -2556,6 +2557,9 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
             }
             if let Some(tr) = args.get("transparency").and_then(|v| v.as_u64()) {
                 cli_args.extend(["--transparency".into(), tr.to_string()]);
+            }
+            if let Some(bl) = str_arg(args, "blend") {
+                cli_args.extend(["--blend".into(), bl.into()]);
             }
             if let Some(cl) = str_arg(args, "classes") {
                 cli_args.extend(["--classes".into(), cl.into()]);
