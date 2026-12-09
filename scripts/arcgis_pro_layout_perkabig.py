@@ -35,6 +35,9 @@ STD_SCALES = _geo.STD_SCALES
 INSET_DIAGRAM = _geo.INSET_DIAGRAM
 INSET_PETUNJUK = _geo.INSET_PETUNJUK
 wrap_text = _geo.wrap_text
+credits_text = _geo.credits_text
+credits_font_factor = _geo.credits_font_factor
+credits_lines_fit = _geo.credits_lines_fit
 nice_grid_interval = _geo.nice_grid_interval
 nice_dms_interval = _geo.nice_dms_interval
 snap_scale = _geo.snap_scale
@@ -179,10 +182,7 @@ class _Page(object):
         """Printed size (pt) of text `name` whose A4 size is `a4_pt`."""
         return text_pt(name, a4_pt, self.paper) if self.paper else a4_pt * self.s
 
-    def text(self, x, y, txt, size, name, bold=False, h="Left", v="Top", color=(0, 0, 0)):
-        size = self.pt(name, size)
-        el = self.aprx.createTextElement(self.lyt, self.arcpy.Point(x, y), "POINT", txt, size,
-                                         name=name)
+    def _style_text(self, el, size, bold, h, v, color):
         d = el.getDefinition("V3")
         sym = d.graphic.symbol.symbol
         sym.fontFamilyName = "Arial"
@@ -191,6 +191,22 @@ class _Page(object):
         sym.height = size
         sym.symbol.symbolLayers[0].color.values = [color[0], color[1], color[2], 100]
         el.setDefinition(d)
+        return el
+
+    def paragraph(self, x1, y1, x2, y2, txt, size, name, factor=1.0):
+        """Top-left text that Pro wraps inside the box; for dynamic text, whose length is unknown.
+        `factor` shrinks the printed size of `name` (A4 size `size`)."""
+        pts = [(x1, y1), (x1, y2), (x2, y2), (x2, y1), (x1, y1)]
+        box = self.arcpy.Polygon(self.arcpy.Array([self.arcpy.Point(x, y) for x, y in pts]))
+        size = self.pt(name, size) * factor
+        el = self.aprx.createTextElement(self.lyt, box, "POLYGON", txt, size, name=name)
+        return self._style_text(el, size, False, "Left", "Top", (0, 0, 0))
+
+    def text(self, x, y, txt, size, name, bold=False, h="Left", v="Top", color=(0, 0, 0)):
+        size = self.pt(name, size)
+        el = self.aprx.createTextElement(self.lyt, self.arcpy.Point(x, y), "POINT", txt, size,
+                                         name=name)
+        self._style_text(el, size, bold, h, v, color)
         # A point text is placed by its element anchor (bottom-left by default): anchor it
         # where its alignment says, then put that anchor on (x, y).
         el.setAnchor(_ANCHORS[(v, h)])
@@ -519,9 +535,36 @@ def _lower_texts(page, g, low, opts):
     f_top = low["footer"][1]
     page.line(px1, f_top, px2, f_top, 0.7, "garis_legenda")
     page.text(ix, f_top - 0.14 * s, "SUMBER DATA DAN RIWAYAT PETA:", 6.5, "lbl_sumber_hdr", True)
-    page.wrapped(ix, f_top - 0.48 * s, opts["source"], 6.1, "lbl_sumber_riwayat", max_w)
+    src = page.wrapped(ix, f_top - 0.48 * s, opts["source"], 6.1, "lbl_sumber_riwayat", max_w)
+    warning = None
+    if opts.get("credits"):
+        warning = _credits(page, ix, max_w, src, low["note_sep"], opts["credits"])
     page.line(px1, low["note_sep"], px2, low["note_sep"], 0.55, "garis_catatan")
     page.wrapped(ix, low["note_sep"] - 0.12 * s, opts["note"], 5.4, "lbl_catatan", max_w)
+    return warning
+
+
+def _credits(page, ix, max_w, src, note_sep, txt):
+    """Basemap credits below the source lines, same font and margin; shrunk only if they do not fit.
+
+    Pro measures dynamic text as resolved, so a one-line probe gives the credits' real length.
+    When they do not fit even at the smallest font, nothing is added (Pro then keeps drawing
+    them in the map frame) and a warning is returned.
+    """
+    s, size = page.s, 6.1
+    top, bot = src.elementPositionY - src.elementHeight, note_sep + 0.08 * s
+    name = "lbl_sumber_peta_dasar"
+    probe = page.text(ix, top, txt, size, name)
+    width = probe.elementWidth
+    page.lyt.deleteElement(probe)
+    # Line pitch of the source lines above: same font and size, so the same pitch.
+    line_h = src.elementHeight / (src.text.count("\n") + 1)
+    f = credits_font_factor(width, line_h, max_w, top - bot)
+    if not credits_lines_fit(width * f, line_h * f, max_w, top - bot):
+        return ("Basemap credits do not fit the SUMBER DATA box below the source text, even at %.1f pt: "
+                "they stay in the map frame. Shorten the source text to move them." % (page.pt(name, size) * f))
+    page.paragraph(ix, bot, ix + max_w, top, txt, size, name, f)
+    return None
 
 
 def _main_extent(arcpy, mf, main_map, opts):
@@ -538,6 +581,12 @@ def _main_extent(arcpy, mf, main_map, opts):
         return None
     return padded_extent(min(e.XMin for e in exts), min(e.YMin for e in exts),
                          max(e.XMax for e in exts), max(e.YMax for e in exts))
+
+
+def _has_service_layer(main_map):
+    """True when the map has a basemap or web layer, i.e. service layer credits to show."""
+    return any(x.isBasemapLayer or getattr(x, "isWebLayer", False)
+               for x in main_map.listLayers() if not x.isGroupLayer)
 
 
 def _probe_extent(arcpy, aprx, main_map, opts):
@@ -651,7 +700,7 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
     made, any_inset = _insets(arcpy, page, g, mf, ext, sr, opts, warnings)
 
     low = lower_sections(g, any_inset)
-    _lower_texts(page, g, low, {
+    credits_note = _lower_texts(page, g, low, {
         "projection": projection_text(sr.name, getattr(getattr(sr, "GCS", None), "datumName", ""), grid_mode),
         "author": opts.get("author") or "Laboratorium SIG / Penyusun",
         "edition": opts.get("edition") or "Edisi 1 - Tahun 2026",
@@ -659,7 +708,10 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
         "note": opts.get("note") or DEFAULT_NOTE,
         "logo": opts.get("logo"),
         "logo_box": opts.get("logo_box"),
+        "credits": credits_text(lyt.name) if _has_service_layer(main_map) else None,
     })
+    if credits_note:
+        warnings.append(credits_note)
     px1, px2 = g["x_legend"]
     hidden = _legend(page, mf, px1 + g["pad"], low["legend"][0], px2 - g["pad"], low["legend"][1],
                      opts.get("hide_legend") or [])

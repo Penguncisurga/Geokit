@@ -36,10 +36,43 @@ D1_TEXT_PT = {
     "lbl_hak_cipta": (6.0, 9.0),
     "lbl_sumber_hdr": (9.0, 18.0),
     "lbl_sumber_riwayat": (9.0, 18.0),
+    "lbl_sumber_peta_dasar": (9.0, 18.0),
     "lbl_catatan": (9.0, 18.0),
 }
 INSET_DIAGRAM = "GeoKit - Diagram Lokasi"
 INSET_PETUNJUK = "GeoKit - Petunjuk Letak Peta"
+
+
+def credits_text(layout_name):
+    """SUMBER DATA line with Pro's service layer credits for `layout_name` (layout dynamic text).
+
+    With this element on the layout Pro stops drawing the credits inside the map frame.
+    """
+    name = (str(layout_name).replace("&", "&amp;").replace('"', "&quot;")
+            .replace("<", "&lt;").replace(">", "&gt;"))
+    return 'Peta dasar: <dyn type="layout" name="%s" property="serviceLayerCredits"/>' % name
+
+
+CREDITS_WRAP_SLACK = 1.1  # word wrap leaves part of each line empty
+CREDITS_MIN_FACTOR = 0.6
+CREDITS_FACTOR_STEP = 0.05
+
+
+def credits_lines_fit(width, line_h, max_w, room):
+    """True when a one-line text `width` long, wrapped into `max_w`, fits `room` high."""
+    lines = 1.0 if width <= max_w else -(-width * CREDITS_WRAP_SLACK // max_w)
+    return lines * line_h <= room
+
+
+def credits_font_factor(width, line_h, max_w, room):
+    """Largest font factor (1.0 down to 0.6) at which the wrapped credits fit the box.
+
+    `width` and `line_h` are the one-line size at full font; both scale with the factor.
+    """
+    f = 1.0
+    while f > CREDITS_MIN_FACTOR + 1e-9 and not credits_lines_fit(width * f, line_h * f, max_w, room):
+        f = round(f - CREDITS_FACTOR_STEP, 2)
+    return max(f, CREDITS_MIN_FACTOR)
 
 
 def wrap_text(text, max_chars=26):

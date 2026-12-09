@@ -289,6 +289,24 @@ fn perkabig_text_sizes_and_accuracy() {
 }
 
 #[test]
+fn perkabig_basemap_credits_line_is_a_source_text() {
+    // The "Peta dasar:" credits line belongs to no. 14 Sumber Data: it takes that Tabel D-1 size.
+    let mut v = perkabig_facts();
+    let credits = json!({"where": "text element lbl_sumber_peta_dasar", "role": "element", "size_pt": 7.6,
+        "color": rgb(0.0), "element": "lbl_sumber_peta_dasar", "text": "Peta dasar: Esri",
+        "background": null, "anchor_mm": [700.0, 480.0]});
+    v["texts"].as_array_mut().unwrap().push(credits);
+    let c = run("perkabig", None, v, None);
+    assert!(
+        statuses(&c, Status::Fail)
+            .iter()
+            .any(|m| m.contains("(lbl_sumber_peta_dasar) 7.6 pt (Tabel D-1: 9 pt)")),
+        "{:?}",
+        statuses(&c, Status::Fail)
+    );
+}
+
+#[test]
 fn contrast_ratio() {
     let c = |v: f64| Color {
         model: "RGB".into(),

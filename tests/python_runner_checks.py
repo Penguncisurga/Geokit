@@ -2198,6 +2198,22 @@ def check_pro_perkabig_layout_pure_helpers():
     lay = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(lay)
 
+    # Basemap credits go in the SUMBER DATA panel as Pro's layout dynamic text (the mapFrame
+    # tag does not resolve); the layout name is an XML attribute, so it is escaped.
+    assert lay.credits_text("GeoKit PerKaBIG - Demo") == (
+        'Peta dasar: <dyn type="layout" name="GeoKit PerKaBIG - Demo" property="serviceLayerCredits"/>')
+    assert 'name="A &amp; B &quot;x&quot; &lt;y&gt;"' in lay.credits_text('A & B "x" <y>')
+    # Credits one line long (5 cm, 0.25 cm per line) fit a 8 cm x 0.6 cm box at full size;
+    # 30 cm of credits (4-5 lines) do not, so the font shrinks until the wrapped lines fit.
+    assert lay.credits_font_factor(5.0, 0.25, 8.0, 0.6) == 1.0
+    # A single line that fits the width needs no wrap slack: no shrink for one line of room.
+    assert lay.credits_font_factor(7.9, 0.25, 8.0, 0.27) == 1.0
+    f = lay.credits_font_factor(30.0, 0.25, 8.0, 0.6)
+    assert 0.6 <= f < 1.0
+    assert -(-30.0 * f * 1.1 // 8.0) * 0.25 * f <= 0.6
+    # Room for less than one line at the smallest factor: give the smallest, caller warns.
+    assert lay.credits_font_factor(30.0, 0.25, 8.0, 0.05) == 0.6
+
     # Same A3 geometry as the ArcMap generator: 8 cm panel at s=1.414 on the right.
     g = lay.page_geometry("a3", "utm")
     assert g["page"] == (42.0, 29.7)
@@ -2308,6 +2324,9 @@ def check_pro_perkabig_layout_pure_helpers():
     assert lay.text_pt("lbl_hak_cipta", 5.9, "a0") == 9.0 and lay.text_pt("skala_batang", 10.0, "a1") == 7.0
     # A4-A2: A4 size times the paper factor, capped at the A1 size.
     assert lay.text_pt("skala_angka", 9.6, "a4") == 9.6
+    # The basemap credits line is part of no. 14 Sumber Data, so it sizes like the source lines.
+    assert lay.text_pt("lbl_sumber_peta_dasar", 6.1, "a1") == lay.text_pt("lbl_sumber_riwayat", 6.1, "a1") == 9.0
+    assert lay.text_pt("lbl_sumber_peta_dasar", 6.1, "a0") == 18.0
     assert abs(lay.text_pt("lbl_nama_wilayah", 12.6, "a3") - 12.6 * 1.414) < 1e-9
     assert lay.text_pt("skala_angka", 9.6, "a3") == 13.0 and lay.text_pt("lbl_proyeksi", 7.2, "a4") == 7.0
     # Texts outside Tabel D-1 keep the paper factor everywhere.
