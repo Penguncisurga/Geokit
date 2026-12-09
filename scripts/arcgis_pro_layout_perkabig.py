@@ -40,6 +40,7 @@ nice_dms_interval = _geo.nice_dms_interval
 snap_scale = _geo.snap_scale
 select_scalebar_division = _geo.select_scalebar_division
 scalebar_label_frequency = _geo.scalebar_label_frequency
+scalebar_midpoint_crowded = _geo.scalebar_midpoint_crowded
 scale_text = _geo.scale_text
 is_utm = _geo.is_utm
 projection_text = _geo.projection_text
@@ -247,7 +248,7 @@ def _north_arrow_big(page, cx, y_bot, y_top):
 
 def _scale_bar(page, mf, scale, x1, x2, y_bot, y_top):
     arcpy, s = page.arcpy, page.s
-    use_m, div, _bar = select_scalebar_division(scale, x2 - x1)
+    use_m, div, bar_cm = select_scalebar_division(scale, x2 - x1)
     style = page.aprx.listStyleItems("ArcGIS 2D", "SCALE_BAR", "Alternating Scale Bar 1 Metric")[0]
     sb = page.lyt.createMapSurroundElement(arcpy.Point(x1, y_bot + 0.24 * s), "SCALE_BAR", mf, style,
                                            "skala_batang")
@@ -262,6 +263,9 @@ def _scale_bar(page, mf, scale, x1, x2, y_bot, y_top):
         if ref is not None and ref.symbol is not None:
             scale_props(ref.symbol, ("height",), s)
     freq = scalebar_label_frequency(x2 - x1, s)
+    label = d.labelSymbol.symbol if d.labelSymbol is not None else None
+    if not freq and label is not None and scalebar_midpoint_crowded(bar_cm, div, label.height):
+        freq = "Divisions"
     if freq:
         d.labelFrequency = getattr(arcpy.cim.CIMEnum.ScaleBarFrequency, freq)
     sb.setDefinition(d)

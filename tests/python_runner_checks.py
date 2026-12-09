@@ -2247,6 +2247,12 @@ def check_pro_perkabig_layout_pure_helpers():
     land = lay.page_geometry("a0", "utm")
     assert lay.scalebar_label_frequency((land["x_info"][1] - land["x_info"][0]) - 2.0 * land["s"],
                                         land["s"]) is None
+    # Midpoint label crowding, measured in Pro: A0 1:5.000 (48 pt, 250 m, 10 cm bar) had "125" on
+    # "250"; A3 1:2.500 (17 pt, 50 m, 4 cm) and A1 1:5.000 (33.9 pt, 250 m, 10 cm) read clearly.
+    assert lay.scalebar_midpoint_crowded(10.0, 250.0, 48.0)
+    assert not lay.scalebar_midpoint_crowded(4.0, 50.0, 17.0)
+    assert not lay.scalebar_midpoint_crowded(10.0, 250.0, 33.9)
+    assert not lay.scalebar_midpoint_crowded(0.0, 250.0, 48.0) and not lay.scalebar_midpoint_crowded(10.0, 250.0, None)
     assert lay.lower_sections(land, False)["footer"] == lay.lower_sections(land, True)["footer"]
     head_bot = g["header"][0]
     assert g["insets"][1] == g["north_scale"][0] < head_bot < py2
