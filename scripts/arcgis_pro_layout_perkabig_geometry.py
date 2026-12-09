@@ -105,6 +105,24 @@ def scalebar_label_frequency(slot_cm, s):
     return "Divisions" if slot_cm < 5.0 * s else None
 
 
+DIGIT_WIDTH_EM = 0.556  # Arial digits are 556/1000 em wide
+LABEL_AIR_CHARS = 0.5  # free space wanted between two neighbouring labels
+PT_TO_CM = 2.54 / 72.0
+
+
+def scalebar_midpoint_crowded(bar_cm, division, label_pt):
+    """True when the first-midpoint label (division/2) would touch the division label next to it.
+
+    The two labels stand a quarter of the 2-division bar apart; each takes half its width on that
+    side, plus half a character of air. Large papers scale the label text faster than the bar grows
+    (A0 at 1:2.500: "125" ran into "250")."""
+    if not bar_cm or not label_pt:
+        return False
+    char_cm = DIGIT_WIDTH_EM * label_pt * PT_TO_CM
+    chars = len("%g" % (division / 2.0)) + len("%g" % division)
+    return bar_cm / 4.0 < (chars / 2.0 + LABEL_AIR_CHARS) * char_cm
+
+
 def scale_text(scale):
     return "SKALA 1 : %s" % "{:,}".format(int(round(scale))).replace(",", ".") if scale else "SKALA 1 : -"
 
