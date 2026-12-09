@@ -103,6 +103,17 @@ def snap_scale(scale):
     return next((s for s in STD_SCALES if s >= scale), STD_SCALES[-1])
 
 
+def scale_snap_warning(fitted):
+    """Warning when the scale that fits the map lies outside STD_SCALES, so snap_scale changes the view; else None."""
+    if fitted < STD_SCALES[0]:
+        return ("The map fits the frame at 1:%d, larger than the largest standard scale 1:%d: it is shown at "
+                "1:%d and fills only part of the frame." % (round(fitted), STD_SCALES[0], STD_SCALES[0]))
+    if fitted > STD_SCALES[-1]:
+        return ("The map needs 1:%d to fit the frame, smaller than the smallest standard scale 1:%d: it is "
+                "shown at 1:%d and cropped." % (round(fitted), STD_SCALES[-1], STD_SCALES[-1]))
+    return None
+
+
 def select_scalebar_division(scale, slot_cm):
     """(use_metres, division, bar_cm): a round division whose 2-division bar fills ~54% of the slot."""
     if not scale or scale <= 0:
@@ -130,6 +141,24 @@ def scalebar_label_frequency(slot_cm, s):
     (the portrait info column): the midpoint label would run into its neighbours. None keeps the
     style's own frequency."""
     return "Divisions" if slot_cm < 5.0 * s else None
+
+
+DIGIT_WIDTH_EM = 0.556  # Arial digits are 556/1000 em wide
+LABEL_AIR_CHARS = 0.5  # free space wanted between two neighbouring labels
+PT_TO_CM = 2.54 / 72.0
+
+
+def scalebar_midpoint_crowded(bar_cm, division, label_pt):
+    """True when the first-midpoint label (division/2) would touch the division label next to it.
+
+    The two labels stand a quarter of the 2-division bar apart; each takes half its width on that
+    side, plus half a character of air. Large papers scale the label text faster than the bar grows
+    (A0 at 1:2.500: "125" ran into "250")."""
+    if not bar_cm or not label_pt:
+        return False
+    char_cm = DIGIT_WIDTH_EM * label_pt * PT_TO_CM
+    chars = len("%g" % (division / 2.0)) + len("%g" % division)
+    return bar_cm / 4.0 < (chars / 2.0 + LABEL_AIR_CHARS) * char_cm
 
 
 def scale_text(scale):

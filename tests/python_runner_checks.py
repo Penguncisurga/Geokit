@@ -2247,6 +2247,12 @@ def check_pro_perkabig_layout_pure_helpers():
     land = lay.page_geometry("a0", "utm")
     assert lay.scalebar_label_frequency((land["x_info"][1] - land["x_info"][0]) - 2.0 * land["s"],
                                         land["s"]) is None
+    # Midpoint label crowding, measured in Pro: A0 1:5.000 (48 pt, 250 m, 10 cm bar) had "125" on
+    # "250"; A3 1:2.500 (17 pt, 50 m, 4 cm) and A1 1:5.000 (33.9 pt, 250 m, 10 cm) read clearly.
+    assert lay.scalebar_midpoint_crowded(10.0, 250.0, 48.0)
+    assert not lay.scalebar_midpoint_crowded(4.0, 50.0, 17.0)
+    assert not lay.scalebar_midpoint_crowded(10.0, 250.0, 33.9)
+    assert not lay.scalebar_midpoint_crowded(0.0, 250.0, 48.0) and not lay.scalebar_midpoint_crowded(10.0, 250.0, None)
     assert lay.lower_sections(land, False)["footer"] == lay.lower_sections(land, True)["footer"]
     head_bot = g["header"][0]
     assert g["insets"][1] == g["north_scale"][0] < head_bot < py2
@@ -3019,6 +3025,71 @@ def check_k3_qa_standard_helpers():
     print("[OK] K3: qa --profile runner reads strokes, colours, legend texts and layer visibility from CIM")
 
 
+def check_live_bridge_gaps():
+    """Digitising session 2026-12: empty .lyrx, CURRENT script tools, map CRS, scale snap warning."""
+    import importlib.util
+    import types
+
+    class _SR:
+        def __init__(self, code):
+            if code not in (32748, 3857):
+                raise RuntimeError("ERROR 999999")
+            self.factoryCode = code
+            self.name = {32748: "WGS_1984_UTM_Zone_48S", 3857: "WGS_1984_Web_Mercator_Auxiliary_Sphere"}[code]
+
+    fake_map = types.SimpleNamespace(name="Map4", spatialReference=_SR(3857), listLayers=lambda: [],
+                                     addLayer=lambda lf, pos: [])
+    made = []
+    fake_aprx = types.SimpleNamespace(activeMap=fake_map, listMaps=lambda *a: [fake_map], listLayouts=lambda *a: [],
+                                      createMap=lambda n, t: made.append(types.SimpleNamespace(
+                                          name=n, spatialReference=_SR(3857))) or made[-1])
+    stub = types.ModuleType("arcpy")
+    stub.mp = types.SimpleNamespace(ArcGISProject=lambda _s: fake_aprx, LayerFile=lambda p: p)
+    stub.SpatialReference = _SR
+    old = sys.modules.get("arcpy")
+    sys.modules["arcpy"] = stub
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "gk_pro_bridge_gaps", os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"))
+        br = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(br)
+        # an empty .lyrx used to fail with an empty error (IndexError from [0])
+        r = br._handle_request({"action": "add_layer", "path": "C:/x/kosong.lyrx"})
+        assert not r["ok"] and "holds no usable layer" in r["error"], r
+        # ... and Pro itself raises with an empty message for a 0-byte file
+        def _raise_empty(*_a):
+            raise OSError()
+        fake_map.addLayer = _raise_empty
+        r = br._handle_request({"action": "add_layer", "path": "C:/x/kosong.lyrx"})
+        assert not r["ok"] and "holds no usable layer" in r["error"] and r["error"].endswith("OSError"), r
+        # map CRS on an existing map, and an unknown WKID refused before anything changes
+        r = br._handle_request({"action": "set_map_crs", "crs": 32748})
+        assert r["ok"] and r["wkid"] == 32748 and r["previous"].endswith("Sphere"), r
+        r = br._handle_request({"action": "set_map_crs", "crs": 99999})
+        assert not r["ok"] and "99999" in r["error"] and fake_map.spatialReference.factoryCode == 32748, r
+        r = br._handle_request({"action": "create_map", "name": "Baru", "crs": 99999})
+        assert not r["ok"] and not made, r
+        r = br._handle_request({"action": "create_map", "name": "Baru", "crs": 32748})
+        assert r["ok"] and r["crs"] == "WGS_1984_UTM_Zone_48S", r
+        # a script tool that opens ArcGISProject("CURRENT") gets a hint; other failures do not
+        assert "Geoprocessing pane" in br._current_project_hint("Traceback ... OSError: CURRENT")
+        assert br._current_project_hint("ERROR 000732: Input does not exist") == ""
+        assert br._current_project_hint("CURRENT_DATE is not a field") == ""
+    finally:
+        if old is None:
+            sys.modules.pop("arcpy", None)
+        else:
+            sys.modules["arcpy"] = old
+
+    spec = importlib.util.spec_from_file_location(
+        "gk_pk_geo_gaps", os.path.join(ROOT, "scripts", "arcgis_pro_layout_perkabig_geometry.py"))
+    geo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(geo)
+    assert "1:1200" in geo.scale_snap_warning(1200) and "1:2500" in geo.scale_snap_warning(1200)
+    assert geo.scale_snap_warning(2500) is None and geo.scale_snap_warning(42000) is None
+    assert "cropped" in geo.scale_snap_warning(1500000)
+
+
 if __name__ == "__main__":
     check_syntax()
     check_handlers_parity()
@@ -3062,4 +3133,5 @@ if __name__ == "__main__":
     check_k1_cartography()
     check_k2_figure_helpers()
     check_k3_qa_standard_helpers()
+    check_live_bridge_gaps()
     print("ALL PYTHON & GOLDEN CHECKS PASSED!")

@@ -38,8 +38,10 @@ wrap_text = _geo.wrap_text
 nice_grid_interval = _geo.nice_grid_interval
 nice_dms_interval = _geo.nice_dms_interval
 snap_scale = _geo.snap_scale
+scale_snap_warning = _geo.scale_snap_warning
 select_scalebar_division = _geo.select_scalebar_division
 scalebar_label_frequency = _geo.scalebar_label_frequency
+scalebar_midpoint_crowded = _geo.scalebar_midpoint_crowded
 scale_text = _geo.scale_text
 is_utm = _geo.is_utm
 projection_text = _geo.projection_text
@@ -256,7 +258,7 @@ def _north_arrow_big(page, cx, y_bot, y_top):
 
 def _scale_bar(page, mf, scale, x1, x2, y_bot, y_top):
     arcpy, s = page.arcpy, page.s
-    use_m, div, _bar = select_scalebar_division(scale, x2 - x1)
+    use_m, div, bar_cm = select_scalebar_division(scale, x2 - x1)
     style = page.aprx.listStyleItems("ArcGIS 2D", "SCALE_BAR", "Alternating Scale Bar 1 Metric")[0]
     sb = page.lyt.createMapSurroundElement(arcpy.Point(x1, y_bot + 0.24 * s), "SCALE_BAR", mf, style,
                                            "skala_batang")
@@ -271,6 +273,9 @@ def _scale_bar(page, mf, scale, x1, x2, y_bot, y_top):
         if ref is not None and ref.symbol is not None:
             ref.symbol.height = page.pt("skala_batang", ref.symbol.height)
     freq = scalebar_label_frequency(x2 - x1, s)
+    label = d.labelSymbol.symbol if d.labelSymbol is not None else None
+    if not freq and label is not None and scalebar_midpoint_crowded(bar_cm, div, label.height):
+        freq = "Divisions"
     if freq:
         d.labelFrequency = getattr(arcpy.cim.CIMEnum.ScaleBarFrequency, freq)
     sb.setDefinition(d)
@@ -552,7 +557,7 @@ def _new_layout(aprx, name, pw, ph):
     return aprx.createLayout(pw, ph, "CENTIMETER", name)
 
 
-def _main_frame(arcpy, lyt, main_map, g, grid_mode, opts):
+def _main_frame(arcpy, lyt, main_map, g, grid_mode, opts, warnings):
     """Main map frame at a snapped standard scale, with its grid(s). Returns (frame, extent, scale)."""
     mx1, my1, mx2, my2 = g["map"]
     mf = lyt.createMapFrame(arcpy.Extent(mx1, my1, mx2, my2), main_map, MAIN_FRAME)
@@ -560,6 +565,9 @@ def _main_frame(arcpy, lyt, main_map, g, grid_mode, opts):
     if ext:
         ext = fit_extent_to_frame(ext, mx2 - mx1, my2 - my1)
         mf.camera.setExtent(arcpy.Extent(*ext))
+    snap_note = scale_snap_warning(mf.camera.scale)
+    if snap_note:
+        warnings.append(snap_note)
     mf.camera.scale = snap_scale(mf.camera.scale)
     cur = mf.camera.getExtent()
     scale = mf.camera.scale
@@ -625,7 +633,7 @@ def build_perkabig_layout(arcpy, aprx, main_map, opts):
         opts["logo_box"] = logo_box(g, lower_sections(g, has_insets), float(opts["logo_width_cm"]), logo_px)
     lyt = _new_layout(aprx, "%s - %s" % (LAYOUT_PREFIX, main_map.name), *g["page"])
     page = _Page(arcpy, aprx, lyt, g["s"], paper)
-    mf, ext, scale = _main_frame(arcpy, lyt, main_map, g, grid_mode, opts)
+    mf, ext, scale = _main_frame(arcpy, lyt, main_map, g, grid_mode, opts, warnings)
 
     page.box(*g["outer"], width=1.4, name="bingkai_luar")
     page.box(*g["neat"], width=0.7, name="bingkai_muka_peta")
