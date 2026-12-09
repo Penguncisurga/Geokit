@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Basemap credits in the PerKaBIG SUMBER DATA panel (`live layout --template perkabig`, ArcGIS Pro)**: when the map has a basemap or web layer, the layout gets a "Peta dasar:" line with Pro's Service Layer Credits dynamic text, right below the source lines in the same font, size and margin, so Pro no longer draws the credits over the map. Long credits shrink to fit (down to 60 %); if they still do not fit below a long source text, they stay in the map frame and the result carries a warning.
 - **Map standard audit (`geokit qa --profile perkabig|figure`, PR-K3, ArcGIS Pro)**: audits one layout of an `.aprx` (`--project`, `--layout` when it has more than one). The project is opened read only and never saved; the layout is read from a scratch `.pagx` export. Each finding is FAIL (a number or rule of the source is broken), WARN (a recommendation, an adaptation, or a polygon that needs a label), INFO (not measurable, or no number in the source) or PASS, with its source; `--out` writes Markdown and/or JSON, and `--strict` fails the command on any FAIL.
   - `perkabig` (PerKaBIG 3/2016 Peta Desa):
     - scale 1:2.500, 1:5.000 or 1:10.000;

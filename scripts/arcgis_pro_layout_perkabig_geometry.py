@@ -18,8 +18,61 @@ PAPER_SPECS = {
 # are GeoKit's own steps for maps outside the regulation.
 STD_SCALES = [2500, 5000, 10000, 25000, 50000, 75000, 100000, 125000, 150000, 200000, 250000,
               300000, 350000, 400000, 500000, 750000, 1000000]
+# PerKaBIG 3/2016 Lampiran D Tabel D-1 text sizes (pt) as (A1, A0), by GeoKit element name; the
+# same numbers `geokit qa --profile perkabig` checks (src/commands/qa_profiles.rs, D1_SIZES and
+# D1_SCALEBAR). The title is a range (14-18 / 32-36): GeoKit takes the top of it.
+D1_TEXT_PT = {
+    "lbl_judul": (18.0, 36.0),
+    "skala_angka": (13.0, 26.0),
+    "skala_batang": (7.0, 14.0),
+    "lbl_nomor_lembar": (13.0, 26.0),
+    "lbl_nama_wilayah": (25.0, 50.0),
+    "arah_utara_u": (10.0, 18.0),
+    "lbl_edisi": (8.0, 16.0),
+    "lbl_proyeksi": (7.0, 14.0),
+    "lbl_proyeksi_nilai": (7.0, 14.0),
+    "lbl_instansi_hdr": (6.0, 12.0),
+    "lbl_instansi": (6.0, 12.0),
+    "lbl_hak_cipta": (6.0, 9.0),
+    "lbl_sumber_hdr": (9.0, 18.0),
+    "lbl_sumber_riwayat": (9.0, 18.0),
+    "lbl_sumber_peta_dasar": (9.0, 18.0),
+    "lbl_catatan": (9.0, 18.0),
+}
 INSET_DIAGRAM = "GeoKit - Diagram Lokasi"
 INSET_PETUNJUK = "GeoKit - Petunjuk Letak Peta"
+
+
+def credits_text(layout_name):
+    """SUMBER DATA line with Pro's service layer credits for `layout_name` (layout dynamic text).
+
+    With this element on the layout Pro stops drawing the credits inside the map frame.
+    """
+    name = (str(layout_name).replace("&", "&amp;").replace('"', "&quot;")
+            .replace("<", "&lt;").replace(">", "&gt;"))
+    return 'Peta dasar: <dyn type="layout" name="%s" property="serviceLayerCredits"/>' % name
+
+
+CREDITS_WRAP_SLACK = 1.1  # word wrap leaves part of each line empty
+CREDITS_MIN_FACTOR = 0.6
+CREDITS_FACTOR_STEP = 0.05
+
+
+def credits_lines_fit(width, line_h, max_w, room):
+    """True when a one-line text `width` long, wrapped into `max_w`, fits `room` high."""
+    lines = 1.0 if width <= max_w else -(-width * CREDITS_WRAP_SLACK // max_w)
+    return lines * line_h <= room
+
+
+def credits_font_factor(width, line_h, max_w, room):
+    """Largest font factor (1.0 down to 0.6) at which the wrapped credits fit the box.
+
+    `width` and `line_h` are the one-line size at full font; both scale with the factor.
+    """
+    f = 1.0
+    while f > CREDITS_MIN_FACTOR + 1e-9 and not credits_lines_fit(width * f, line_h * f, max_w, room):
+        f = round(f - CREDITS_FACTOR_STEP, 2)
+    return max(f, CREDITS_MIN_FACTOR)
 
 
 def wrap_text(text, max_chars=26):
@@ -37,6 +90,24 @@ def wrap_text(text, max_chars=26):
                 cur = w
         out.append(cur)
     return "\n".join(out).strip("\n")
+
+
+def text_pt(name, a4_pt, paper):
+    """Printed size (pt) of the text element `name`, whose A4 size is `a4_pt`.
+
+    A1 and A0 take the Tabel D-1 size. A4, A3 and A2 are GeoKit adaptations: the A4 size times the
+    paper factor, but no larger than the A1 size (owner decision D1, 2026-12-09). A text that
+    Tabel D-1 does not list (subtitle, legend, inset titles) keeps the paper factor on every paper."""
+    key = (paper or "a4").lower()
+    factor = PAPER_SPECS[key][2]
+    d1 = D1_TEXT_PT.get(name)
+    if d1 is None:
+        return a4_pt * factor
+    if key == "a1":
+        return d1[0]
+    if key == "a0":
+        return d1[1]
+    return min(a4_pt * factor, d1[0])
 
 
 def nice_grid_interval(scale):
