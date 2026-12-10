@@ -235,17 +235,13 @@ def _build_raster_stretch_ramp(stops, min_val, max_val, midpoint=None):
     return pairs, ([left_w] * mid_idx) + ([right_w] * mid_idx)
 
 
-# `live style --blend`: GeoKit name -> CIM blendingMode ("Alpha" is Pro's normal mode).
-BLEND_MODES = {"normal": "Alpha", "multiply": "Multiply"}
-
-
-def _apply_blend(lyr, blend):
-    """Set the layer's blend mode; multiply lets the layers below (e.g. a hillshade) show through."""
-    if blend is None:
-        return
-    cim = lyr.getDefinition("V3")
-    cim.blendingMode = BLEND_MODES[blend]
-    lyr.setDefinition(cim)
+def _stretch_classes(min_val, max_val, midpoint=None):
+    """(value, legend label) of a stretch's three legend classes: min, midpoint (or unlabelled middle), max."""
+    def label(v):
+        return ("%.6f" % v).rstrip("0").rstrip(".")
+    lo, hi = float(min_val), float(max_val)
+    mid = (float(midpoint), label(float(midpoint))) if midpoint is not None else ((lo + hi) / 2.0, "")
+    return [(lo, label(lo)), mid, (hi, label(hi))]
 
 
 def _apply_raster_stretch_cim(lyr, stops, min_val, max_val, midpoint=None):
@@ -285,7 +281,21 @@ def _apply_raster_stretch_cim(lyr, stops, min_val, max_val, midpoint=None):
     col.useCustomStretchMinMax = True
     col.customStretchMin = float(min_val)
     col.customStretchMax = float(max_val)
-    col.statsType = "Dataset"
+    # Pro draws a MinimumMaximum stretch from stretchStats (by default the dataset's own min/max)
+    # and ignores customStretchMin/Max, so the requested bounds go into the statistics as well.
+    stats = getattr(col, "stretchStats", None)
+    if stats is None:
+        stats = arcpy.cim.CreateCIMObjectFromClassName("StatsHistogram", "V3")
+        col.stretchStats = stats
+    stats.min, stats.max = float(min_val), float(max_val)
+    col.statsType = "GlobalStats"
+    # Legend labels: otherwise Pro keeps the dataset min/max it computed.
+    classes = []
+    for value, text in _stretch_classes(min_val, max_val, midpoint):
+        sc = arcpy.cim.CreateCIMObjectFromClassName("CIMRasterStretchClass", "V3")
+        sc.value, sc.label = value, text
+        classes.append(sc)
+    col.stretchClasses = classes
     lyr.setDefinition(cim)
     return weights
 
