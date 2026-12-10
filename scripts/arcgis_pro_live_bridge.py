@@ -1325,6 +1325,9 @@ def _handle_request(req):
         color_hex = req.get("color")
         transparency = req.get("transparency")
         hollow = bool(req.get("hollow", False)) or preset == "boundary"
+        blend = req.get("blend")
+        if blend is not None and blend not in BLEND_MODES:
+            return {"ok": False, "error": f"--blend {blend}: use normal or multiply."}
 
         if lyr.isFeatureLayer and mode == "stretch":
             return {"ok": False, "error": "--mode stretch is only supported for raster layers."}
@@ -1411,6 +1414,7 @@ def _handle_request(req):
                     return {"ok": False, "error": str(exc)}
                 if transparency is not None:
                     lyr.transparency = int(transparency)
+                _apply_blend(lyr, blend)
                 return {
                     "ok": True,
                     "engine": "ArcGIS Pro CIM",
@@ -1423,6 +1427,7 @@ def _handle_request(req):
                     "weights": weights,
                     "color_stops": ["#%02X%02X%02X" % (c[0], c[1], c[2]) for c in stops],
                     "transparency": transparency,
+                    "blend": blend,
                 }
             else:
                 return {"ok": False, "error": (
@@ -1431,7 +1436,9 @@ def _handle_request(req):
 
         if transparency is not None:
             lyr.transparency = int(transparency)
-        return {"ok": True, "engine": "ArcGIS Pro CIM", "layer": lyr.name, "field": field, "preset": preset}
+        _apply_blend(lyr, blend)
+        return {"ok": True, "engine": "ArcGIS Pro CIM", "layer": lyr.name, "field": field, "preset": preset,
+                "blend": blend}
 
     if action == "set_labels":
         lyr = _find_layer(m, req.get("layer", ""))

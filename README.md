@@ -5,9 +5,26 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![M8ven Score](https://m8ven.ai/badge/mcp/penguncisurga-geokit-nxg6u9?v=bc1361fa486393ce0cbcd69f61b98bd9)](https://m8ven.ai/mcp/penguncisurga-geokit-nxg6u9?s=readme)
 
-> **Fast GIS CLI & built-in MCP server written in Rust for spatial data hygiene, batch ArcGIS Pro / ArcMap 10.x / GDAL geoprocessing, layouts, raster terrain, and watershed (DAS) hydrology.**
+> **Standards-compliant GIS automation for Indonesia: executable PerKaBIG / SNI / KP-03 rules, map compliance audits, and AI-driven control of the ArcGIS Pro or ArcMap you already use. A single Rust CLI with a built-in MCP server.**
 
 [Baca dalam Bahasa Indonesia (README.id.md)](README.id.md) · [AI Agent Playbook (AGENT_GUIDE.md)](AGENT_GUIDE.md) · [Compatibility](COMPATIBILITY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+
+---
+
+## What sets `geokit` apart
+
+`geokit` is not another GIS application, and not only an ArcPy bridge for AI agents. It works on top of ArcGIS Pro / ArcMap (or GDAL) and does three things those tools leave to you:
+
+1. **Regulations as code.** Indonesian standards are implemented as tested rules, and each formula, table and threshold names its source: SNI 2415:2016 design rainfall and unit hydrographs, KP-03 2013 channel capacity, SNI 6738:2015 dependable flow, Permenhut P.32/2009 USLE, Permen PU 22/2007 landslide weights, and PerKaBIG 3/2016 / SNI 6502 map layouts.
+2. **Map compliance audits.** `geokit qa --profile perkabig|figure` reads a finished layout and reports each requirement as FAIL, WARN, INFO or PASS with the clause it comes from. It checks the map, not only makes it.
+3. **Fail-closed by design.** Commands refuse to guess. Missing coefficients, unstated assumptions and results that break a conservation check (for example a unit hydrograph whose volume is off by more than 0.5%) stop the run with a reason, instead of producing a plausible but wrong map.
+
+| | General GIS apps (QGIS, RustGIS, ...) | ArcPy MCP bridges | `geokit` |
+|---|---|---|---|
+| Runs on your existing ArcGIS Pro / ArcMap session | no | yes | yes, plus ArcMap 10.x and GDAL |
+| Indonesian standards (SNI, PerKaBIG, KP-03) as executable rules | no | no | yes, with sources |
+| Audits a layout against a standard | no | no | yes (`qa --profile`) |
+| Refuses unstated assumptions | no | no | yes |
 
 ---
 
