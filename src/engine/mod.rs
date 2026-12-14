@@ -692,7 +692,30 @@ const ARCPY_RUNNER_SCRIPT: &str = concat!(
     include_str!("../../scripts/arcpy_runner/12b_qa_standard.py"),
     include_str!("../../scripts/arcpy_runner/13_dispatch_daemon.py"),
 );
-const ARCMAP_RUNNER_SCRIPT: &str = include_str!("../../scripts/arcmap_runner.py");
+/// Parts of the ArcMap 10.x runner, in order; `arcmap_runner.py` is their concatenation.
+#[cfg(test)]
+const ARCMAP_RUNNER_PARTS: [&str; 9] = [
+    "01_core.py",
+    "02_vector_layout.py",
+    "03_raster_hydro_gp.py",
+    "04_qa_attributes.py",
+    "05_layout_raster_math.py",
+    "06_vector_ops.py",
+    "07_topo_raster_change.py",
+    "08_flood_exposure.py",
+    "09_dispatch_daemon.py",
+];
+const ARCMAP_RUNNER_SCRIPT: &str = concat!(
+    include_str!("../../scripts/arcmap_runner/01_core.py"),
+    include_str!("../../scripts/arcmap_runner/02_vector_layout.py"),
+    include_str!("../../scripts/arcmap_runner/03_raster_hydro_gp.py"),
+    include_str!("../../scripts/arcmap_runner/04_qa_attributes.py"),
+    include_str!("../../scripts/arcmap_runner/05_layout_raster_math.py"),
+    include_str!("../../scripts/arcmap_runner/06_vector_ops.py"),
+    include_str!("../../scripts/arcmap_runner/07_topo_raster_change.py"),
+    include_str!("../../scripts/arcmap_runner/08_flood_exposure.py"),
+    include_str!("../../scripts/arcmap_runner/09_dispatch_daemon.py"),
+);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ArcGisEnvironment {
@@ -1005,6 +1028,28 @@ mod tests {
         assert_eq!(joined, ARCPY_RUNNER_SCRIPT);
         assert!(ARCPY_RUNNER_SCRIPT.contains("\nHANDLERS = {"));
         assert!(ARCPY_RUNNER_SCRIPT.trim_end().ends_with("main()"));
+    }
+
+    #[test]
+    fn arcmap_runner_embeds_every_part_in_order() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/arcmap_runner");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".py"))
+            .collect();
+        on_disk.sort();
+        assert_eq!(
+            on_disk, ARCMAP_RUNNER_PARTS,
+            "update ARCMAP_RUNNER_PARTS and the concat! list"
+        );
+        let joined: String = ARCMAP_RUNNER_PARTS
+            .iter()
+            .map(|n| std::fs::read_to_string(dir.join(n)).unwrap())
+            .collect();
+        assert_eq!(joined, ARCMAP_RUNNER_SCRIPT);
+        assert!(ARCMAP_RUNNER_SCRIPT.contains("\nHANDLERS = {"));
+        assert!(ARCMAP_RUNNER_SCRIPT.trim_end().ends_with("main()"));
     }
 
     #[test]

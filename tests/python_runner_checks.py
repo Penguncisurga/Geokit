@@ -22,14 +22,14 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _assemble_pro_runner():
-    """scripts/arcpy_runner/*.py in name order, joined as the Rust build embeds them
-    (src/engine/mod.rs ARCPY_RUNNER_SCRIPT); the checks read and import this file."""
+def _assemble_runner(parts_subdir, out_name):
+    """scripts/<parts_subdir>/*.py in name order, joined as the Rust build embeds them;
+    the checks read and import this file."""
     import tempfile
 
-    parts_dir = os.path.join(ROOT, "scripts", "arcpy_runner")
+    parts_dir = os.path.join(ROOT, "scripts", parts_subdir)
     names = sorted(n for n in os.listdir(parts_dir) if n.endswith(".py"))
-    path = os.path.join(tempfile.mkdtemp(prefix="geokit_runner_"), "arcpy_runner.py")
+    path = os.path.join(tempfile.mkdtemp(prefix="geokit_runner_"), out_name)
     with open(path, "wb") as out:
         for name in names:
             with open(os.path.join(parts_dir, name), "rb") as fh:
@@ -37,7 +37,8 @@ def _assemble_pro_runner():
     return path
 
 
-PRO_RUNNER = _assemble_pro_runner()
+PRO_RUNNER = _assemble_runner("arcpy_runner", "arcpy_runner.py")
+MAP_RUNNER = _assemble_runner("arcmap_runner", "arcmap_runner.py")
 
 
 def check_syntax():
@@ -63,7 +64,7 @@ def check_handlers_parity():
         return set(re.findall(r'"([a-z0-9_]+)"\s*:', m.group(1)))
 
     pro_h = extract_handlers(PRO_RUNNER)
-    am_h = extract_handlers("scripts/arcmap_runner.py")
+    am_h = extract_handlers(MAP_RUNNER)
     # Every ArcMap handler must exist in ArcGIS Pro runner
     missing_in_pro = am_h - pro_h
     assert not missing_in_pro, f"Handlers in arcmap_runner missing from arcpy_runner: {missing_in_pro}"
@@ -318,7 +319,7 @@ def check_pyflakes_and_runner_stubs():
 
     py_targets = [
         (PRO_RUNNER, False),
-        ("scripts/arcmap_runner.py", True),
+        (MAP_RUNNER, True),
         ("scripts/arcgis_pro_live_bridge.py", False),
         ("scripts/arcgis_pro_layout_perkabig.py", False),
         ("scripts/arcgis_pro_layout_perkabig_geometry.py", False),
@@ -364,7 +365,7 @@ def check_pyflakes_and_runner_stubs():
         print(f"[OK] pyflakes clean across {len(py_targets)} Python files (0 undefined names / format bugs)")
     except ImportError:
         # Fallback: verify critical names & module-level `import math` via AST
-        for rel in (PRO_RUNNER, "scripts/arcmap_runner.py"):
+        for rel in (PRO_RUNNER, MAP_RUNNER):
             src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
             tree = ast.parse(src, filename=rel)
             top_imports = {
@@ -527,7 +528,7 @@ def check_pyflakes_and_runner_stubs():
             else:
                 sys.modules.pop("arcpy.da", None)
 
-    for rel in (PRO_RUNNER, "scripts/arcmap_runner.py"):
+    for rel in (PRO_RUNNER, MAP_RUNNER):
         with _runner_with_stub(rel) as mod, tempfile.TemporaryDirectory() as tmp:
             src_shp = os.path.join(tmp, "in.shp")
             haz_shp = os.path.join(tmp, "haz.shp")
@@ -830,7 +831,7 @@ def check_no_non_ascii_prints_and_piped_cp1252():
     import subprocess
     import tempfile
 
-    for rel in (PRO_RUNNER, "scripts/arcmap_runner.py", "scripts/arcgis_pro_live_bridge.py"):
+    for rel in (PRO_RUNNER, MAP_RUNNER, "scripts/arcgis_pro_live_bridge.py"):
         src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
         bad = []
         for idx, line in enumerate(src.splitlines(), 1):
@@ -864,7 +865,7 @@ def check_no_non_ascii_prints_and_piped_cp1252():
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "cp1252"
         env.pop("PYTHONUTF8", None)
-        for rel in (PRO_RUNNER, "scripts/arcmap_runner.py"):
+        for rel in (PRO_RUNNER, MAP_RUNNER):
             if os.path.exists(out_shp):
                 os.remove(out_shp)
             res = subprocess.run(
@@ -1033,7 +1034,7 @@ def check_p0_4_geojson_staging():
 
     # --- ArcMap 10.x runner ------------------------------------------------------------
     with tempfile.TemporaryDirectory() as tmp:
-        with _stub_runner("scripts/arcmap_runner.py", tmp) as mod:
+        with _stub_runner(MAP_RUNNER, tmp) as mod:
             ran = []
             mod.arcpy.JSONToFeatures_conversion = lambda *a: ran.append(a)
             gj = _write_geojson(os.path.join(tmp, "pts.geojson"), [pt])
@@ -1086,7 +1087,7 @@ def check_p1_data_safety_runners():
         for p in (src_a, src_b, src_sub1, src_sub2):
             open(p, "wb").write(b"shp")
 
-        for rel in (PRO_RUNNER, "scripts/arcmap_runner.py"):
+        for rel in (PRO_RUNNER, MAP_RUNNER):
             with _stub_runner(rel, tmp) as mod:
                 # DS-1: resolve_out_target MUST refuse dst == src even with overwriteOutput = True
                 mod._BATCH_USED_TARGETS.clear()
@@ -1221,7 +1222,7 @@ def check_p1_data_safety_runners():
     # L4: arcmap_runner._norm_path must decode non-UTF-8 byte paths with
     # sys.getfilesystemencoding() (or "mbcs") before falling back to "latin-1",
     # and must reject lossy U+FFFD replacement so distinct byte paths never collide.
-    arcmap_src = open(os.path.join(ROOT, "scripts/arcmap_runner.py"), "r", encoding="utf-8").read()
+    arcmap_src = open(MAP_RUNNER, "r", encoding="utf-8").read()
     ns_start = arcmap_src.index("def _norm_path(")
     ns_end = arcmap_src.index("\ndef ", ns_start + 1)
     norm_src = arcmap_src[ns_start:ns_end]
@@ -1265,7 +1266,7 @@ def check_m2_batch_continues_after_safe_mode_conflict():
             open(os.path.join(in_dir, name), "wb").write(b"shp")
         open(os.path.join(out_dir, "a_conflict.shp"), "wb").write(b"existing")  # Safe Mode must refuse this one
 
-        for rel in (PRO_RUNNER, "scripts/arcmap_runner.py"):
+        for rel in (PRO_RUNNER, MAP_RUNNER):
             with _stub_runner(rel, tmp) as mod:
                 items = [os.path.basename(p) for p, _k in mod.collect_datasets(in_dir, include_rasters=False)]
                 assert items[0] == "a_conflict.shp", f"{rel}: test precondition — conflicting item must run first, got {items}"
@@ -1302,7 +1303,7 @@ def check_s3_fail_closed_local_token():
         ("addin/arcmap/Install/geokit_addin.py", "def _serve_client(", "def start_bridge("),
         ("scripts/arcgis_pro_live_bridge.py", "def _client_worker(", "def start_bridge("),
         (PRO_RUNNER, "def _serve_daemon(", "def _serve_daemon("),
-        ("scripts/arcmap_runner.py", "def _serve_daemon(", "def _serve_daemon("),
+        (MAP_RUNNER, "def _serve_daemon(", "def _serve_daemon("),
     )
     saved = {k: os.environ.get(k) for k in ("GEOKIT_AUTH_TOKEN", "USERPROFILE", "HOME")}
     try:
@@ -1598,7 +1599,7 @@ def check_s8_exclusive_bind():
         "addin/arcmap/Install/geokit_addin.py",
         "scripts/arcgis_pro_live_bridge.py",
         PRO_RUNNER,
-        "scripts/arcmap_runner.py",
+        MAP_RUNNER,
     )
     for rel in rels:
         src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
@@ -1638,7 +1639,7 @@ def check_n2_gp_arg_absolutize_rules():
     """N2: real files with spaces/()/+ are absolutized; expressions, dates and keywords are not."""
     import tempfile
 
-    for rel in (PRO_RUNNER, "scripts/arcmap_runner.py"):
+    for rel in (PRO_RUNNER, MAP_RUNNER):
         src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
         s = src.index("_GP_PATH_EXTS =")
         e = src.index("def cmd_gp_run(", s)
@@ -2360,7 +2361,7 @@ def check_gp_model_param_matching():
         {"name": "out_features", "type": "Required", "direction": "Output", "default": None},
         {"name": "result_count", "type": "Derived", "direction": "Output", "default": None},
     ]
-    for rel in (PRO_RUNNER, "scripts/arcmap_runner.py"):
+    for rel in (PRO_RUNNER, MAP_RUNNER):
         with tempfile.TemporaryDirectory() as tmp:
             with _stub_runner(rel, tmp) as mod:
                 kw, ins, outs = mod._model_kwargs(
@@ -2393,7 +2394,7 @@ def check_gp_model_param_matching():
         end = "def _handle_model" if "bridge" in rel else "def _checkout_model_extensions"
         return src[src.index("_MODEL_TOOLBOX_EXTS = ("):src.index(end)].rstrip()
     assert block(PRO_RUNNER) == block("scripts/arcgis_pro_live_bridge.py"),         "model helpers differ between arcpy_runner.py and the Pro bridge"
-    assert block(PRO_RUNNER) == block("scripts/arcmap_runner.py"), "model helpers differ between the runners"
+    assert block(PRO_RUNNER) == block(MAP_RUNNER), "model helpers differ between the runners"
     print("[OK] gp model-run matches NAME=VALUE parameters and refuses bad ones (Pro + ArcMap runners, bridge copy in sync)")
 
 
@@ -2640,7 +2641,7 @@ def check_flood_edge_helpers():
     """MRRpy idea M1: flooded cells that are not sea but touch DEM NoData, --aoi or the raster
     border are reported, in the Pro and the ArcMap runner alike."""
     import numpy as np
-    for rel in (PRO_RUNNER, "scripts/arcmap_runner.py"):
+    for rel in (PRO_RUNNER, MAP_RUNNER):
         src = open(os.path.join(ROOT, rel), "r", encoding="utf-8").read()
         tree = ast.parse(src)
         names = ("_flood_edge_mask", "_flood_edge")
