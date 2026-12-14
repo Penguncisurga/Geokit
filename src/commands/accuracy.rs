@@ -1050,9 +1050,9 @@ fn run_rmse(
     let mut le90_value = None;
     let mut ce90_value = None;
 
-    if do_1d {
-        let pk = resolve_col(&rows, pred.unwrap())?;
-        let rk = resolve_col(&rows, ref_field.unwrap())?;
+    if let (Some(pred_col), Some(ref_col)) = (pred, ref_field) {
+        let pk = resolve_col(&rows, pred_col)?;
+        let rk = resolve_col(&rows, ref_col)?;
         let mut errs = Vec::new();
         let mut refs = Vec::new();
         for r in &rows {
@@ -1093,11 +1093,13 @@ fn run_rmse(
         ));
     }
 
-    if do_2d {
-        let pxk = resolve_col(&rows, pred_x.unwrap())?;
-        let pyk = resolve_col(&rows, pred_y.unwrap())?;
-        let rxk = resolve_col(&rows, ref_x.unwrap())?;
-        let ryk = resolve_col(&rows, ref_y.unwrap())?;
+    if let (Some(px_col), Some(py_col), Some(rx_col), Some(ry_col)) =
+        (pred_x, pred_y, ref_x, ref_y)
+    {
+        let pxk = resolve_col(&rows, px_col)?;
+        let pyk = resolve_col(&rows, py_col)?;
+        let rxk = resolve_col(&rows, rx_col)?;
+        let ryk = resolve_col(&rows, ry_col)?;
         let mut dxs = Vec::new();
         let mut dys = Vec::new();
         for r in &rows {
@@ -1267,13 +1269,17 @@ fn run_roc(
             serde_json::to_string_pretty(&payload)?
         } else if ext == "csv" {
             let mut s = String::from("Threshold,FPR,TPR\n");
-            for pt in payload["curve"].as_array().unwrap() {
-                s.push_str(&format!(
-                    "{},{:.4},{:.4}\n",
-                    pt["threshold"],
-                    pt["fpr"].as_f64().unwrap(),
-                    pt["tpr"].as_f64().unwrap()
-                ));
+            let curve = payload["curve"]
+                .as_array()
+                .ok_or_else(|| anyhow::anyhow!("ROC payload missing curve array"))?;
+            for pt in curve {
+                let fpr = pt["fpr"]
+                    .as_f64()
+                    .ok_or_else(|| anyhow::anyhow!("ROC point missing fpr"))?;
+                let tpr = pt["tpr"]
+                    .as_f64()
+                    .ok_or_else(|| anyhow::anyhow!("ROC point missing tpr"))?;
+                s.push_str(&format!("{},{:.4},{:.4}\n", pt["threshold"], fpr, tpr));
             }
             s
         } else {

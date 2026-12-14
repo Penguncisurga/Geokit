@@ -356,11 +356,11 @@ fn clip_ring_to_rect(ring: &[[f64; 2]], x0: f64, y0: f64, x1: f64, y1: f64) -> V
     ];
 
     for (inside, intersect, bound) in edges {
-        if poly.is_empty() {
+        let Some(&last) = poly.last() else {
             break;
-        }
+        };
         let mut next = Vec::with_capacity(poly.len() + 2);
-        let mut prev = *poly.last().unwrap();
+        let mut prev = last;
         let mut prev_in = inside(prev, bound);
         for &curr in &poly {
             let curr_in = inside(curr, bound);

@@ -274,7 +274,7 @@ fn esc_xml(s: &str) -> String {
 
 fn sanitize_py_ident(raw: &str) -> String {
     let mut s: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    if s.is_empty() || !s.chars().next().unwrap().is_ascii_alphabetic() {
+    if !s.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
         s = format!("GeoKit{s}");
     }
     s

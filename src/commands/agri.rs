@@ -642,7 +642,9 @@ fn ring_is_closed(ring: &[[f64; 2]]) -> bool {
         return false;
     }
     let f = ring[0];
-    let l = *ring.last().unwrap();
+    let Some(&l) = ring.last() else {
+        return false;
+    };
     (f[0] - l[0]).abs() <= 1e-9 && (f[1] - l[1]).abs() <= 1e-9
 }
 
@@ -713,10 +715,10 @@ fn segments_intersect_proper_or_touch(
 fn ring_has_self_intersection(ring: &[[f64; 2]]) -> bool {
     let mut pts: Vec<[f64; 2]> = ring.to_vec();
     if pts.len() >= 2 {
-        let f = pts[0];
-        let l = *pts.last().unwrap();
-        if (f[0] - l[0]).abs() <= 1e-9 && (f[1] - l[1]).abs() <= 1e-9 {
-            pts.pop();
+        if let (Some(&f), Some(&l)) = (pts.first(), pts.last()) {
+            if (f[0] - l[0]).abs() <= 1e-9 && (f[1] - l[1]).abs() <= 1e-9 {
+                pts.pop();
+            }
         }
     }
     let n = pts.len();

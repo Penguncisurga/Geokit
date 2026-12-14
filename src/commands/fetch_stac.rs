@@ -286,10 +286,8 @@ pub fn build_stac_search_body(
         "limit": candidate_limit.clamp(1, 50),
         "query": query,
     });
-    if let Some(dt) = datetime {
-        body.as_object_mut()
-            .unwrap()
-            .insert("datetime".into(), json!(dt));
+    if let (Some(dt), Some(obj)) = (datetime, body.as_object_mut()) {
+        obj.insert("datetime".into(), json!(dt));
     }
     body
 }
@@ -1075,7 +1073,10 @@ pub fn run_worldcover_fetch(opts: WorldcoverFetchOptions) -> Result<()> {
 
     let mut clipped_path: Option<PathBuf> = None;
     if opts.clip_aoi {
-        let aoi_path = opts.aoi.as_deref().unwrap();
+        let aoi_path = opts
+            .aoi
+            .as_deref()
+            .context("--aoi is required when --clip-aoi is set")?;
         let clipped_out = opts
             .out
             .join(format!("worldcover_{}_aoi_clipped.tif", opts.year));

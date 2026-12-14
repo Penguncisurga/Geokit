@@ -40,10 +40,9 @@ pub fn run() -> Result<()> {
         let params = req.get("params").cloned().unwrap_or(Value::Null);
 
         // Notifications (no id) do not receive a JSON-RPC response
-        if id.is_none() {
+        let Some(id) = id else {
             continue;
-        }
-        let id = id.unwrap();
+        };
 
         let response = match method {
             "initialize" => json!({

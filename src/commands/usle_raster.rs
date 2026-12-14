@@ -503,7 +503,7 @@ pub(crate) fn tbe_matrix_codes() -> Vec<Vec<u8>> {
                     };
                     let solum = [91.0, 60.0, 30.0, 0.0][row];
                     let code = super::usle::tbe(solum, a);
-                    TBE_CODES.iter().position(|c| *c == code).unwrap() as u8 + 1
+                    TBE_CODES.iter().position(|c| *c == code).unwrap_or(0) as u8 + 1
                 })
                 .collect()
         })

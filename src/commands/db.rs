@@ -99,7 +99,9 @@ pub fn validate_pg_ident(raw: &str, label: &str) -> Result<String> {
         bail!("{label} '{s}' must be 1..=63 characters.");
     }
     let mut chars = s.chars();
-    let first = chars.next().unwrap();
+    let Some(first) = chars.next() else {
+        bail!("{label} '{s}' must be 1..=63 characters.");
+    };
     if !(first.is_ascii_alphabetic() || first == '_') {
         bail!("{label} '{s}' must start with an ASCII letter or underscore.");
     }
@@ -125,7 +127,7 @@ pub fn sanitize_table_name(raw: &str) -> String {
     let trimmed = out.trim_matches('_').to_string();
     let mut safe = if trimmed.is_empty() {
         "layer".to_string()
-    } else if trimmed.chars().next().unwrap().is_ascii_digit() {
+    } else if trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         format!("t_{trimmed}")
     } else {
         trimmed
@@ -272,7 +274,9 @@ pub fn redact_dsn(dsn: &str) -> String {
                 }
             }
         } else {
-            let ch = trimmed[i..].chars().next().unwrap();
+            let Some(ch) = trimmed[i..].chars().next() else {
+                break;
+            };
             out.push(ch);
             i += ch.len_utf8();
         }
@@ -567,7 +571,9 @@ pub fn run(cmd: DbCommand) -> Result<()> {
                     continue;
                 }
 
-                let bin = ogr2ogr.as_deref().unwrap();
+                let bin = ogr2ogr
+                    .as_deref()
+                    .context("ogr2ogr binary required for non-dry-run push")?;
                 let mut c = Command::new(bin);
                 configure_gdal_cmd(&mut c, &gdal);
                 target.apply(&mut c);
@@ -748,7 +754,9 @@ pub fn run(cmd: DbCommand) -> Result<()> {
                     continue;
                 }
 
-                let bin = ogr2ogr.as_deref().unwrap();
+                let bin = ogr2ogr
+                    .as_deref()
+                    .context("ogr2ogr binary required for non-dry-run pull")?;
                 let mut c = Command::new(bin);
                 configure_gdal_cmd(&mut c, &gdal);
                 target.apply(&mut c);

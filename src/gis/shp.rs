@@ -474,7 +474,9 @@ fn simplify_ring(pts: &[(f64, f64)], tol: f64, is_ring: bool) -> Vec<[f64; 2]> {
             last = p;
         }
     }
-    let end = *pts.last().unwrap();
+    let Some(&end) = pts.last() else {
+        return Vec::new();
+    };
     out.push([round6(end.0), round6(end.1)]);
     if is_ring && out.len() < 4 {
         return pts.iter().map(|&(x, y)| [round6(x), round6(y)]).collect();
@@ -585,12 +587,12 @@ pub fn read_geojson_wgs84(path: &Path, simplify_tol_deg: f64) -> Result<Value> {
                         let mut polys: Vec<Vec<Vec<[f64; 2]>>> = Vec::new();
                         for ring in parts_coords {
                             let area = signed_ring_area(&ring);
-                            if area <= 0.0 || polys.is_empty() {
+                            if let (false, Some(last_poly)) = (area <= 0.0, polys.last_mut()) {
+                                // Counter-clockwise = hole of previous polygon
+                                last_poly.push(ring);
+                            } else {
                                 // Clockwise = outer ring in ESRI Shapefile spec
                                 polys.push(vec![ring]);
-                            } else {
-                                // Counter-clockwise = hole of previous polygon
-                                polys.last_mut().unwrap().push(ring);
                             }
                         }
                         if polys.len() == 1 {

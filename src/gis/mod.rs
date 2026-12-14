@@ -439,10 +439,9 @@ pub const RASTER_SIDECAR_SUFFIXES: &[&str] = &[
 /// Checks whether a GIS dataset stem is ArcGIS/GDB-safe (lowercase ASCII alphanumeric + underscore,
 /// not starting with a digit, no spaces or illegal symbols).
 pub fn is_gis_safe_name(stem: &str) -> bool {
-    if stem.is_empty() {
+    let Some(first) = stem.chars().next() else {
         return false;
-    }
-    let first = stem.chars().next().unwrap();
+    };
     if first.is_ascii_digit() || first == '_' {
         return false;
     }
@@ -475,7 +474,7 @@ pub fn sanitize_gis_name(stem: &str) -> String {
         return "layer".to_string();
     }
 
-    if out.chars().next().unwrap().is_ascii_digit() {
+    if out.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         out.insert_str(0, "l_");
     }
 
