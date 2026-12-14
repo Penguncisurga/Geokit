@@ -5,9 +5,26 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![M8ven Score](https://m8ven.ai/badge/mcp/penguncisurga-geokit-nxg6u9?v=bc1361fa486393ce0cbcd69f61b98bd9)](https://m8ven.ai/mcp/penguncisurga-geokit-nxg6u9?s=readme)
 
-> **CLI GIS cepat & MCP Server bawaan berbasis Rust untuk merapikan struktur data spasial, batch geoprocessing (ArcGIS Pro / ArcMap 10.x / GDAL), export layout, raster, dan hidrologi DAS.**
+> **Otomasi GIS yang patuh standar Indonesia: aturan PerKaBIG / SNI / KP-03 yang bisa dieksekusi, audit kepatuhan peta, dan kendali ArcGIS Pro atau ArcMap yang sudah kamu pakai lewat AI. Satu CLI Rust dengan MCP server bawaan.**
 
 [Read in English (README.md)](README.md) · [Panduan SOP AI Agent (AGENT_GUIDE.md)](AGENT_GUIDE.md) · [Kompatibilitas](COMPATIBILITY.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+
+---
+
+## Apa yang membedakan `geokit`
+
+`geokit` bukan aplikasi GIS baru, dan bukan sekadar jembatan ArcPy untuk agen AI. Ia bekerja di atas ArcGIS Pro / ArcMap (atau GDAL) dan mengerjakan tiga hal yang tidak diurus alat-alat itu:
+
+1. **Regulasi sebagai kode.** Standar Indonesia diterapkan sebagai aturan yang teruji, dan setiap rumus, tabel, dan ambang menyebut sumbernya: hujan rancangan dan hidrograf satuan SNI 2415:2016, kapasitas saluran KP-03 2013, debit andalan SNI 6738:2015, USLE Permenhut P.32/2009, bobot longsor Permen PU 22/2007, serta layout peta PerKaBIG 3/2016 / SNI 6502.
+2. **Audit kepatuhan peta.** `geokit qa --profile perkabig|figure` membaca layout yang sudah jadi dan melaporkan setiap syarat sebagai FAIL, WARN, INFO, atau PASS beserta pasal sumbernya. Peta tidak hanya dibuat, tetapi juga diperiksa.
+3. **Fail-closed sejak desain.** Perintah tidak menebak. Koefisien yang tidak diisi, asumsi yang tidak dinyatakan, dan hasil yang gagal uji konservasi (misalnya volume hidrograf satuan meleset lebih dari 0,5%) menghentikan proses dengan alasannya, bukan menghasilkan peta yang tampak wajar tetapi salah.
+
+| | Aplikasi GIS umum (QGIS, RustGIS, ...) | Jembatan MCP ArcPy | `geokit` |
+|---|---|---|---|
+| Berjalan di sesi ArcGIS Pro / ArcMap yang sudah ada | tidak | ya | ya, plus ArcMap 10.x dan GDAL |
+| Standar Indonesia (SNI, PerKaBIG, KP-03) sebagai aturan yang dieksekusi | tidak | tidak | ya, dengan sumber |
+| Mengaudit layout terhadap standar | tidak | tidak | ya (`qa --profile`) |
+| Menolak asumsi yang tidak dinyatakan | tidak | tidak | ya |
 
 ---
 

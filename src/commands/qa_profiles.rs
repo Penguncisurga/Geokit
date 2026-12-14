@@ -102,7 +102,11 @@ const D1_SIZES: [D1; 11] = [
     D1 {
         no: 14,
         item: "Sumber Data dan Riwayat Peta",
-        names: &["lbl_sumber_hdr", "lbl_sumber_riwayat"],
+        names: &[
+            "lbl_sumber_hdr",
+            "lbl_sumber_riwayat",
+            "lbl_sumber_peta_dasar",
+        ],
         a1: (9.0, 9.0),
         a0: (18.0, 18.0),
     },
@@ -347,8 +351,8 @@ fn pk_elements(f: &Facts) -> Vec<Check> {
         (
             4,
             "Nomor Lembar Peta",
-            named(&["lbl_nomor_lembar", "lbl_subjudul"]),
-            "lbl_nomor_lembar, or lbl_subjudul where GeoKit puts --sheet-number",
+            named(&["lbl_nomor_lembar"]),
+            "lbl_nomor_lembar (GeoKit's --sheet-number)",
         ),
         (
             5,

@@ -245,6 +245,25 @@ fn perkabig_failures() {
 }
 
 #[test]
+fn perkabig_subtitle_is_not_a_sheet_number() {
+    // Owner decision D2 (2026-12-09): GeoKit writes --sheet-number to lbl_nomor_lembar only, so a
+    // subtitle no longer counts as Nomor Lembar Peta.
+    let mut v = perkabig_facts();
+    for e in v["elements"].as_array_mut().unwrap() {
+        if e["name"] == "lbl_nomor_lembar" {
+            e["name"] = json!("lbl_subjudul");
+        }
+    }
+    let c = run("perkabig", None, v, None);
+    let fail = statuses(&c, Status::Fail);
+    assert!(
+        fail.iter()
+            .any(|m| m.starts_with("1 of 15") && m.contains("no. 4 Nomor Lembar Peta")),
+        "{fail:?}"
+    );
+}
+
+#[test]
 fn perkabig_text_sizes_and_accuracy() {
     let mut v = perkabig_facts();
     v["texts"][0]["size_pt"] = json!(33.4);
@@ -267,6 +286,24 @@ fn perkabig_text_sizes_and_accuracy() {
         .any(|m| m.contains("report is for 1:10000; the map is 1:5000")));
     let bad = json!({"scale": 5000});
     assert!(evaluate("perkabig", None, &facts(perkabig_facts()), Some(&bad)).is_err());
+}
+
+#[test]
+fn perkabig_basemap_credits_line_is_a_source_text() {
+    // The "Peta dasar:" credits line belongs to no. 14 Sumber Data: it takes that Tabel D-1 size.
+    let mut v = perkabig_facts();
+    let credits = json!({"where": "text element lbl_sumber_peta_dasar", "role": "element", "size_pt": 7.6,
+        "color": rgb(0.0), "element": "lbl_sumber_peta_dasar", "text": "Peta dasar: Esri",
+        "background": null, "anchor_mm": [700.0, 480.0]});
+    v["texts"].as_array_mut().unwrap().push(credits);
+    let c = run("perkabig", None, v, None);
+    assert!(
+        statuses(&c, Status::Fail)
+            .iter()
+            .any(|m| m.contains("(lbl_sumber_peta_dasar) 7.6 pt (Tabel D-1: 9 pt)")),
+        "{:?}",
+        statuses(&c, Status::Fail)
+    );
 }
 
 #[test]

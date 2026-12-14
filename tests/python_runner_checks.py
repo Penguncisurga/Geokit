@@ -1506,8 +1506,8 @@ def check_t1_t2_pro_style_and_geojson():
     rel = "scripts/arcgis_pro_live_bridge.py"
     tree = ast.parse(open(os.path.join(ROOT, rel), "r", encoding="utf-8").read())
     keep = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in (
-        "_parse_hex", "_style_class_symbol")) or (isinstance(n, ast.Assign) and any(
-        getattr(t, "id", "") == "PRO_MARKERS" for t in n.targets))]
+        "_parse_hex", "_style_class_symbol", "_apply_blend")) or (isinstance(n, ast.Assign) and any(
+        getattr(t, "id", "") in ("PRO_MARKERS", "BLEND_MODES") for t in n.targets))]
     ns = {}
     exec(compile(ast.Module(body=keep, type_ignores=[]), rel, "exec"), ns)
 
@@ -2198,6 +2198,22 @@ def check_pro_perkabig_layout_pure_helpers():
     lay = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(lay)
 
+    # Basemap credits go in the SUMBER DATA panel as Pro's layout dynamic text (the mapFrame
+    # tag does not resolve); the layout name is an XML attribute, so it is escaped.
+    assert lay.credits_text("GeoKit PerKaBIG - Demo") == (
+        'Peta dasar: <dyn type="layout" name="GeoKit PerKaBIG - Demo" property="serviceLayerCredits"/>')
+    assert 'name="A &amp; B &quot;x&quot; &lt;y&gt;"' in lay.credits_text('A & B "x" <y>')
+    # Credits one line long (5 cm, 0.25 cm per line) fit a 8 cm x 0.6 cm box at full size;
+    # 30 cm of credits (4-5 lines) do not, so the font shrinks until the wrapped lines fit.
+    assert lay.credits_font_factor(5.0, 0.25, 8.0, 0.6) == 1.0
+    # A single line that fits the width needs no wrap slack: no shrink for one line of room.
+    assert lay.credits_font_factor(7.9, 0.25, 8.0, 0.27) == 1.0
+    f = lay.credits_font_factor(30.0, 0.25, 8.0, 0.6)
+    assert 0.6 <= f < 1.0
+    assert -(-30.0 * f * 1.1 // 8.0) * 0.25 * f <= 0.6
+    # Room for less than one line at the smallest factor: give the smallest, caller warns.
+    assert lay.credits_font_factor(30.0, 0.25, 8.0, 0.05) == 0.6
+
     # Same A3 geometry as the ArcMap generator: 8 cm panel at s=1.414 on the right.
     g = lay.page_geometry("a3", "utm")
     assert g["page"] == (42.0, 29.7)
@@ -2302,6 +2318,34 @@ def check_pro_perkabig_layout_pure_helpers():
     # The bridge finds the main map of a GeoKit PerKaBIG layout view by this name prefix.
     bridge = open(os.path.join(ROOT, "scripts", "arcgis_pro_live_bridge.py"), encoding="utf-8").read()
     assert 'PERKABIG_LAYOUT_PREFIX = "%s - "' % lay.LAYOUT_PREFIX in bridge, "bridge PerKaBIG prefix drifted"
+
+    # Text sizes (owner decision D1, 2026-12-09): Tabel D-1 on A1/A0, never the paper factor.
+    assert lay.text_pt("lbl_judul", 11.0, "a1") == 18.0 and lay.text_pt("lbl_judul", 11.0, "a0") == 36.0
+    assert lay.text_pt("lbl_hak_cipta", 5.9, "a0") == 9.0 and lay.text_pt("skala_batang", 10.0, "a1") == 7.0
+    # A4-A2: A4 size times the paper factor, capped at the A1 size.
+    assert lay.text_pt("skala_angka", 9.6, "a4") == 9.6
+    # The basemap credits line is part of no. 14 Sumber Data, so it sizes like the source lines.
+    assert lay.text_pt("lbl_sumber_peta_dasar", 6.1, "a1") == lay.text_pt("lbl_sumber_riwayat", 6.1, "a1") == 9.0
+    assert lay.text_pt("lbl_sumber_peta_dasar", 6.1, "a0") == 18.0
+    assert abs(lay.text_pt("lbl_nama_wilayah", 12.6, "a3") - 12.6 * 1.414) < 1e-9
+    assert lay.text_pt("skala_angka", 9.6, "a3") == 13.0 and lay.text_pt("lbl_proyeksi", 7.2, "a4") == 7.0
+    # Texts outside Tabel D-1 keep the paper factor everywhere.
+    assert abs(lay.text_pt("lbl_subjudul", 7.2, "a1") - 7.2 * 2.828) < 1e-9
+    # The generator's sizes are the ones `geokit qa --profile perkabig` checks.
+    rs = open(os.path.join(ROOT, "src", "commands", "qa_profiles.rs"), encoding="utf-8").read()
+    audit = {}
+    for names, a1, a0 in re.findall(r'names: &\[([^\]]*)\],\s*a1: \(([\d.]+), [\d.]+\),\s*a0: \(([\d.]+), [\d.]+\)',
+                                     rs):
+        for n in re.findall(r'"(\w+)"', names):
+            audit[n] = (float(a1), float(a0))
+    hi = {n: (float(a1), float(a0)) for names, a1, a0 in re.findall(
+        r'names: &\[([^\]]*)\],\s*a1: \([\d.]+, ([\d.]+)\),\s*a0: \([\d.]+, ([\d.]+)\)', rs) for n in
+        re.findall(r'"(\w+)"', names)}
+    sb = re.search(r"D1_SCALEBAR: \(f64, f64\) = \(([\d.]+), ([\d.]+)\)", rs)
+    audit["skala_batang"] = hi["skala_batang"] = (float(sb.group(1)), float(sb.group(2)))
+    assert set(audit) == set(lay._geo.D1_TEXT_PT), (sorted(audit), sorted(lay._geo.D1_TEXT_PT))
+    for n, (a1, a0) in lay._geo.D1_TEXT_PT.items():
+        assert audit[n][0] <= a1 <= hi[n][0] and audit[n][1] <= a0 <= hi[n][1], (n, a1, a0, audit[n], hi[n])
     print("[OK] Pro PerKaBIG layout helpers (geometry, scales, texts, legend rules)")
 
 
@@ -2682,10 +2726,10 @@ def check_t12_t13_t14_live_bridge_fixes():
         ("_split_gpkg_path", "_gpkg_datasets", "_resolve_gpkg_target",
          "_group_parts", "_long_name", "_find_layer", "_find_layer_exact",
          "_resolve_stretch_stops", "_build_raster_stretch_ramp",
-         "_apply_raster_stretch_cim", "_sample_palette", "_parse_hex", "_shape_type",
+         "_apply_raster_stretch_cim", "_apply_blend", "_sample_palette", "_parse_hex", "_shape_type",
          "_style_class_symbol", "_class_order", "_feature_class_rank", "_match_klhk_rgba",
          "_item_key", "_class_colors"),
-        {"os": os, "re": re, "math": __import__("math"), "PALETTES": {
+        {"os": os, "re": re, "math": __import__("math"), "BLEND_MODES": {"normal": "Alpha", "multiply": "Multiply"}, "PALETTES": {
             "hazard-pastel": [[82, 183, 136, 100], [183, 228, 199, 100], [255, 230, 109, 100], [244, 162, 97, 100], [230, 57, 70, 100]],
             "viridis": [[68, 1, 84, 100], [59, 82, 139, 100], [33, 145, 140, 100], [94, 201, 98, 100], [253, 231, 37, 100]],
             "terrain": [[46, 125, 50, 100], [139, 195, 74, 100], [255, 238, 88, 100], [245, 124, 0, 100], [121, 85, 72, 100], [245, 245, 245, 100]],
@@ -2786,10 +2830,13 @@ def check_t12_t13_t14_live_bridge_fixes():
             "max": 10,
             "midpoint": 0,
             "transparency": 25,
+            "blend": "multiply",
         },
         None,
     )
     assert res["ok"] and res["mode"] == "stretch", res
+    # --blend multiply: the layer's CIM blending mode (Pro's default is "Alpha", i.e. normal).
+    assert cim_doc.blendingMode == "Multiply" and res["blend"] == "multiply", res
     assert res["weights"] == [130.0, 10.0], res
     assert saved_cims and cim_doc.colorizer.stretchType == "MinimumMaximum"
     assert cim_doc.colorizer.useCustomStretchMinMax is True
@@ -2797,6 +2844,12 @@ def check_t12_t13_t14_live_bridge_fixes():
     assert cim_doc.colorizer.colorRamp.weights == [130.0, 10.0]
     assert len(cim_doc.colorizer.colorRamp.colorRamps) == 2
     assert r_lyr.transparency == 25
+    assert pro["handle_style"]("style_layer", {"layer": "laju_vertikal", "mode": "stretch", "colors": "#B2182B,#2166AC",
+                                               "min": 0, "max": 1, "blend": "normal"}, None)["blend"] == "normal"
+    assert cim_doc.blendingMode == "Alpha"
+    bad = pro["handle_style"]("style_layer", {"layer": "laju_vertikal", "mode": "stretch", "colors": "#B2182B,#2166AC",
+                                              "min": 0, "max": 1, "blend": "screen"}, None)
+    assert not bad["ok"] and "normal or multiply" in bad["error"], bad
 
     # Preset without midpoint gives equal weights
     res_eq = pro["handle_style"](
