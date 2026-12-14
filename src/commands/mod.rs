@@ -58,6 +58,7 @@ pub mod raster_criteria;
 pub mod report;
 pub mod sanitize;
 pub mod shoreline_geom;
+pub mod stats;
 pub mod survey;
 pub mod toolbox;
 pub mod topo;

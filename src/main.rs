@@ -23,6 +23,7 @@ use commands::map::MapCommand;
 use commands::model::ModelCommand;
 use commands::pipeline::PipelineCommand;
 use commands::raster::RasterCommand;
+use commands::stats::StatsCommand;
 use commands::survey::SurveyCommand;
 use commands::toolbox::ToolboxCommand;
 use commands::topo::TopoCommand;
@@ -146,6 +147,11 @@ enum Commands {
     Hazard {
         #[command(subcommand)]
         command: HazardCommand,
+    },
+    /// Spatial autocorrelation & hotspot analysis on ArcGIS Pro (Moran's I, Getis-Ord Gi*, Local Moran's I)
+    Stats {
+        #[command(subcommand)]
+        command: StatsCommand,
     },
     /// InSAR post-processing on ArcGIS Pro: LOS to vertical, validation against reference points
     Insar {
@@ -386,6 +392,7 @@ fn real_main() -> Result<()> {
             commands::raster::run(command, effective_propy, &cfg, effective_engine)
         }
         Commands::Hazard { command } => commands::hazard::run(command, effective_propy),
+        Commands::Stats { command } => commands::stats::run(command, effective_propy),
         Commands::Insar { command } => {
             commands::insar::run(command, effective_propy, &cfg, effective_engine)
         }

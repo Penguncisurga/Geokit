@@ -465,6 +465,28 @@ fn tool_definitions() -> Value {
                 "required": ["action", "config", "out"]
             }
         },
+            "name": "geokit_stats",
+            "description": "Spatial autocorrelation & hotspot analysis on ArcGIS Pro: moran (Global Moran's I), hotspot (Getis-Ord Gi*), cluster (Anselin Local Moran's I). Requires explicit --weights (queen, rook, distance:<m>, knn:<k>, idw:<m>); hotspot and cluster require explicit fdr boolean.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["moran", "hotspot", "cluster"] },
+                    "input": { "type": "string", "description": "Input vector layer (.shp, .gpkg, .gdb fc)" },
+                    "field": { "type": "string", "description": "Numeric field to analyze" },
+                    "weights": { "type": "string", "description": "Spatial weights: queen, rook, distance:<m>, knn:<k>, or idw:<m>" },
+                    "standardize": { "type": "string", "enum": ["row", "none"], "description": "Weight standardization (default: row)" },
+                    "out": { "type": "string", "description": "Output feature class (hotspot/cluster) or report path (moran)" },
+                    "fdr": { "type": "boolean", "description": "Required for hotspot/cluster: apply Benjamini-Hochberg FDR correction" },
+                    "permutations": { "type": "integer", "description": "Required for cluster: 0, 99, 199, 499, 999, or 9999" },
+                    "seed": { "type": "integer", "description": "Required for cluster: random seed for reproducible permutations" },
+                    "report": { "type": "string", "description": "Optional report path (.md/.csv/.json) for hotspot/cluster" },
+                    "live": { "type": "boolean", "description": "Add output layer to open ArcGIS Pro map" },
+                    "map": { "type": "string", "description": "Target map in open ArcGIS Pro project" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing existing output" }
+                },
+                "required": ["action", "input", "field", "weights"]
+            }
+        },
         {
             "name": "geokit_insar",
             "description": "InSAR post-processing on ArcGIS Pro. los-to-vertical: vertical = sign x scale x LOS / cos(incidence), positive up, on the LOS grid; los_positive (toward|away) is required because products differ; incidence from a degree raster, one angle (incidence_deg) or a HyP3 lv_theta raster (radians from horizontal); assumes vertical-only motion. validate-points: median of a window of cells around each reference point (GNSS, levelling, published rates) beside its reference value -> CSV, with bias, MAE, RMSE and Pearson r of raster - reference.",
@@ -1134,6 +1156,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
             matches!(str_arg(args, "action"), Some("check")) && str_arg(args, "out_dir").is_none()
         }
         "geokit_summary" => str_arg(args, "out").is_none(),
+        "geokit_stats" => matches!(str_arg(args, "action"), Some("moran")) && str_arg(args, "out").is_none(),
         "geokit_gp" => matches!(
             str_arg(args, "action"),
             Some("info" | "values" | "tools" | "tool-usage" | "model-info")
@@ -1882,6 +1905,50 @@ fn execute_tool_inner(name: &str, args: &Value) -> (String, bool) {
                 cli_args.push("--physical-only".into());
             }
             push_overlay_extras(args, &mut cli_args, &["zones", "zone_field"]);
+        }
+        "geokit_stats" => {
+            let (Some(action), Some(input), Some(field), Some(weights)) = (
+                str_arg(args, "action"),
+                str_arg(args, "input"),
+                str_arg(args, "field"),
+                str_arg(args, "weights"),
+            ) else {
+                return (
+                    "Missing required arguments: action, input, field, weights".into(),
+                    true,
+                );
+            };
+            cli_args.extend(["stats".into(), action.into(), input.into(), "--json".into()]);
+            cli_args.extend([
+                "--field".into(),
+                field.into(),
+                "--weights".into(),
+                weights.into(),
+            ]);
+            if let Some(std_mode) = str_arg(args, "standardize") {
+                cli_args.extend(["--standardize".into(), std_mode.into()]);
+            }
+            if let Some(out) = str_arg(args, "out") {
+                cli_args.extend(["--out".into(), out.into()]);
+            }
+            if let Some(fdr_val) = args.get("fdr").and_then(|v| v.as_bool()) {
+                cli_args.push(if fdr_val { "--fdr" } else { "--no-fdr" }.into());
+            }
+            if let Some(perms) = args.get("permutations").and_then(|v| v.as_u64()) {
+                cli_args.extend(["--permutations".into(), perms.to_string()]);
+            }
+            if let Some(seed) = args.get("seed").and_then(|v| v.as_u64()) {
+                cli_args.extend(["--seed".into(), seed.to_string()]);
+            }
+            if let Some(rep) = str_arg(args, "report") {
+                cli_args.extend(["--report".into(), rep.into()]);
+            }
+            if bool_arg(args, "live") {
+                cli_args.push("--live".into());
+            }
+            if let Some(m) = str_arg(args, "map") {
+                cli_args.extend(["--map".into(), m.into()]);
+            }
         }
         "geokit_insar" => {
             let (Some(action), Some(input), Some(out)) = (
