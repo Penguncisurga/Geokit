@@ -220,8 +220,44 @@ fn get_prompt(name: &str, args: &Value) -> Option<Value> {
     }))
 }
 
+fn tool_annotations(name: &str) -> Value {
+    let (read_only, destructive, idempotent, open_world) = match name {
+        "geokit_doctor" | "geokit_audit" => (true, false, true, false),
+        "geokit_daemon"
+        | "geokit_report"
+        | "geokit_toolbox"
+        | "geokit_qa"
+        | "geokit_summary"
+        | "geokit_model"
+        | "geokit_agri"
+        | "geokit_hazard"
+        | "geokit_accuracy"
+        | "geokit_survey" => (false, false, true, false),
+        "geokit_hydro"
+        | "geokit_coastal"
+        | "geokit_insar"
+        | "geokit_raster"
+        | "geokit_topo"
+        | "geokit_layout"
+        | "geokit_gp"
+        | "geokit_live"
+        | "geokit_map_links"
+        | "geokit_pipeline" => (false, false, false, false),
+        "geokit_organize" | "geokit_sanitize" | "geokit_clean" => (false, true, false, false),
+        "geokit_db" => (false, true, false, true),
+        "geokit_fetch" | "geokit_webmap" => (false, false, true, true),
+        other => panic!("missing MCP annotation classification for tool: {other}"),
+    };
+    serde_json::json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world,
+    })
+}
+
 fn tool_definitions() -> Value {
-    serde_json::from_str(
+    let mut tools: Value = serde_json::from_str(
         r#"[
         {
             "name": "geokit_doctor",
@@ -1106,7 +1142,20 @@ fn tool_definitions() -> Value {
         }
     ]"#,
     )
-    .expect("valid embedded MCP tool definitions JSON")
+    .expect("valid embedded MCP tool definitions JSON");
+    if let Some(arr) = tools.as_array_mut() {
+        for tool in arr {
+            if let Some(obj) = tool.as_object_mut() {
+                let name = obj
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .expect("MCP tool definition missing string name")
+                    .to_string();
+                obj.insert("annotations".to_string(), tool_annotations(&name));
+            }
+        }
+    }
+    tools
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -1133,7 +1182,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
         "geokit_topo" => {
             matches!(str_arg(args, "action"), Some("check")) && str_arg(args, "out_dir").is_none()
         }
-        "geokit_summary" => str_arg(args, "out").is_none(),
+        "geokit_summary" | "geokit_survey" => str_arg(args, "out").is_none(),
         "geokit_gp" => matches!(
             str_arg(args, "action"),
             Some("info" | "values" | "tools" | "tool-usage" | "model-info")
@@ -1171,6 +1220,7 @@ fn is_readonly_mcp_call(name: &str, args: &Value) -> bool {
                         | "design-storm"
                         | "unit-hydrograph"
                         | "channel"
+                        | "soil-k"
                 )
             ) && str_arg(args, "out").is_none()
                 && str_arg(args, "raster_out").is_none()
@@ -3600,6 +3650,90 @@ mod tests {
             "",
         ] {
             assert!(!is_dangerous_gp_tool(t), "{t} must not be blocked");
+        }
+    }
+
+    #[test]
+    fn test_all_mcp_tools_have_annotations() {
+        use super::tool_definitions;
+        let defs = tool_definitions();
+        let tools = defs.as_array().expect("tool_definitions returns array");
+        assert_eq!(tools.len(), 28, "expected 28 MCP tools");
+
+        let mut seen = std::collections::HashSet::new();
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            assert!(seen.insert(name.to_string()), "duplicate tool {name}");
+            let ann = tool["annotations"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{name} missing annotations"));
+            for key in [
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+            ] {
+                assert!(
+                    ann.get(key).and_then(|v| v.as_bool()).is_some(),
+                    "{name} annotation {key} must be bool"
+                );
+            }
+        }
+
+        // Verify key hint categories
+        let by_name = |target: &str| -> &serde_json::Value {
+            tools
+                .iter()
+                .find(|t| t["name"].as_str() == Some(target))
+                .unwrap_or_else(|| panic!("missing tool {target}"))
+        };
+        assert_eq!(by_name("geokit_doctor")["annotations"]["readOnlyHint"], true);
+        assert_eq!(by_name("geokit_audit")["annotations"]["readOnlyHint"], true);
+        assert_eq!(by_name("geokit_clean")["annotations"]["destructiveHint"], true);
+        assert_eq!(by_name("geokit_organize")["annotations"]["destructiveHint"], true);
+        assert_eq!(by_name("geokit_sanitize")["annotations"]["destructiveHint"], true);
+        assert_eq!(by_name("geokit_db")["annotations"]["destructiveHint"], true);
+        assert_eq!(by_name("geokit_db")["annotations"]["openWorldHint"], true);
+        assert_eq!(by_name("geokit_fetch")["annotations"]["openWorldHint"], true);
+        assert_eq!(by_name("geokit_webmap")["annotations"]["openWorldHint"], true);
+    }
+
+    #[test]
+    fn test_readonly_mcp_call_coverage_for_remaining_tools() {
+        use super::is_readonly_mcp_call;
+        use serde_json::json;
+
+        // Pure read-only & conditional read-only tools
+        assert!(is_readonly_mcp_call("geokit_audit", &json!({"path": "."})));
+        assert!(is_readonly_mcp_call("geokit_qa", &json!({"input": "a.shp"})));
+        assert!(!is_readonly_mcp_call("geokit_qa", &json!({"input": "a.shp", "out": "r.md"})));
+        assert!(is_readonly_mcp_call("geokit_summary", &json!({"input": "a.shp"})));
+        assert!(!is_readonly_mcp_call("geokit_summary", &json!({"input": "a.shp", "out": "s.md"})));
+        assert!(is_readonly_mcp_call("geokit_survey", &json!({"action": "blocks", "aoi": "a.shp"})));
+        assert!(!is_readonly_mcp_call("geokit_survey", &json!({"action": "blocks", "aoi": "a.shp", "out": "out_dir"})));
+        assert!(is_readonly_mcp_call("geokit_accuracy", &json!({"action": "ce90", "input": "a.csv"})));
+        assert!(!is_readonly_mcp_call("geokit_accuracy", &json!({"action": "sample", "input": "a.shp"})));
+        assert!(is_readonly_mcp_call("geokit_topo", &json!({"action": "check", "input": "a.shp"})));
+        assert!(!is_readonly_mcp_call("geokit_topo", &json!({"action": "repair", "input": "a.shp"})));
+        assert!(is_readonly_mcp_call("geokit_daemon", &json!({"action": "status"})));
+        assert!(!is_readonly_mcp_call("geokit_daemon", &json!({"action": "start"})));
+        assert!(is_readonly_mcp_call("geokit_fetch", &json!({"action": "landsat", "search_only": true})));
+        assert!(!is_readonly_mcp_call("geokit_fetch", &json!({"action": "landsat"})));
+        assert!(is_readonly_mcp_call("geokit_organize", &json!({"path": ".", "dry_run": true})));
+        assert!(!is_readonly_mcp_call("geokit_organize", &json!({"path": "."})));
+        assert!(is_readonly_mcp_call("geokit_sanitize", &json!({"path": ".", "dry_run": true})));
+        assert!(!is_readonly_mcp_call("geokit_sanitize", &json!({"path": "."})));
+        assert!(is_readonly_mcp_call("geokit_hydro", &json!({"action": "soil-k", "sand": 40.0, "silt": 40.0, "clay": 20.0})));
+
+        // Write/mutating tools always refused under GEOKIT_MCP_READONLY
+        for write_tool in [
+            "geokit_hazard",
+            "geokit_insar",
+            "geokit_layout",
+            "geokit_toolbox",
+            "geokit_webmap",
+        ] {
+            assert!(!is_readonly_mcp_call(write_tool, &json!({})), "{write_tool} must not be read-only");
         }
     }
 }
