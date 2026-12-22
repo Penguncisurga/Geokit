@@ -361,6 +361,7 @@ geokit live style overlay_skor --field TOTAL_SKOR --mode graduated --classes-cou
 geokit live style sungai --preset stream --width 1.4
 geokit live style batas_kab --preset boundary --outline-style admin-kab --outline-width 1.6
 geokit live style dem_kendal --mode raster --preset terrain
+geokit live style dem_kendal --mode raster --preset terrain --blend multiply   # ArcGIS Pro: show a hillshade underneath without washing out colours
 geokit live style kepadatan --field KELAS --mode graduated --classes-count 6 --preset colorbrewer-ylorrd   # ColorBrewer 2.0: the palette made for 6 classes
 geokit live order sungai --position top
 geokit live labels "Batas Administrasi Desa" --show true --field NAMOBJ --halo true --font-size 8.5

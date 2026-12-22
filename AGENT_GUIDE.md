@@ -122,6 +122,8 @@ geokit live style kerawanan_clean --field KELAS_RWN --preset hazard-pastel --tra
 # Official 23-class Indonesian Land Cover or Fisher-Jenks Natural Breaks:
 # geokit live style tuplah --field TUTUPAN --preset klhk
 # geokit live style skor --field TOTAL_SKOR --mode graduated --break-method jenks --classes-count 5 --preset viridis
+# ArcGIS Pro only — keep legend colours over a hillshade (use --blend normal to reset):
+# geokit live style skor_raster --mode raster --preset terrain --blend multiply
 geokit live layout --template perkabig --paper a4 --grid-mode dual --north-style big \
   --title "PETA KERAWANAN LONGSOR" --region "WILAYAH STUDI" \
   --inset-layer ./work/provinsi.shp --hide-legend "hillshade"

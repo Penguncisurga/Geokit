@@ -313,6 +313,7 @@ geokit live style overlay_skor --field TOTAL_SKOR --mode graduated --classes-cou
 geokit live style sungai --preset stream --width 1.4
 geokit live style batas_kab --preset boundary --outline-style admin-kab --outline-width 1.6
 geokit live style dem_kendal --mode raster --preset terrain
+geokit live style dem_kendal --mode raster --preset terrain --blend multiply   # ArcGIS Pro: tampilkan hillshade di bawahnya tanpa memudarkan warna
 geokit live style kepadatan --field KELAS --mode graduated --classes-count 6 --preset colorbrewer-ylorrd   # ColorBrewer 2.0: palet yang dibuat untuk 6 kelas
 geokit live order sungai --position top
 geokit live labels "Batas Administrasi Desa" --show true --field NAMOBJ --halo true --font-size 8.5
@@ -454,6 +455,18 @@ geokit daemon start --idle-minutes 60
 geokit daemon status
 geokit daemon stop
 ```
+
+---
+
+## Roadmap
+
+- [x] `geokit layout list` & `geokit layout export` — Ekspor massal layout `.aprx` & `.mxd` ke PDF/PNG/JPG
+- [x] `geokit map broken-links` & `geokit map fix-links` — Deteksi dan perbaikan sumber data rusak di `.aprx` & `.mxd`
+- [x] `geokit init` & `geokit.toml` — Templat folder kustom, EPSG bawaan, dan pengaturan layout per proyek
+- [x] Backend opsional GDAL / QGIS CLI (`--engine auto|arcgis|arcmap|gdal`) untuk lingkungan lintas platform & tanpa ArcGIS
+- [x] Geoprocessing overlay massal (`intersect`, `erase`, `spatial-join`)
+- [x] Toolkit Raster & Hidrologi/DAS (`raster mosaic/terrain/zonal-stats`, `hydro delineate/basin`)
+- [x] Server MCP bawaan (`geokit mcp`) + backend ArcMap 10.x (`.mxd` / Python 2.7)
 
 ---
 
