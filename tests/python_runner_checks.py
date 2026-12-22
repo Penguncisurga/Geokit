@@ -2726,7 +2726,7 @@ def check_t12_t13_t14_live_bridge_fixes():
         ("_split_gpkg_path", "_gpkg_datasets", "_resolve_gpkg_target",
          "_group_parts", "_long_name", "_find_layer", "_find_layer_exact",
          "_resolve_stretch_stops", "_build_raster_stretch_ramp",
-         "_apply_raster_stretch_cim", "_stretch_classes", "_sample_palette", "_parse_hex", "_shape_type",
+         "_apply_raster_stretch_cim", "_apply_blend", "_stretch_classes", "_sample_palette", "_parse_hex", "_shape_type",
          "_style_class_symbol", "_class_order", "_feature_class_rank", "_match_klhk_rgba",
          "_item_key", "_class_colors"),
         {"os": os, "re": re, "math": __import__("math"), "BLEND_MODES": {"normal": "Alpha", "multiply": "Multiply"}, "PALETTES": {

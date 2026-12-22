@@ -235,6 +235,19 @@ def _build_raster_stretch_ramp(stops, min_val, max_val, midpoint=None):
     return pairs, ([left_w] * mid_idx) + ([right_w] * mid_idx)
 
 
+# `live style --blend`: GeoKit name -> CIM blendingMode ("Alpha" is Pro's normal mode).
+BLEND_MODES = {"normal": "Alpha", "multiply": "Multiply"}
+
+
+def _apply_blend(lyr, blend):
+    """Set the layer's blend mode; multiply lets the layers below (e.g. a hillshade) show through."""
+    if blend is None:
+        return
+    cim = lyr.getDefinition("V3")
+    cim.blendingMode = BLEND_MODES[blend]
+    lyr.setDefinition(cim)
+
+
 def _stretch_classes(min_val, max_val, midpoint=None):
     """(value, legend label) of a stretch's three legend classes: min, midpoint (or unlabelled middle), max."""
     def label(v):
